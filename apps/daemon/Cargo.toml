@@ -13,7 +13,7 @@ zterminal-core.workspace = true
 zterminal-ipc.workspace = true
 zterminal-protocol.workspace = true
 serde.workspace = true
-tokio = { workspace = true, features = ["signal", "sync"] }
+tokio = { workspace = true, features = ["signal", "sync", "fs"] }
 
 [target.'cfg(target_os = "linux")'.dependencies]
 ring = "0.17.14"

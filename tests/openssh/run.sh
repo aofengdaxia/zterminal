@@ -24,8 +24,8 @@ cleanup() {
 }
 docker network create --internal "$network" >/dev/null
 trap cleanup EXIT
-server=$(docker run -d --rm --network "$network" --network-alias ssh-target "$image" sleep 300)
-client=$(docker run -d --rm --network "$network" "$client_image" sleep 300)
+server=$(docker run -d --rm --network "$network" --network-alias ssh-target "$image" sleep 480)
+client=$(docker run -d --rm --network "$network" "$client_image" sleep 480)
 if [[ -n "${ZTERMINAL_TEST_CODEX:-}" ]]; then
     docker cp -L "$ZTERMINAL_TEST_CODEX" "$client:/usr/local/bin/codex"
     docker exec "$client" chmod 755 /usr/local/bin/codex
@@ -57,15 +57,34 @@ docker exec "$server" sh -ec '
         -o PermitRootLogin=no -o PasswordAuthentication=yes -o UsePAM=no'
 docker exec "$server" ssh-keygen -l -E sha256 -f /run/test-host.pub |
     awk '{print $2}' | docker exec -i -u desktop "$client" sh -c 'cat >/home/desktop/expected'
+docker exec -u sshtrial "$server" ln -s "/home/sshtrial/inbox/续传 样例.bin" /home/sshtrial/shortcut
 docker exec "$server" ssh -V
-docker exec "$client" sh /usr/local/bin/exercise.sh
+files=2
+docker exec -e "ZTERMINAL_TEST_GIB=${ZTERMINAL_TEST_GIB:-0}" "$client" sh /usr/local/bin/exercise.sh
+if [[ "${ZTERMINAL_TEST_GIB:-0}" == 1 ]]; then
+    files=3
+    docker exec -u sshtrial "$server" python3 -c '
+from pathlib import Path
+path = Path("/home/sshtrial/inbox/max.bin")
+assert path.stat().st_size == 1024**3
+with path.open("rb") as f:
+    assert f.read(5) == b"first"
+    remaining = 1024**3 - 9
+    while remaining:
+        n = min(remaining, 1024**2)
+        assert f.read(n) == bytes(n)
+        remaining -= n
+    assert f.read() == b"last"'
+    echo "Independent target verified all 1 GiB"
+fi
 docker exec -u sshtrial "$server" sh -ec '
     cd /home/sshtrial/inbox
-    test "$(find . -type f | wc -l)" -eq 1
+    test "$(find . -type f | wc -l)" -eq "$2"
     test "$(wc -c <"配置 样例.conf")" -eq 132013
     test "$(grep -c ^check$ /home/sshtrial/count)" = "$1"
-    test "$(grep -c ^slow$ /home/sshtrial/count)" = 3' sh "$checks"
+    test "$(grep -c ^slow$ /home/sshtrial/count)" = 4' sh "$checks" "$files"
 docker exec -u sshtrial "$server" python3 -c '
 from pathlib import Path
+assert Path("/home/sshtrial/inbox/续传 样例.bin").read_bytes() == bytes(range(256)) * 131072 + bytes(range(19))
 assert Path("/home/sshtrial/inbox/配置 样例.conf").read_bytes() == b"mode=fixture\n" + b"# test data\n" * 11000'
 echo "Independent target verified the published file and exact invocation counts"

@@ -1,5 +1,6 @@
 //! Separate Linux service. Owner and task sockets have disjoint protocols and UIDs.
 mod tasks;
+use crate::adapters::epoch_seconds;
 use crate::adapters::{
     Failure, ssh,
     storage::{Catalog, Storage},
@@ -120,7 +121,12 @@ fn validate(data: &Catalog, id: &str, profile: &Profile) -> Result<(), Failure> 
 impl Manager {
     async fn handle(&mut self, owner: u32, request: OwnerRequest, secret: Bytes) -> OwnerReply {
         let operation = match &request {
+            OwnerRequest::Tasks {} => "tasks",
+            OwnerRequest::TaskOutput { .. } => "task_output",
+            OwnerRequest::StopTask { .. } => "stop_task",
+            OwnerRequest::Archive {} => "archive",
             OwnerRequest::List => "list",
+            OwnerRequest::Audit { .. } => "audit",
             OwnerRequest::Inspect { .. } => "inspect",
             OwnerRequest::Confirm { .. } => "confirm",
             OwnerRequest::Delete { .. } => "delete",
@@ -169,15 +175,51 @@ impl Manager {
             vault.store(&target, saved.profile.method, secret)?;
             ssh::verify_owner(&target, || vault.open(&target)).await?;
             let id = saved.id.clone();
-            snapshot.data.tasks.invalidate_host(&id);
+            snapshot
+                .data
+                .tasks
+                .invalidate_host(&id, false, epoch_seconds()?);
             snapshot.data.hosts.insert(id.clone(), saved);
-            self.storage.save(&snapshot)?;
+            self.storage.save(&mut snapshot)?;
             self.active.cancel_revoked(&snapshot.data.tasks);
             return Ok(OwnerReply::Saved { id });
         }
         let mut snapshot = self.storage.load(false).await?;
+        self.recover(&mut snapshot, epoch_seconds()?)?;
+        let now = epoch_seconds()?;
         let data = &mut snapshot.data;
         match request {
+            Tasks {} => Ok(OwnerReply::Tasks {
+                tasks: self.active.summaries(&data.tasks, now),
+                aliases: data
+                    .hosts
+                    .values()
+                    .map(|h| (h.id.clone(), h.profile.alias.clone()))
+                    .collect(),
+            }),
+            TaskOutput { task_id, after } => {
+                let uid = data
+                    .tasks
+                    .owner_of(&task_id, now)
+                    .ok_or(Failure::NotFound)?;
+                let page = self
+                    .active
+                    .output(&data.tasks, uid, &task_id, after, now)
+                    .map_err(|_| Failure::AccessDenied)?;
+                Ok(OwnerReply::TaskOutput { page })
+            }
+            StopTask { task_id } => {
+                data.tasks
+                    .owner_stop(&task_id, now)
+                    .map_err(|_| Failure::AccessDenied)?;
+                self.storage.save(&mut snapshot)?;
+                self.active.stop(&task_id)?;
+                Ok(OwnerReply::StopRequested)
+            }
+            Archive {} => self.storage.archive(&mut snapshot, now),
+            Audit { query } => Ok(OwnerReply::Audit {
+                page: self.storage.audit_page(&snapshot, &query, now)?,
+            }),
             Grants {} => Ok(OwnerReply::Grants {
                 grants: data
                     .tasks
@@ -188,13 +230,16 @@ impl Manager {
             Grant {
                 uid,
                 host_id,
+                if_revision,
                 scope,
                 ttl_seconds,
                 timeout_seconds,
                 rule,
             } => {
-                if !data.hosts.contains_key(&host_id) {
-                    return Err(Failure::NotFound);
+                // The owner lock covers revision validation and the durable grant.
+                let host = data.hosts.get(&host_id).ok_or(Failure::NotFound)?;
+                if if_revision.is_some_and(|expected| expected != host.revision) {
+                    return Err(Failure::AuthorizationChanged);
                 }
                 if uid == owner || uid == process::geteuid().as_raw() {
                     return Err(Failure::InvalidGrant);
@@ -216,14 +261,14 @@ impl Manager {
                         "capacity_reached" => Failure::CapacityReached,
                         _ => Failure::InvalidGrant,
                     })?;
-                self.storage.save(&snapshot)?;
+                self.storage.save(&mut snapshot)?;
                 Ok(OwnerReply::Granted { grant })
             }
             Revoke { grant_id } => {
-                if !data.tasks.revoke(&grant_id) {
+                if !data.tasks.revoke(&grant_id, epoch_seconds()?) {
                     return Err(Failure::NotFound);
                 }
-                self.storage.save(&snapshot)?;
+                self.storage.save(&mut snapshot)?;
                 self.active.cancel_revoked(&snapshot.data.tasks);
                 Ok(OwnerReply::Revoked)
             }
@@ -243,6 +288,7 @@ impl Manager {
                     id,
                     profile,
                     fingerprint,
+                    revision: random_id()?,
                 };
                 let token = random_id()?;
                 self.pending = Some(Approval {
@@ -262,8 +308,8 @@ impl Manager {
                 self.pending = None;
                 data.hosts.remove(&id).ok_or(Failure::NotFound)?;
                 data.vault.forget(&id);
-                data.tasks.invalidate_host(&id);
-                self.storage.save(&snapshot)?;
+                data.tasks.invalidate_host(&id, true, epoch_seconds()?);
+                self.storage.save(&mut snapshot)?;
                 self.active.cancel_revoked(&snapshot.data.tasks);
                 Ok(OwnerReply::Deleted)
             }
@@ -288,6 +334,7 @@ mod tests {
                 method: Method::Ed25519,
             },
             fingerprint: "pin".into(),
+            revision: "example".into(),
         }
     }
 

@@ -25,6 +25,21 @@ async fn main() {
     }
     if step == "denied" {
         assert!(rpc.call(List, &[]).await.is_err());
+        assert!(
+            rpc.call(zterminal_protocol::owner::OwnerRequest::Grants {}, &[])
+                .await
+                .is_err()
+        );
+        assert!(
+            rpc.call(
+                Revoke {
+                    grant_id: "id".into()
+                },
+                &[]
+            )
+            .await
+            .is_err()
+        );
         assert!(rpc.call(Test { id: "h".into() }, &[]).await.is_err());
         println!("assistant UID denied");
         return;
@@ -112,6 +127,32 @@ async fn main() {
         panic!("save failed")
     };
     assert!(id.is_none_or(|old| old == saved));
+    if step == "rotate" {
+        let approved = |revision: String| Grant {
+            host_id: saved.clone(),
+            if_revision: Some(revision),
+            uid: 12003,
+            scope: "owner-check".into(),
+            ttl_seconds: 600,
+            timeout_seconds: 30,
+            rule: zterminal_protocol::tasks::Rule::Check {
+                program: "/usr/local/bin/config-check".into(),
+            },
+        };
+        assert_ne!(host.revision, hosts[0].revision);
+        assert!(matches!(
+            rpc.call(approved(hosts[0].revision.clone()), &[]).await,
+            Ok(Error {code}) if code=="authorization_changed"
+        ));
+        let Ok(Granted { grant }) = rpc.call(approved(host.revision.clone()), &[]).await else {
+            panic!("fresh host approval was rejected")
+        };
+        assert!(matches!(
+            rpc.call(Revoke { grant_id: grant.id }, &[]).await,
+            Ok(Revoked)
+        ));
+        println!("Stale approval refused after rotation, current grant and revoke passed");
+    }
     assert!(
         matches!(rpc.call(confirm(),&secret).await,Ok(Error{code}) if code=="confirmation_expired")
     );

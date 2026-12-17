@@ -67,6 +67,7 @@ export function tabTitle(tab: Tab, host: Host) {
 }
 
 export function TabStrip({
+  liveTasks,
   tabs,
   active,
   visible,
@@ -86,6 +87,7 @@ export function TabStrip({
   toggleZoom,
   hasSplit,
 }: {
+  liveTasks: boolean;
   tabs: Tab[];
   active: Tab;
   visible: string[];
@@ -215,10 +217,17 @@ export function TabStrip({
         <Plus />
       </button>
       <div className="spacer" />
-      <button className="demo-sign" title="查看演示帮助" onClick={() => openTool("help")}>
-        <FlaskConical />
-        <span>演示模式</span>
-      </button>
+      {liveTasks ? (
+        <div className="demo-sign live-sign" title="操作会影响真实后台任务">
+          <Signal />
+          <span>真实任务</span>
+        </div>
+      ) : (
+        <button className="demo-sign" title="查看演示帮助" onClick={() => openTool("help")}>
+          <FlaskConical />
+          <span>演示模式</span>
+        </button>
+      )}
       <div className="menu-anchor" ref={menuBox}>
         <button
           type="button"

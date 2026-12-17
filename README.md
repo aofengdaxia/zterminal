@@ -2,7 +2,7 @@
 
 面向维护者、Codex 和 Claude Code 的跨平台终端项目。桌面、CLI 和 MCP 共用 Rust 后台。Linux 桌面另有独立的 SSH 认证服务。
 
-**P0.2 已接通 Linux 无头任务。** [试用 CLI 和 MCP](docs/headless-tasks.md) 提交已批准的固定检查、上传文件和查询结果。在「＋ → SSH 主机」中[管理主机、核对指纹并测试登录](#linux-桌面-ssh-主机管理)。凭据由独立服务加密保存。另有[受控主机列表](#核对主机授权)、[真实本地终端](#试用真实本地终端)和可[浏览表与运行只读 SQL](#数据库工作区)的 V5.5 离线原型。
+**P0.2 已接通 Linux 无头任务。** [试用 CLI 和 MCP](docs/headless-tasks.md) 运行固定检查、跟随输出、分块上传、续传、下载及取消任务。维护者可在「齿轮 → 任务记录 → 后台任务」查看进度与输出，或在「＋ → SSH 主机」中[管理主机、核对指纹并测试登录](#linux-桌面-ssh-主机管理)，也能[管理助手授权](docs/headless-tasks.md#在-linux-桌面授权)及查看审计记录。凭据由独立服务加密保存。另有[受控主机列表](#核对主机授权)、[真实本地终端](#试用真实本地终端)和可[浏览表与运行只读 SQL](#数据库工作区)的 V5.5 离线原型。
 
 [开发路线图](docs/roadmap.md) · [系统架构](docs/architecture.md) · [开发指南](AGENTS.md) · [功能清单](docs/features.md) · [产品需求](docs/requirements.md) · [技术选型](docs/tech-stack.md) · [开源调研](docs/research.md)
 
@@ -181,7 +181,7 @@ npm --prefix apps/desktop run tauri -- build --debug --no-bundle
 
 认证账号在 `$XDG_DATA_HOME/zterminal/hosts-<桌面 UID>.zt` 保存加密快照，未设置数据目录时使用 `~/.local/share`。主密钥保存在该账号的系统密钥库中。锁定后需要在认证账号解锁，主密钥丢失时单凭快照无法恢复。详见[认证适配器](apps/daemon/src/adapters/README.md)。
 
-**保存主机不会授权助手。** 「授权主机」仍展示独立实验的列表。真实无头任务由维护者在 `zterminal access` 中授权。编辑并保存、轮换凭据或删除主机都会撤销该主机的所有助手权限。
+**保存主机不会授权助手。** 「授权主机」仍展示独立实验的列表。在「＋ → SSH 主机」找到目标，点「助手授权 → 新建授权」，选择助手账号、操作和有效期，再在系统窗口核对并确认。也可继续使用 `zterminal access`。编辑并保存、轮换凭据或删除主机都会撤销该主机的所有助手权限。
 
 ## Linux 无头任务
 
@@ -189,12 +189,13 @@ npm --prefix apps/desktop run tauri -- build --debug --no-bundle
 
 | 入口 | 操作 |
 | --- | --- |
-| 维护者 | `zterminal access list` 核对目标，`grant-check` 和 `grant-upload` 分开授权，`revoke` 撤销 |
-| 助手 CLI | `zterminal hosts list` 查看范围。`zterminal tasks check` 和 `upload` 提交，经 `get` 或 `lookup` 找回结果 |
-| 助手 MCP | 设置 `ZTERMINAL_TASK_UID` 后可提交检查、查询任务。配置 `ZTERMINAL_UPLOAD_DIR` 后支持上传已批准文件 |
+| 维护者桌面 | 「＋ → SSH 主机 → 助手授权」按主机查看、创建和撤销权限。「齿轮 → 任务记录 → 后台任务」查看真实执行结果 |
+| 维护者 CLI | `zterminal access list` 核对目标，`grant-check`、`grant-upload` 和 `grant-download` 分开授权，`revoke` 撤销。`tasks`、`output`、`stop` 管理任务，`archive` 归档，`audit` 查询[审计记录](docs/headless-tasks.md#6-维护者查看审计) |
+| 助手 CLI | `zterminal hosts list` 查看范围。`zterminal tasks check` 提交检查，`output --follow` 跟随输出，`upload` 上传，`resume` 续传，`download` 下载，`fetch` 领取，`get` 或 `lookup` 查询，`cancel` 请求取消 |
+| 助手 MCP | 设置 `ZTERMINAL_TASK_UID` 后可提交检查、按游标读取输出、查询及取消任务。`ZTERMINAL_UPLOAD_DIR` 启用上传与续传，`ZTERMINAL_DOWNLOAD_DIR` 启用下载与领取 |
 | 隔离验证 | `bash tests/openssh/run.sh` 测试真实 OpenSSH、SFTP、UID 隔离与重启。可选用 Codex 和 Claude Code 原生客户端在锁定的虚拟桌面下验证 |
 
-此次只允许指定的无参数脚本和限定摘要、大小、目标路径的单文件上传。上限为 1 MiB，禁止覆盖。断线后先按原请求编号查询。锁屏时机器需保持唤醒，认证服务和密钥库仍需可用。详见[验收记录](docs/roadmap.md#p02-无头任务验收)。
+只允许指定的无参数脚本和按摘要、大小和远端路径批准的双向单文件传输。上限为 1 GiB，禁止覆盖。[下载](docs/headless-tasks.md#下载与领取)需在暂存到期前领取。[断线后先查原任务](docs/headless-tasks.md#断线后先查原任务)，仅对发布前中断且未进入清理的上传续传。结果未知时人工核实。锁屏时机器需保持唤醒，认证服务和密钥库仍需可用。详见[验收记录](docs/roadmap.md#p02-无头任务验收)。
 
 ## 试用真实本地终端
 

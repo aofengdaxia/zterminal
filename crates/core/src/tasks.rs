@@ -1,10 +1,14 @@
 //! Persistent, per-UID request identity and policy. No file contents, credentials,
 //! transport or generic command arguments belong here.
-use crate::valid_id;
+use crate::{output::Transcript, valid_id};
 use serde::{Deserialize, Serialize};
 use zterminal_protocol::{
     Action, Permission,
-    tasks::{Grant, MAX_UPLOAD, Output, Rule, State, Submission, Task},
+    audit::Event,
+    tasks::{
+        Grant, MAX_UPLOAD, Output, OutputPage, Phase, Progress, Rule, State, Submission, Summary,
+        Task,
+    },
 };
 
 const MAX_GRANTS: usize = 32;
@@ -14,6 +18,8 @@ const MAX_REQUEST_IDS: usize = 8192;
 #[derive(Default, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Ledger {
+    #[serde(default)]
+    pub audit: crate::audit::Journal,
     grants: Vec<Grant>,
     records: Vec<Record>,
     #[serde(default)]
@@ -23,6 +29,8 @@ pub struct Ledger {
 #[derive(Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Record {
+    #[serde(default)]
+    output: Transcript,
     uid: u32,
     grant_id: String,
     task: Task,
@@ -34,6 +42,8 @@ pub enum Admission {
 }
 
 pub enum TaskFailure {
+    Cancelled,
+    Interrupted(&'static str),
     Failed(&'static str),
     Unknown(&'static str),
 }
@@ -57,12 +67,21 @@ fn allowed_rule(rule: &Rule) -> bool {
                     .bytes()
                     .all(|b| b.is_ascii_alphanumeric() || b"/_.-".contains(&b))
         }
-        Rule::Upload {
+        Rule::Download {
+            source: destination,
+            bytes,
+            sha256,
+        }
+        | Rule::Upload {
             destination,
             bytes,
             sha256,
         } => {
             authorized_path(destination)
+                && !destination
+                    .rsplit('/')
+                    .next()
+                    .is_some_and(|name| name.starts_with(".zterminal-") && name.ends_with(".part"))
                 && destination.matches('/').count() >= 2
                 && *bytes <= MAX_UPLOAD
                 && sha256.len() == 64
@@ -76,17 +95,40 @@ fn allowed_rule(rule: &Rule) -> bool {
 impl Ledger {
     /// Discard output that can no longer be queried, retaining just enough
     /// identity to reject old attempts after a new approval.
-    pub fn compact(&mut self, now: u64) {
-        self.grants.retain(|g| g.expires_at > now);
-        self.records.retain(|record| {
-            if self.grants.iter().any(|g| g.id == record.grant_id) {
-                return true;
-            }
-            self.retired
-                .insert((record.uid, record.task.request_id.clone()));
-            false
-        });
+    pub fn compact(&mut self, now: u64) -> bool {
+        let pruned = self.audit.prune(now);
+        self.withdraw(now, Event::Expired, |g| g.expires_at <= now) || pruned
     }
+
+    fn withdraw(&mut self, now: u64, event: Event, expired: impl Fn(&Grant) -> bool) -> bool {
+        let mut changed = false;
+        for grant in self.grants.extract_if(.., |g| expired(g)) {
+            changed = true;
+            for record in self.records.extract_if(.., |r| r.grant_id == grant.id) {
+                let mut task = record.task;
+                self.retired.insert((record.uid, task.request_id.clone()));
+                // Closing SSH does not confirm termination. Preserve the link
+                // to the task before discarding its caller-visible record.
+                if task.state.active() || task.state == State::Interrupted {
+                    if task.state.active() {
+                        task.state = State::Unknown;
+                    }
+                    task.error = Some(
+                        if event == Event::Expired {
+                            "authorization_expired"
+                        } else {
+                            "authorization_changed"
+                        }
+                        .into(),
+                    );
+                    self.audit.task(now, event, record.uid, &grant.id, &task);
+                }
+            }
+            self.audit.grant(now, event, &grant);
+        }
+        changed
+    }
+
     pub fn grants(&self, now: u64) -> impl Iterator<Item = &Grant> {
         self.grants.iter().filter(move |g| g.expires_at > now)
     }
@@ -102,13 +144,17 @@ impl Ledger {
     }
 
     pub fn approve(&mut self, grant: Grant, now: u64) -> Result<(), &'static str> {
+        let max_timeout = match grant.rule {
+            Rule::Upload { .. } | Rule::Download { .. } => 3600,
+            Rule::Check { .. } => 300,
+        };
         if !valid_id(&grant.id)
             || !valid_id(&grant.host_id)
             || !valid_id(&grant.scope)
             || matches!(grant.uid, 0 | u32::MAX)
             || !allowed_rule(&grant.rule)
             || !(1..=86400).contains(&grant.expires_at.saturating_sub(now))
-            || !(1..=300).contains(&grant.timeout_seconds)
+            || !(1..=max_timeout).contains(&grant.timeout_seconds)
         {
             return Err("invalid_grant");
         }
@@ -125,20 +171,22 @@ impl Ledger {
         if self.grants.len() >= MAX_GRANTS {
             return Err("capacity_reached");
         }
+        self.audit.grant(now, Event::Granted, &grant);
         self.grants.push(grant);
         Ok(())
     }
 
-    pub fn revoke(&mut self, id: &str) -> bool {
-        let before = self.grants.len();
-        self.grants.retain(|g| g.id != id);
-        self.compact(0);
-        self.grants.len() != before
+    pub fn revoke(&mut self, id: &str, now: u64) -> bool {
+        self.withdraw(now, Event::Revoked, |g| g.id == id)
     }
 
-    pub fn invalidate_host(&mut self, host_id: &str) {
-        self.grants.retain(|g| g.host_id != host_id);
-        self.compact(0);
+    pub fn invalidate_host(&mut self, host_id: &str, deleted: bool, now: u64) {
+        let event = if deleted {
+            Event::HostDeleted
+        } else {
+            Event::HostChanged
+        };
+        self.withdraw(now, event, |g| g.host_id == host_id);
     }
 
     /// Reapproval never resurrects a previous grant, even if its scope is reused.
@@ -149,14 +197,39 @@ impl Ledger {
         file: Option<(usize, &str)>,
         now: u64,
     ) -> Result<Admission, &'static str> {
+        self.authorize_as(
+            uid,
+            job,
+            if file.is_some() {
+                Action::Upload
+            } else {
+                Action::RunCheck
+            },
+            file,
+            now,
+        )
+    }
+
+    pub fn download(
+        &self,
+        uid: u32,
+        job: &Submission,
+        now: u64,
+    ) -> Result<Admission, &'static str> {
+        self.authorize_as(uid, job, Action::Download, None, now)
+    }
+
+    fn authorize_as(
+        &self,
+        uid: u32,
+        job: &Submission,
+        action: Action,
+        file: Option<(usize, &str)>,
+        now: u64,
+    ) -> Result<Admission, &'static str> {
         if !valid_id(&job.request_id) || !valid_id(&job.scope) || !valid_id(&job.host_id) {
             return Err("invalid_request");
         }
-        let action = if file.is_some() {
-            Action::Upload
-        } else {
-            Action::RunCheck
-        };
         let grant = self
             .grants(now)
             .find(|g| {
@@ -207,8 +280,17 @@ impl Ledger {
             result: None,
             error: None,
             elapsed_ms: None,
+            progress: match grant.rule {
+                Rule::Upload { bytes, .. } | Rule::Download { bytes, .. } => {
+                    Some(Progress::new(bytes))
+                }
+                _ => None,
+            },
         };
+        self.audit
+            .task(now, Event::Submitted, grant.uid, &grant.id, &task);
         self.records.push(Record {
+            output: Transcript::default(),
             uid: grant.uid,
             grant_id: grant.id.clone(),
             task: task.clone(),
@@ -230,25 +312,233 @@ impl Ledger {
             .then(|| record.task.clone())
     }
 
-    pub fn finish(&mut self, id: &str, result: Result<Output, TaskFailure>, elapsed_ms: u64) {
+    pub fn summaries(&self, now: u64) -> Vec<Summary> {
+        self.records
+            .iter()
+            .rev()
+            .filter(|r| {
+                self.grants(now)
+                    .any(|g| g.id == r.grant_id && g.uid == r.uid)
+            })
+            .map(|r| {
+                let t = &r.task;
+                Summary {
+                    id: t.id.clone(),
+                    host_id: t.host_id.clone(),
+                    uid: r.uid,
+                    scope: t.scope.clone(),
+                    action: t.action,
+                    created_at: t.created_at,
+                    state: t.state,
+                    progress: t.progress,
+                    elapsed_ms: t.elapsed_ms,
+                    error: t.error.clone(),
+                    exit_code: t.exit_code(),
+                }
+            })
+            .collect()
+    }
+
+    pub fn owner_of(&self, id: &str, now: u64) -> Option<u32> {
+        let record = self.records.iter().find(|r| r.task.id == id)?;
+        self.grants(now)
+            .find(|g| g.id == record.grant_id && g.uid == record.uid)
+            .map(|g| g.uid)
+    }
+
+    pub fn output(
+        &self,
+        uid: u32,
+        id: &str,
+        after: u64,
+        now: u64,
+        live: Option<&Transcript>,
+    ) -> Result<OutputPage, &'static str> {
+        self.grant_for(uid, id, now)?;
+        let record = self
+            .records
+            .iter()
+            .find(|r| r.uid == uid && r.task.id == id)
+            .ok_or("access_denied")?;
+        if record.task.action != Action::RunCheck {
+            return Err("not_a_check");
+        }
+        Ok(live.unwrap_or(&record.output).page(&record.task, after))
+    }
+
+    pub fn save_output(&mut self, id: &str, output: Transcript) {
+        if let Some(record) = self
+            .records
+            .iter_mut()
+            .find(|r| r.task.id == id && r.task.action == Action::RunCheck)
+        {
+            record.output = output;
+        }
+    }
+
+    pub fn grant_for(&self, uid: u32, id: &str, now: u64) -> Result<Grant, &'static str> {
+        let record = self
+            .records
+            .iter()
+            .find(|r| r.uid == uid && r.task.id == id)
+            .ok_or("access_denied")?;
+        self.grants(now)
+            .find(|g| g.uid == uid && g.id == record.grant_id)
+            .cloned()
+            .ok_or("access_denied")
+    }
+
+    pub fn resumable(&self, uid: u32, id: &str, now: u64) -> Result<Grant, &'static str> {
+        let grant = self.grant_for(uid, id, now)?;
+        let task = self.get(uid, id, false, now).ok_or("access_denied")?;
+        if task.action != Action::Upload
+            || task.state != State::Interrupted
+            || !task
+                .progress
+                .is_some_and(|p| !matches!(p.phase, Phase::Cleaning | Phase::Publishing))
+        {
+            return Err("not_resumable");
+        }
+        Ok(grant)
+    }
+
+    pub fn resume(&mut self, uid: u32, id: &str, now: u64) -> Result<Task, &'static str> {
+        let grant = self.resumable(uid, id, now)?;
+        let Rule::Upload { bytes, .. } = grant.rule else {
+            return Err("not_resumable");
+        };
+        let record = self
+            .records
+            .iter_mut()
+            .find(|r| r.task.id == id && r.uid == uid)
+            .ok_or("access_denied")?;
+        let task = &mut record.task;
+        task.state = State::Running;
+        task.progress = Some(Progress::new(bytes));
+        task.elapsed_ms = None;
+        task.error = None;
+        self.audit.task(now, Event::Resumed, uid, &grant.id, task);
+        Ok(task.clone())
+    }
+
+    /// Only the writer holding the durable ledger lock may cross this boundary.
+    pub fn publishing(&mut self, id: &str, progress: Progress, now: u64) -> bool {
+        let Some(record) = self.records.iter_mut().find(|r| r.task.id == id) else {
+            return false;
+        };
+        if record.task.state != State::Running
+            || !self
+                .grants
+                .iter()
+                .any(|g| g.id == record.grant_id && g.expires_at > now)
+            || progress.phase != Phase::Publishing
+            || progress.verified_bytes != progress.total_bytes
+            || progress.transferred_bytes != progress.total_bytes
+            || !record.task.progress.is_some_and(|p| {
+                p.phase != Phase::Publishing && p.total_bytes == progress.total_bytes
+            })
+        {
+            return false;
+        }
+        record.task.progress = Some(progress);
+        self.audit.task(
+            now,
+            Event::PublishStarted,
+            record.uid,
+            &record.grant_id,
+            &record.task,
+        );
+        true
+    }
+
+    pub fn cancel(&mut self, uid: u32, id: &str, now: u64) -> Result<Task, &'static str> {
+        self.request_stop(uid, id, now, Event::CancelRequested)
+    }
+
+    pub fn owner_stop(&mut self, id: &str, now: u64) -> Result<Task, &'static str> {
+        let uid = self.owner_of(id, now).ok_or("access_denied")?;
+        let task = self.get(uid, id, false, now).ok_or("access_denied")?;
+        if !task.state.active() {
+            return Err("task_not_running");
+        }
+        self.request_stop(uid, id, now, Event::OwnerCancelRequested)
+    }
+
+    fn request_stop(
+        &mut self,
+        uid: u32,
+        id: &str,
+        now: u64,
+        event: Event,
+    ) -> Result<Task, &'static str> {
+        let grant = self.grant_for(uid, id, now)?;
+        let record = self
+            .records
+            .iter_mut()
+            .find(|r| r.task.id == id && r.uid == uid)
+            .ok_or("access_denied")?;
+        let task = &mut record.task;
+        if task.state == State::Unknown
+            || task.progress.is_some_and(|p| p.phase == Phase::Publishing)
+        {
+            return Err("outcome_uncertain");
+        }
+        if matches!(task.state, State::Running | State::Interrupted) {
+            task.state = State::Cancelling;
+            task.error = None;
+            if let Some(p) = &mut task.progress {
+                p.phase = Phase::Cleaning;
+            }
+            self.audit.task(now, event, uid, &grant.id, task);
+        }
+        Ok(task.clone())
+    }
+
+    pub fn finish(
+        &mut self,
+        id: &str,
+        result: Result<Output, TaskFailure>,
+        elapsed_ms: u64,
+        progress: Option<Progress>,
+        now: u64,
+    ) {
         let Some(record) = self
             .records
             .iter_mut()
-            .find(|r| r.task.id == id && r.task.state == State::Running)
+            .find(|r| r.task.id == id && r.task.state.active())
         else {
             return;
         };
         let task = &mut record.task;
         task.elapsed_ms = Some(elapsed_ms);
+        task.progress = progress;
         match result {
             Ok(out) => {
-                task.state = if matches!(out,Output::Check{exit_code,..} if exit_code!=0) {
+                task.state = if matches!(out, Output::Check { exit_code, .. } if exit_code != 0) {
                     task.error = Some("nonzero_exit".into());
                     State::Failed
                 } else {
+                    if let Some(p) = &mut task.progress {
+                        p.phase = Phase::Complete;
+                    }
                     State::Succeeded
                 };
                 task.result = Some(out);
+            }
+            Err(TaskFailure::Cancelled) => {
+                task.state = State::Cancelled;
+                if let Some(p) = &mut task.progress {
+                    p.phase = Phase::Complete;
+                }
+            }
+            Err(TaskFailure::Interrupted(reason)) => {
+                if task.state == State::Cancelling
+                    && let Some(p) = &mut task.progress
+                {
+                    p.phase = Phase::Cleaning;
+                }
+                task.error = Some(reason.into());
+                task.state = State::Interrupted;
             }
             Err(TaskFailure::Failed(reason)) => {
                 task.error = Some(reason.into());
@@ -256,20 +546,56 @@ impl Ledger {
             }
             Err(TaskFailure::Unknown(reason)) => {
                 task.error = Some(reason.into());
-                task.state = State::Unknown;
+                task.state = if task.action == Action::Download {
+                    State::Failed
+                } else if let Some(p) = &mut task.progress
+                    && p.phase != Phase::Publishing
+                {
+                    if task.state == State::Cancelling {
+                        p.phase = Phase::Cleaning;
+                    }
+                    State::Interrupted
+                } else {
+                    State::Unknown
+                };
             }
         }
+        self.audit
+            .task(now, Event::Finished, record.uid, &record.grant_id, task);
     }
 
-    /// Running records without a worker survive a restart as unknown. Do not
-    /// launch another worker, even if the original reply never reached the client.
-    pub fn recover(&mut self, active: impl Fn(&str) -> bool) {
+    /// Only pre-publication transfers can be resumed. Never start work on recovery.
+    pub fn recover(&mut self, active: impl Fn(&str) -> bool, now: u64) -> bool {
+        let mut changed = false;
         for record in &mut self.records {
-            if record.task.state == State::Running && !active(&record.task.id) {
-                record.task.state = State::Unknown;
+            if record.task.state.active() && !active(&record.task.id) {
+                record.task.state = if record.task.action == Action::Download {
+                    if record.task.state == State::Cancelling {
+                        State::Cancelled
+                    } else {
+                        State::Failed
+                    }
+                } else if record
+                    .task
+                    .progress
+                    .is_some_and(|p| p.phase != Phase::Publishing)
+                {
+                    State::Interrupted
+                } else {
+                    State::Unknown
+                };
                 record.task.error = Some("worker_lost".into());
+                self.audit.task(
+                    now,
+                    Event::Recovered,
+                    record.uid,
+                    &record.grant_id,
+                    &record.task,
+                );
+                changed = true;
             }
         }
+        changed
     }
 }
 
@@ -296,6 +622,127 @@ mod tests {
             request_id: "r".into(),
         }
     }
+
+    fn transfer() -> (Ledger, Progress) {
+        let mut ledger = Ledger::default();
+        let g = Grant {
+            rule: Rule::Upload {
+                destination: "/test/file".into(),
+                bytes: 11,
+                sha256: "a".repeat(64),
+            },
+            ..grant()
+        };
+        ledger.approve(g.clone(), 1).unwrap();
+        ledger.begin(&g, "task".into(), "request".into(), 2);
+        let mut complete = Progress::new(11);
+        complete.transferred_bytes = 11;
+        complete.verified_bytes = 11;
+        complete.phase = Phase::Publishing;
+        (ledger, complete)
+    }
+
+    #[test]
+    fn expired_authorization_removes_access_but_keeps_a_task_audit_event() {
+        let (mut ledger, _) = transfer();
+        assert!(ledger.compact(60));
+        assert!(!ledger.compact(61));
+        assert!(ledger.get(33, "task", false, 61).is_none());
+        let page = ledger.audit.page(
+            &zterminal_protocol::audit::Query {
+                task_id: Some("task".into()),
+                ..Default::default()
+            },
+            61,
+        );
+        let event = page.entries.last().unwrap();
+        assert_eq!(event.event, Event::Expired);
+        assert_eq!(event.state, Some(State::Unknown));
+        assert_eq!(event.reason.as_deref(), Some("authorization_expired"));
+    }
+
+    #[test]
+    fn cancel_wins_before_publish_and_only_cleanup_can_retry() {
+        let (mut ledger, complete) = transfer();
+        assert!(ledger.cancel(44, "task", 3).is_err());
+        assert!(ledger.cancel(33, "task", 60).is_err());
+        assert_eq!(
+            ledger.cancel(33, "task", 3).unwrap().state,
+            State::Cancelling
+        );
+        assert!(!ledger.publishing("task", complete, 3));
+        assert!(ledger.recover(|_| false, 4));
+        assert!(!ledger.recover(|_| false, 5));
+        assert!(ledger.resumable(33, "task", 5).is_err());
+        assert_eq!(
+            ledger.cancel(33, "task", 5).unwrap().state,
+            State::Cancelling
+        );
+        ledger.finish(
+            "task",
+            Err(TaskFailure::Cancelled),
+            17,
+            Some(Progress::new(11)),
+            6,
+        );
+        assert_eq!(
+            ledger.cancel(33, "task", 7).unwrap().state,
+            State::Cancelled
+        );
+        assert!(ledger.resume(33, "task", 7).is_err());
+    }
+
+    #[test]
+    fn recovery_after_publish_never_allows_automatic_or_explicit_replay() {
+        let (mut ledger, complete) = transfer();
+        assert!(!ledger.publishing(
+            "task",
+            Progress {
+                verified_bytes: 10,
+                ..complete
+            },
+            3
+        ));
+        assert!(!ledger.publishing("task", complete, 60));
+        assert!(ledger.publishing("task", complete, 3));
+        assert!(!ledger.publishing("task", complete, 3));
+        assert!(ledger.cancel(33, "task", 3).is_err());
+        assert!(ledger.recover(|_| false, 4));
+        assert_eq!(
+            ledger.get(33, "task", false, 5).unwrap().state,
+            State::Unknown
+        );
+        assert!(ledger.resume(33, "task", 5).is_err());
+        assert!(ledger.cancel(33, "task", 5).is_err());
+    }
+
+    #[test]
+    fn only_the_original_caller_can_resume_and_only_once_per_interruption() {
+        let (mut ledger, _) = transfer();
+        ledger.finish(
+            "task",
+            Err(TaskFailure::Unknown("timeout")),
+            30000,
+            Some(Progress::new(11)),
+            3,
+        );
+        assert_eq!(
+            ledger.get(33, "request", true, 4).unwrap().state,
+            State::Interrupted
+        );
+        assert!(ledger.resume(34, "task", 4).is_err());
+        assert!(ledger.resume(33, "task", 60).is_err());
+        let task = ledger.resume(33, "task", 4).unwrap();
+        assert_eq!(task.request_id, "request");
+        assert_eq!(task.state, State::Running);
+        assert!(ledger.resume(33, "task", 4).is_err());
+        assert!(ledger.revoke("g", 5));
+        assert!(ledger.resume(33, "task", 6).is_err());
+        assert!(ledger.cancel(33, "task", 6).is_err());
+        assert!(ledger.get(33, "task", false, 6).is_none());
+        let journal = ledger.audit.page(&Default::default(), 6);
+        assert_eq!(journal.entries.last().unwrap().event, Event::Revoked);
+    }
     #[test]
     fn paths_exclude_shell_syntax_and_traversal() {
         for program in [
@@ -314,6 +761,7 @@ mod tests {
             assert!(Ledger::default().approve(g, 1).is_err());
         }
         for path in [
+            "/logs/.zterminal-reserved.part",
             "/logs/../test",
             "/logs/./test",
             "/logs/",
@@ -338,12 +786,12 @@ mod tests {
         ledger.begin(&g, "a".into(), request.request_id.clone(), 2);
         assert!(ledger.get(34, "a", false, 3).is_none());
         assert!(ledger.get(33, "a", false, 60).is_none());
-        ledger.recover(|_| false);
+        ledger.recover(|_| false, 3);
         let Ok(Admission::Existing(task)) = ledger.authorize(33, &request, None, 3) else {
             panic!()
         };
         assert_eq!(task.state, State::Unknown);
-        assert!(ledger.revoke("g"));
+        assert!(ledger.revoke("g", 3));
         assert!(ledger.records.is_empty());
         assert_eq!(ledger.retired.len(), 1);
         ledger
@@ -381,7 +829,7 @@ mod tests {
         ));
         assert!(ledger.authorize(33, &request, None, 2).is_err());
         assert!(ledger.authorize(33, &request, Some((4, &hash)), 2).is_ok());
-        ledger.invalidate_host("host");
+        ledger.invalidate_host("host", false, 2);
         assert!(ledger.authorize(33, &request, Some((4, &hash)), 2).is_err());
     }
 }

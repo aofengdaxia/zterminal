@@ -29,16 +29,35 @@ pub struct SavedHost {
     pub id: String,
     pub profile: Profile,
     pub fingerprint: String,
+    /// Regenerated on every save, including credential-only changes.
+    /// Legacy encrypted catalogs predate this field.
+    #[serde(default)]
+    pub revision: String,
 }
 
 #[derive(Serialize, Deserialize)]
 #[serde(tag = "op", rename_all = "snake_case", deny_unknown_fields)]
 pub enum OwnerRequest {
+    Archive {},
+    Tasks {},
+    TaskOutput {
+        task_id: String,
+        after: u64,
+    },
+    StopTask {
+        task_id: String,
+    },
+    Audit {
+        query: crate::audit::Query,
+    },
     List,
     Grants {},
     Grant {
         uid: u32,
         host_id: String,
+        /// Bind an interactive approval to the exact host shown for review.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        if_revision: Option<String>,
         scope: String,
         ttl_seconds: u64,
         timeout_seconds: u64,
@@ -76,20 +95,66 @@ impl OwnerRequest {
 #[derive(Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
 pub enum OwnerReply {
-    Grants { grants: Vec<Grant> },
-    Granted { grant: Grant },
+    Archived {
+        through: u64,
+        segments: usize,
+    },
+    Tasks {
+        tasks: Vec<crate::tasks::Summary>,
+        aliases: std::collections::BTreeMap<String, String>,
+    },
+    TaskOutput {
+        page: crate::tasks::OutputPage,
+    },
+    StopRequested,
+    Audit {
+        page: crate::audit::Page,
+    },
+    Grants {
+        grants: Vec<Grant>,
+    },
+    Granted {
+        grant: Grant,
+    },
     Revoked,
-    Hosts { hosts: Vec<SavedHost> },
-    Challenge { token: String, host: SavedHost },
-    Saved { id: String },
+    Hosts {
+        hosts: Vec<SavedHost>,
+    },
+    Challenge {
+        token: String,
+        host: SavedHost,
+    },
+    Saved {
+        id: String,
+    },
     Verified,
     Deleted,
-    Error { code: String },
+    Error {
+        code: String,
+    },
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn legacy_hosts_and_noninteractive_grants_remain_readable() {
+        let old = r#"{"id":"lab","profile":{"alias":"test","address":"test.invalid","port":22,"login":"demo","environment":"test","method":"ed25519"},"fingerprint":"pin"}"#;
+        assert_eq!(serde_json::from_str::<SavedHost>(old).unwrap().revision, "");
+        let request = r#"{"op":"grant","uid":12003,"host_id":"lab","scope":"check","ttl_seconds":60,"timeout_seconds":30,"rule":{"kind":"check","program":"/usr/local/check"}}"#;
+        assert!(matches!(
+            serde_json::from_str::<OwnerRequest>(request),
+            Ok(OwnerRequest::Grant {
+                if_revision: None,
+                ..
+            })
+        ));
+        let guarded = request.replace("\"uid\"", "\"if_revision\":\"r1\",\"uid\"");
+        assert!(
+            matches!(serde_json::from_str::<OwnerRequest>(&guarded), Ok(OwnerRequest::Grant{if_revision: Some(r), ..}) if r == "r1")
+        );
+    }
+
     #[test]
     fn owner_messages_do_not_accept_plaintext_or_assistant_fields() {
         for request in [

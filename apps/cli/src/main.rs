@@ -97,12 +97,9 @@ async fn run(client: zterminal_ipc::HostClient) -> ExitCode {
             wait,
             json,
         } => {
-            return print_result(
-                tasks::run(command, wait)
-                    .await
-                    .map(|t| (serde_json::json!(t), tasks::exit(&t))),
-                json,
-            );
+            return tasks::run(command, wait, json)
+                .await
+                .unwrap_or_else(|code| print_result(Err(code), json));
         }
         Command::Hosts {
             command: HostCommand::List { json },

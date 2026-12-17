@@ -92,3 +92,80 @@
   width: 14px;
   height: 14px;
 }
+.owner-head button {
+  flex-shrink: 0;
+}
+.owner-panel .audit-filter {
+  display: grid;
+  grid-template-columns: minmax(0, 1.1fr) minmax(82px, 1fr) minmax(0, 1fr) auto;
+  align-items: center;
+  gap: 6px;
+}
+.owner-panel .audit-filter > * {
+  min-width: 0;
+  margin: 0;
+  padding: 8px;
+  font-size: 12px;
+}
+.owner-panel .audit-log {
+  padding-right: 8px;
+  max-height: min(34dvh, 360px);
+}
+.owner-panel .audit-row {
+  margin: 0;
+  padding: 12px 3px;
+  border-bottom: 1px solid #323744;
+}
+.audit-row summary strong {
+  color: var(--text);
+  font-weight: 550;
+}
+.audit-row time {
+  float: right;
+  font-variant-numeric: tabular-nums;
+  font-size: 11px;
+}
+.audit-row summary span {
+  color: var(--sub);
+  margin-left: 8px;
+}
+.audit-row summary [data-state="succeeded"] {
+  color: var(--green);
+}
+.audit-row summary :is([data-state="unknown"], [data-state="failed"], [data-state="interrupted"]) {
+  color: var(--red);
+}
+.audit-row small {
+  display: block;
+  margin: 5px 0 0 14px;
+  font-size: 11px;
+  overflow-wrap: anywhere;
+}
+.audit-row code {
+  display: block;
+  user-select: text;
+  padding: 8px 10px;
+  margin-top: 8px;
+  border-radius: 6px;
+  background: var(--page);
+  color: var(--sub);
+}
+.audit-log > button {
+  width: 100%;
+  margin: 8px 0;
+}
+@media (max-width: 480px) {
+  .owner-head {
+    flex-wrap: wrap;
+  }
+  .owner-head .host-search {
+    flex-basis: 100%;
+  }
+  .owner-panel .audit-filter {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+  .audit-row time {
+    display: block;
+    float: none;
+  }
+}

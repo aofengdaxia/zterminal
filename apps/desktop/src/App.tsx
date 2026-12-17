@@ -1,4 +1,6 @@
 import { useEffect, useRef, useState } from "react";
+import { TaskWorkspace } from "./OwnerTasks";
+import { ownerSupported } from "./owner";
 import { Play } from "lucide-react";
 import { Terminal } from "./preview/Terminal";
 import { getHistoryStorage, canPersist, loadLog, saveLog } from "./preview/history";
@@ -63,6 +65,7 @@ export function App() {
   const [storage] = useState(getHistoryStorage);
   const [demo, setDemo] = useState(() => startDemo(loadLog(storage)));
   const [writeFailed, setWriteFailed] = useState<Record<string, boolean>>({});
+  const [demoTasks, setDemoTasks] = useState(false);
   const [books, setBooks] = useState(examples);
   const [dialog, setDialog] = useState<DialogState>();
   const [search, find] = useState<string>();
@@ -331,12 +334,14 @@ export function App() {
         );
       case "tasks":
         return (
-          <Tasks
-            tasks={demo.tasks}
-            hosts={hosts}
-            open={(task) => setDialog({ type: "task", task })}
-            collect={edit}
-          />
+          <TaskWorkspace visible={panes.has(tab.id)} demo={demoTasks} setDemo={setDemoTasks}>
+            <Tasks
+              tasks={demo.tasks}
+              hosts={hosts}
+              open={(task) => setDialog({ type: "task", task })}
+              collect={edit}
+            />
+          </TaskWorkspace>
         );
       case "settings":
         return (
@@ -356,6 +361,7 @@ export function App() {
   return (
     <div className="app" style={{ "--terminal-size": fontSize + "px" } as React.CSSProperties}>
       <TabStrip
+        liveTasks={active.kind === "tasks" && ownerSupported() && !demoTasks}
         tabs={tabs}
         active={active}
         visible={visible}

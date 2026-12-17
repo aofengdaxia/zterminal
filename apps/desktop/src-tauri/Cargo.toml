@@ -15,6 +15,7 @@ zterminal-protocol = { path = "../../../crates/protocol" }
 
 [target.'cfg(target_os = "linux")'.dependencies]
 gtk = "0.19"
+serde = { version = "1", features = ["derive"] }
 libc = "0.2"
 zeroize = "1.9"
 

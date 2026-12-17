@@ -1,3 +1,4 @@
+pub mod spool;
 pub mod ssh;
 pub mod storage;
 pub mod vault;

@@ -58,6 +58,11 @@ impl OwnerClient {
         Ok(Self(separate_uid(uid)?))
     }
 
+    /// For the owner account picker. The daemon independently enforces this.
+    pub fn is_assistant_uid(&self, uid: u32) -> bool {
+        uid != self.0 && separate_uid(uid).is_ok()
+    }
+
     pub async fn call(&self, request: OwnerRequest, secret: &[u8]) -> io::Result<OwnerReply> {
         if request.secret_length() != Some(secret.len()) {
             return Err(crate::invalid_frame());

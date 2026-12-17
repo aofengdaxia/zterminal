@@ -23,15 +23,18 @@ fn main() {
         .expect("unable to initialize host discovery channel");
     let builder = tauri::Builder::default().manage(client);
     #[cfg(target_os = "linux")]
-    let builder =
-        builder
-            .manage(owner::Pending::default())
-            .invoke_handler(tauri::generate_handler![
-                service_status,
-                list_hosts,
-                owner::manage_hosts,
-                owner::confirm_host
-            ]);
+    let builder = builder
+        .manage(owner::Pending::default())
+        .manage(owner::access::Reviewed::default())
+        .invoke_handler(tauri::generate_handler![
+            service_status,
+            list_hosts,
+            owner::manage_hosts,
+            owner::confirm_host,
+            owner::access::read_access,
+            owner::access::review_local_file,
+            owner::access::confirm_access
+        ]);
     #[cfg(not(target_os = "linux"))]
     let builder = builder.invoke_handler(tauri::generate_handler![service_status, list_hosts]);
     builder

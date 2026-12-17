@@ -4046,6 +4046,7 @@ version = "0.1.0"
 dependencies = [
  "gtk",
  "libc",
+ "serde",
  "tauri",
  "tauri-build",
  "zeroize",
@@ -4063,6 +4064,7 @@ dependencies = [
  "rustix",
  "serde",
  "serde_json",
+ "sha2",
  "tokio",
  "zeroize",
  "zterminal-protocol",

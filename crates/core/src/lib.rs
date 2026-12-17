@@ -1,5 +1,7 @@
 //! Service decisions. Only the daemon calls this entry point.
+pub mod audit;
 mod inventory;
+pub mod output;
 pub mod tasks;
 pub use inventory::{AccessError, Host, Inventory, TrustedHost, valid_id};
 use zterminal_protocol::{Operation, PROTOCOL_VERSION, Request, Response, Status};

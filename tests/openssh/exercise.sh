@@ -33,7 +33,13 @@ start_keyring() {
         gnome-keyring-daemon --foreground --unlock --components=secrets >/dev/null &
     keyring=$!
     for _ in $(seq 1 50); do
-        if as_service gdbus call --session --dest org.freedesktop.secrets \
+        # Calling the collection too early can auto-start a second, locked
+        # keyring. Ask the bus itself whether our process has acquired the name.
+        if as_service gdbus call --session --dest org.freedesktop.DBus \
+            --object-path /org/freedesktop/DBus \
+            --method org.freedesktop.DBus.NameHasOwner org.freedesktop.secrets \
+            2>/dev/null | grep -q 'true' &&
+            as_service gdbus call --session --dest org.freedesktop.secrets \
             --object-path /org/freedesktop/secrets/collection/login \
             --method org.freedesktop.DBus.Properties.Get org.freedesktop.Secret.Collection Locked \
             2>/dev/null | grep -q '<false>'; then return; fi
@@ -56,6 +62,14 @@ python3 /usr/local/bin/tasks.py submit
 stop_service
 start_service
 python3 /usr/local/bin/tasks.py recover
+python3 /usr/local/bin/tasks.py interrupt-upload
+stop_service
+start_service
+python3 /usr/local/bin/tasks.py resume-upload
+if [ "$ZTERMINAL_TEST_GIB" = 1 ]; then
+    python3 /usr/local/bin/tasks.py max-upload
+    grep '^VmHWM:' "/proc/$service/status"
+fi
 as_service gdbus call --session --dest org.freedesktop.secrets \
     --object-path /org/freedesktop/secrets --method org.freedesktop.Secret.Service.Lock \
     "['/org/freedesktop/secrets/collection/login']" >/dev/null

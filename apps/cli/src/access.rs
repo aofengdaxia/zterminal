@@ -2,7 +2,7 @@
 use clap::{Args, Subcommand};
 use serde_json::{Value, json};
 use std::path::PathBuf;
-use zterminal_ipc::{owner::OwnerClient, tasks::local_file};
+use zterminal_ipc::{owner::OwnerClient, tasks::review_file};
 use zterminal_protocol::{
     owner::{OwnerReply, OwnerRequest},
     tasks::Rule,
@@ -19,9 +19,9 @@ pub struct Options {
     /// Grant lifetime in seconds (1..86400).
     #[arg(long, default_value_t = 3600)]
     ttl: u64,
-    /// Maximum duration of a single attempt, in seconds (1..300).
-    #[arg(long, default_value_t = 30)]
-    timeout: u64,
+    /// Seconds per attempt. Checks default to 30 (1..300), transfers to 600 (1..3600).
+    #[arg(long)]
+    timeout: Option<u64>,
 }
 
 impl Options {
@@ -29,9 +29,13 @@ impl Options {
         OwnerRequest::Grant {
             uid: self.uid,
             host_id: self.host,
+            if_revision: None,
             scope: self.scope,
             ttl_seconds: self.ttl,
-            timeout_seconds: self.timeout,
+            timeout_seconds: self.timeout.unwrap_or(match rule {
+                Rule::Check { .. } => 30,
+                Rule::Upload { .. } | Rule::Download { .. } => 600,
+            }),
             rule,
         }
     }
@@ -39,6 +43,44 @@ impl Options {
 
 #[derive(Subcommand)]
 pub enum Access {
+    /// List current tasks across the owner's active approvals.
+    Tasks,
+    /// Request cancellation of a running task as the owner.
+    Stop { task_id: String },
+    /// Query sanitized check output as the owner.
+    Output {
+        task_id: String,
+        #[arg(long, default_value_t = 0)]
+        after: u64,
+    },
+    /// Seal any pending redacted events into the local encrypted archive.
+    Archive,
+    /// Authorize one exact remote file for download. Check its digest separately.
+    GrantDownload {
+        #[command(flatten)]
+        options: Options,
+        #[arg(long)]
+        source: String,
+        #[arg(long)]
+        bytes: usize,
+        #[arg(long)]
+        sha256: String,
+    },
+    /// Read the owner's redacted audit journal. Use the returned next cursor for --after.
+    Audit {
+        #[arg(long)]
+        archive: bool,
+        #[arg(long)]
+        uid: Option<u32>,
+        #[arg(long)]
+        host: Option<String>,
+        #[arg(long)]
+        task: Option<String>,
+        #[arg(long, default_value_t = 0)]
+        after: u64,
+        #[arg(long, value_parser=clap::value_parser!(u32).range(1..=100))]
+        limit: Option<u32>,
+    },
     /// Show saved IDs, display names and current grants. No login credentials.
     List,
     /// Permit one fixed, argument-free remote executable.
@@ -72,6 +114,42 @@ pub async fn run(command: Access) -> Result<Value, String> {
         reply => Ok(reply),
     };
     let request = match command {
+        Access::Tasks => OwnerRequest::Tasks {},
+        Access::Stop { task_id } => OwnerRequest::StopTask { task_id },
+        Access::Output { task_id, after } => OwnerRequest::TaskOutput { task_id, after },
+        Access::Archive => OwnerRequest::Archive {},
+        Access::GrantDownload {
+            options,
+            source,
+            bytes,
+            sha256,
+        } => options.approve(Rule::Download {
+            source,
+            bytes,
+            sha256: sha256.to_ascii_lowercase(),
+        }),
+        Access::Audit {
+            archive,
+            uid,
+            host,
+            task,
+            after,
+            limit,
+        } => {
+            let query = zterminal_protocol::audit::Query {
+                archive,
+                uid,
+                host_id: host,
+                task_id: task,
+                after,
+                before: None,
+                limit: limit.map(|v| v as usize),
+            };
+            let OwnerReply::Audit { page } = send(OwnerRequest::Audit { query }).await? else {
+                return Err("incompatible_protocol".into());
+            };
+            return Ok(json!(page));
+        }
         Access::List => {
             let OwnerReply::Hosts { hosts } = send(OwnerRequest::List).await? else {
                 return Err("incompatible_protocol".into());
@@ -88,12 +166,10 @@ pub async fn run(command: Access) -> Result<Value, String> {
             file,
             destination,
         } => {
-            let bytes = local_file(&file).map_err(|_| "invalid_local_file")?;
-            let hash = ring::digest::digest(&ring::digest::SHA256, &bytes);
-            let sha256 = hash.as_ref().iter().map(|b| format!("{b:02x}")).collect();
+            let (bytes, sha256) = review_file(&file).map_err(|_| "invalid_local_file")?;
             options.approve(Rule::Upload {
                 destination,
-                bytes: bytes.len(),
+                bytes,
                 sha256,
             })
         }

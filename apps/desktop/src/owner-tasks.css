@@ -1,0 +1,221 @@
+.demo-sign.live-sign {
+  display: flex;
+  align-items: center;
+  color: var(--green);
+  white-space: nowrap;
+}
+/* Keep controls local to the selected task tab, including in a split pane. */
+.task-workspace, .live-tasks {
+  display: flex;
+  flex-direction: column;
+  flex: 1;
+  min-height: 0;
+  min-width: 0;
+}
+.task-workspace {
+  container-type: inline-size;
+  overflow: auto;
+}
+.task-source, .audit-sources, .live-tasks header, .live-tasks h2, .job-search {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.task-source {
+  padding: 10px 20px;
+  border-bottom: 1px solid var(--stroke);
+  background: var(--surface);
+}
+.task-source button, .audit-sources button, .live-tasks header > button, .job-details button {
+  padding: 6px 10px;
+  border-radius: 6px;
+  font-size: 12px;
+}
+.task-source [aria-pressed="true"], .audit-sources [aria-pressed="true"] {
+  background: var(--wash);
+  color: var(--accent);
+}
+.audit-sources {
+  margin-bottom: 6px;
+}
+.audit-sources button:last-child {
+  margin-left: auto;
+  color: var(--accent);
+}
+.live-tasks {
+  padding: 20px;
+  overflow: auto;
+}
+.live-tasks header {
+  justify-content: space-between;
+  flex-wrap: wrap;
+  flex-shrink: 0;
+}
+.live-tasks h2 {
+  font-size: 17px;
+  font-weight: 600;
+}
+.live-tasks h2 .lucide {
+  color: var(--accent);
+}
+.job-search {
+  flex: 1;
+  max-width: 305px;
+  min-width: 135px;
+  margin-left: auto;
+  font-size: 12px;
+  color: var(--mute);
+  background: var(--surface);
+  border-radius: 6px;
+  border: 1px solid var(--stroke);
+  padding: 7px 10px;
+}
+.job-search input {
+  flex: 1;
+  color: var(--text);
+}
+.job-search:focus-within {
+  border-color: var(--ink);
+}
+.live-tasks .filters {
+  flex-wrap: wrap;
+  margin: 14px 0;
+}
+.job-columns {
+  display: grid;
+  grid-template-columns: minmax(238px, 33%) minmax(0, 1fr);
+  gap: 20px;
+  min-height: 220px;
+  flex: 1;
+}
+.job-list, .job-details {
+  min-width: 0;
+  overflow: auto;
+}
+.job-list > button {
+  width: 100%;
+  display: grid;
+  grid-template-columns: 18px minmax(0, 1fr) auto;
+  text-align: left;
+  padding: 12px;
+  row-gap: 4px;
+  border: 1px solid transparent;
+  margin-bottom: 3px;
+  font-size: 12px;
+}
+.job-list > button[aria-pressed="true"] {
+  background: var(--wash);
+  border-color: #514674;
+}
+.job-list b, .job-list small {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.job-list b {
+  color: var(--text);
+  font: 500 13px var(--mono);
+}
+.job-list small {
+  grid-column: 2;
+}
+.job-list small, .job-list time, .job-details small {
+  font-size: 11px;
+  font-weight: 400;
+  color: var(--sub);
+}
+.job-list time, .job-list [data-state] {
+  text-align: right;
+}
+.job-list .lucide,
+.live-tasks [data-state="running"] {
+  color: var(--accent);
+}
+.live-tasks [data-state="succeeded"] {
+  color: var(--green);
+}
+.live-tasks :is([data-state="failed"], [data-state="unknown"], [data-state="interrupted"], [role="alert"]),
+.job-error, .live-tasks .stop-job {
+  color: var(--red);
+}
+.job-details {
+  padding: 18px;
+  background: var(--surface);
+  border: 1px solid var(--stroke);
+  border-radius: 10px;
+  font-size: 13px;
+  overflow-wrap: anywhere;
+}
+.job-details :is(h3,h4) {
+  margin: 0;
+  font-weight: 600;
+}
+.job-details dl {
+  display: grid;
+  grid-template-columns: max-content minmax(0, 1fr);
+  gap: 7px 18px;
+  margin: 18px 0;
+}
+.job-details dt, .job-details p {
+  color: var(--sub);
+}
+.job-details p {
+  margin: 10px 0;
+}
+.job-details dd {
+  margin: 0;
+  user-select: text;
+}
+.job-details code {
+  font: 12px var(--mono);
+}
+.job-progress {
+  margin: 16px 0;
+}
+.job-progress progress {
+  width: 100%;
+  accent-color: var(--accent);
+}
+.live-tasks .stop-job {
+  border: 1px solid #69404b;
+}
+.job-confirm {
+  padding: 2px 12px 12px;
+  background: var(--raised);
+  border-radius: 7px;
+}
+.job-output h4 {
+  margin: 20px 0 8px;
+  display: flex;
+  justify-content: space-between;
+}
+.job-output pre {
+  background: var(--page);
+  padding: 12px;
+  border-radius: 6px;
+  font: 12px/1.8 var(--mono);
+  max-height: 42vh;
+  overflow: auto;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  user-select: text;
+}
+.job-output pre span {
+  display: block;
+}
+.job-output b {
+  margin-right: 12px;
+  color: var(--mute);
+  font-weight: 400;
+}
+.job-output [data-stream="stderr"] b {
+  color: var(--red);
+}
+@container (max-width: 680px) {
+  .live-tasks { padding: 12px; }
+  .job-columns { display: block; min-height: auto; }
+  .job-list { max-height: 25vh; margin-bottom: 12px; }
+  .job-details { padding: 12px; }
+  .job-search { flex-basis: 100%; max-width: none; order: 2; }
+  .live-tasks .filters button { padding: 5px; }
+}

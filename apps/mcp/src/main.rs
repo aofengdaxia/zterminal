@@ -67,8 +67,13 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     #[cfg(target_os = "linux")]
     let tool_router = if let Some(client) = &tasks {
         let mut extra = Server::task_router();
+        if !client.downloads_enabled() {
+            extra.remove_route("zterminal_download");
+            extra.remove_route("zterminal_fetch");
+        }
         if !client.uploads_enabled() {
             extra.remove_route("zterminal_upload");
+            extra.remove_route("zterminal_resume");
         }
         tool_router + extra
     } else {

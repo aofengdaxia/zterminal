@@ -71,7 +71,11 @@
 
 Linux 独立服务使用 [secret-service 6.0.0](https://crates.io/crates/secret-service/6.0.0)（MIT 或 Apache-2.0）经 D-Bus 与系统密钥库建立 DH 加密会话，用 [tempfile 3.27.0](https://crates.io/crates/tempfile/3.27.0)（MIT 或 Apache-2.0）在同目录替换快照。桌面原生窗口使用 [gtk 0.19.0](https://crates.io/crates/gtk/0.19.0)（MIT），与 Tauri 的 Linux GTK 3 依赖一致。已在隔离容器验证 GNOME Keyring 48、OpenSSH 10.0p2 的 Ed25519 和密码认证。SSH 证书、加密私钥、Agent 和其他平台的原生密钥库仍待验证。
 
-P0.2 Linux 无头服务使用 [russh-sftp 4.0.0](https://crates.io/crates/russh-sftp/4.0.0)（Apache-2.0），已加入 Linux 后台的运行依赖。通过 SSH 子系统写入独占临时文件、读回校验再用 SFTP v3 标准重命名发布，验证 OpenSSH 目标上已有文件不会被覆盖。
+P0.2 Linux 无头服务使用 [russh-sftp 4.0.0](https://crates.io/crates/russh-sftp/4.0.0)（Apache-2.0）。本机使用 Tokio 文件流、`tempfile` 匿名文件和 `ring` 的 ChaCha20-Poly1305 分块暂存，逐份生成临时密钥。远端通过 SFTP 写入独占临时文件，续传比对已有前缀，完整读回校验后用 SFTP v3 标准重命名发布。在 OpenSSH 上验证了已有文件不会被覆盖。
+
+Linux 维护者 CLI 和桌面共用 `zterminal_ipc::tasks::review_file` 对本地副本进行分块校验。桌面用 GTK 选择文件并展示原生权限确认窗口，文件内容和本地路径留在 Rust 进程中。授权以助手账号 UID 为准，桌面只展示候选账号名。
+
+下载端直接使用锁文件中的 [sha2 0.11.3](https://crates.io/crates/sha2/0.11.3)（MIT 或 Apache-2.0），在 Linux 客户端独立核对服务已验证的 SHA-256。`O_TMPFILE` 和 `linkat` 让客户端在校验完成后才发布本地文件。该路径需要相应文件系统支持。审计归档沿用系统密钥库保护的主密钥和加密快照索引，按序号分段保留。
 
 离线数据库原型使用 [sql.js 1.17.0](https://github.com/sql-js/sql.js)（MIT）的 WebAssembly 浏览器构建。查询在独立 Web Worker 中访问内存示例库。单文件 HTML 内嵌 Worker 和引擎，桌面包从应用同源资源加载 Worker。两种构建都包含许可声明。此处按 SQLite 语义运行查询，MySQL 和 PostgreSQL 的专用语法、连接与权限验证留到 P2。
 
@@ -113,7 +117,7 @@ Tauri 的 Rust 进程负责桌面桥接，独立后台服务持有任务和连�
 
 ### 凭据与权限
 
-以“把配置文件上传到 `orders-test`”为例，助手提供主机别名、源文件和目标路径。后台校验调用方、解析固定目标、核对文件摘要与授权，再使用绑定的凭据连接。更换凭据后，助手仍然使用原主机别名。
+以“把配置文件上传到 `orders-test`”为例，助手从授权列表取得稳定主机 ID 和操作范围，只提交它们、请求编号及本地文件名。维护者预先批准目标路径、长度和摘要。后台校验调用方、内容与授权后再使用绑定的凭据连接。更换凭据会撤销原批准。
 
 1. **存储。** 应用专属数据目录保存连接信息、证书和加密凭据库。系统密钥库保护解密密钥。模型、工具返回、日志和手册中不得出现密码、私钥或解密密钥。
 2. **隔离。** 独立进程仍可能与助手共享操作系统权限。若助手能运行本地 Shell，认证服务应使用独立受限身份或执行机。将本地 Shell 限定在调用者获准的身份下，禁止继承凭据服务的文件权限和签名接口。

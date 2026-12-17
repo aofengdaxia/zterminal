@@ -1,7 +1,9 @@
 import { useEffect, useState } from "react";
-import { ArrowLeft, KeyRound, Pencil, Plus, RefreshCw, Search, ShieldCheck, Trash2 } from "lucide-react";
+import { ArrowLeft, KeyRound, Pencil, Plus, RefreshCw, Search, ShieldCheck, Trash2, UserCheck } from "lucide-react";
 import { manage, message, type Challenge, type SavedHost, type Profile } from "./owner";
 import "./owner.css";
+import { OwnerAudit } from "./OwnerAudit";
+import { OwnerAccess } from "./OwnerAccess";
 
 const blank: Profile = {
   alias: "",
@@ -24,6 +26,8 @@ export function OwnerHosts() {
   const [busy, wait] = useState("正在读取主机…");
   const [error, fail] = useState("");
   const [notice, notify] = useState("");
+  const [auditing, showAudit] = useState(false);
+  const [accessHost, selectHost] = useState<string>();
 
   useEffect(() => {
     let active = true;
@@ -124,6 +128,18 @@ export function OwnerHosts() {
   );
   const changed = draft?.existing && pending && draft.existing.fingerprint !== pending.host.fingerprint;
   const back = () => (pending ? reset() : change());
+  if (accessHost) {
+    return <OwnerAccess hostId={accessHost} onBack={() => {
+      selectHost(undefined);
+      void refresh();
+    }} />;
+  }
+  if (auditing && items) {
+    return <OwnerAudit hosts={items} onBack={() => {
+      showAudit(false);
+      void refresh();
+    }} />;
+  }
   return (
     <section className="owner-panel" aria-label="管理 SSH 主机">
       {draft && p ? (
@@ -283,6 +299,9 @@ export function OwnerHosts() {
                 <RefreshCw />
               </button>
             </div>
+            <button disabled={!items || !!busy} onClick={() => showAudit(true)}>
+              审计记录
+            </button>
             <button
               className="primary"
               disabled={!items || !!busy}
@@ -321,6 +340,10 @@ export function OwnerHosts() {
                     <div className="owner-actions">
                       <button className="secondary" disabled={!!busy} onClick={() => void act(h, "test")}>
                         测试连接
+                      </button>
+                      <button disabled={!!busy} onClick={() => selectHost(h.id)}>
+                        <UserCheck />
+                        助手授权
                       </button>
                       <button
                         disabled={!!busy}

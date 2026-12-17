@@ -1,5 +1,6 @@
 //! Owner administration runs only in the bundled Linux app. The WebView can
-//! request a native prompt, but never supplies a path or observes secret bytes.
+//! request a native prompt, but never supplies a local path or observes secret bytes.
+pub mod access;
 use gtk::{Dialog, DialogFlags, ResponseType, prelude::*};
 use std::{fs::OpenOptions, io::Read, os::unix::fs::OpenOptionsExt, sync::Mutex};
 use tauri::{State, WebviewWindow};
@@ -27,6 +28,11 @@ pub async fn manage_hosts(
     if !matches!(
         request,
         OwnerRequest::List
+            | OwnerRequest::Audit { .. }
+            | OwnerRequest::Tasks {}
+            | OwnerRequest::TaskOutput { .. }
+            | OwnerRequest::StopTask { .. }
+            | OwnerRequest::Archive {}
             | OwnerRequest::Inspect { .. }
             | OwnerRequest::Test { .. }
             | OwnerRequest::Delete { .. }
@@ -130,19 +136,8 @@ pub async fn confirm_host(
         .take()
         .filter(|(stored, _)| stored == &token)
         .ok_or("confirmation_expired")?;
-    let (sender, mut receiver) = tauri::async_runtime::channel(1);
-    let native = window.clone();
     let fingerprint = host.fingerprint.clone();
-    window
-        .run_on_main_thread(move || {
-            let result = native
-                .gtk_window()
-                .map_err(|_| "owner_unavailable")
-                .and_then(|parent| prompt(&parent, &host));
-            let _ = sender.try_send(result);
-        })
-        .map_err(|_| "owner_unavailable")?;
-    let secret = receiver.recv().await.ok_or("cancelled")??;
+    let secret = native_dialog(window, move |parent| prompt(parent, &host)).await?;
     let request = OwnerRequest::Confirm {
         token,
         fingerprint,
@@ -152,4 +147,22 @@ pub async fn confirm_host(
         .call(request, &secret)
         .await
         .map_err(|_| "owner_unavailable")
+}
+
+async fn native_dialog<T: Send + 'static>(
+    window: WebviewWindow,
+    show: impl FnOnce(&gtk::ApplicationWindow) -> Result<T, &'static str> + Send + 'static,
+) -> Result<T, &'static str> {
+    let (sender, mut receiver) = tauri::async_runtime::channel(1);
+    let native = window.clone();
+    window
+        .run_on_main_thread(move || {
+            let result = native
+                .gtk_window()
+                .map_err(|_| "owner_unavailable")
+                .and_then(|parent| show(&parent));
+            let _ = sender.try_send(result);
+        })
+        .map_err(|_| "owner_unavailable")?;
+    receiver.recv().await.ok_or("cancelled")?
 }

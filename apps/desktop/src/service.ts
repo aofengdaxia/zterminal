@@ -23,7 +23,7 @@ export type VisibleHost = {
   id: string;
   alias: string;
   environment: string;
-  permissions: { action: "upload" | "run_check" | "read_logs"; scope: string }[];
+  permissions: { action: "upload" | "download" | "run_check" | "read_logs"; scope: string }[];
 };
 export type Discovery = { hosts: VisibleHost[] } | { error: string };
 

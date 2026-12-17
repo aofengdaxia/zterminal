@@ -1,5 +1,6 @@
 //! One atomic, authenticated snapshot per desktop UID. Only the service account
 //! can access the directory or its Secret Service session. No file-based key fallback.
+mod archive;
 use super::{
     Failure,
     vault::{Master, Vault},
@@ -27,6 +28,8 @@ const LIMIT: usize = 8 * 1024 * 1024;
 #[derive(Default, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Catalog {
+    #[serde(default)]
+    archive: archive::Index,
     #[serde(default)]
     pub tasks: zterminal_core::tasks::Ledger,
     pub hosts: BTreeMap<String, SavedHost>,
@@ -176,7 +179,7 @@ impl Storage {
         serde_json::from_slice(plain).map_err(|_| Failure::StorageCorrupt)
     }
 
-    pub fn save(&self, snapshot: &Snapshot) -> Result<(), Failure> {
+    fn commit(&self, snapshot: &Snapshot) -> Result<(), Failure> {
         let mut bytes = Zeroizing::new(
             serde_json::to_vec(&snapshot.data).map_err(|_| Failure::StorageUnavailable)?,
         );
@@ -222,7 +225,7 @@ mod tests {
             data,
             key: Some(key.clone()),
         };
-        storage.save(&snapshot).unwrap();
+        storage.save(&mut snapshot).unwrap();
         let mut original = fs::read(&storage.path).unwrap();
         assert!(storage.read(&key).is_ok());
         assert!(matches!(
@@ -234,7 +237,7 @@ mod tests {
         storage.owner = "12002".into();
         snapshot.key = None;
         assert!(matches!(
-            storage.save(&snapshot),
+            storage.save(&mut snapshot),
             Err(Failure::CredentialLocked)
         ));
         assert!(fs::read(&storage.path).unwrap() == original);

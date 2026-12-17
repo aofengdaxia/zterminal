@@ -1,7 +1,11 @@
 use clap::{Args, Subcommand};
-use std::{process::ExitCode, time::Duration};
+use std::{
+    io::{self, Write},
+    process::ExitCode,
+    time::Duration,
+};
 use zterminal_ipc::tasks::Client;
-use zterminal_protocol::tasks::{Output, Reply, Request, State, Submission, Task};
+use zterminal_protocol::tasks::{Reply, Request, State, Stream, Submission};
 
 #[derive(Args)]
 pub struct Job {
@@ -26,6 +30,27 @@ impl From<Job> for Submission {
 
 #[derive(Subcommand)]
 pub enum Command {
+    /// Stage an approved SFTP download. With --file, wait and save it in ZTERMINAL_DOWNLOAD_DIR.
+    Download {
+        #[command(flatten)]
+        job: Job,
+        #[arg(long)]
+        file: Option<String>,
+    },
+    /// Save an already verified download by basename without overwriting.
+    Fetch {
+        task_id: String,
+        #[arg(long)]
+        file: String,
+    },
+    /// Read filtered output by cursor. --follow streams lines, or JSON pages with --json.
+    Output {
+        task_id: String,
+        #[arg(long, default_value_t = 0)]
+        after: u64,
+        #[arg(long)]
+        follow: bool,
+    },
     /// Submit a pre-approved fixed check.
     Check(Job),
     /// Upload an approved file by basename inside ZTERMINAL_UPLOAD_DIR.
@@ -37,41 +62,113 @@ pub enum Command {
     },
     /// Query a task by the service-assigned task ID.
     Get { task_id: String },
+    /// Continue an interrupted upload after rechecking the original file.
+    Resume {
+        task_id: String,
+        #[arg(long)]
+        file: String,
+    },
+    /// Ask to stop a check or cancel an upload and remove its partial file.
+    Cancel { task_id: String },
     /// Recover the original task by caller request ID, without resubmitting it.
     Lookup { request_id: String },
 }
 
-pub async fn run(command: Command, wait: bool) -> Result<Task, String> {
+pub async fn run(command: Command, wait: bool, json: bool) -> Result<ExitCode, String> {
     let client = Client::configured()
         .map_err(|_| "invalid_task_client")?
         .ok_or("task_client_disabled")?;
+    let mut save = None;
     let mut reply = match command {
+        Command::Output {
+            task_id,
+            mut after,
+            follow,
+        } => loop {
+            let Reply::Output { page } = client
+                .call(Request::Output {
+                    task_id: task_id.clone(),
+                    after,
+                })
+                .await?
+            else {
+                return Err("incompatible_protocol".into());
+            };
+            let more = page.has_more;
+            let done = !(follow || wait) || (!more && !page.state.active());
+            if json {
+                if done || !page.lines.is_empty() || page.lost {
+                    writeln!(io::stdout(), "{}", serde_json::json!(page))
+                        .map_err(|_| "output_unavailable")?;
+                }
+            } else {
+                if page.lost {
+                    eprintln!("output_gap");
+                }
+                for line in &page.lines {
+                    let output: &mut dyn Write = match line.stream {
+                        Stream::Stdout => &mut io::stdout(),
+                        Stream::Stderr => &mut io::stderr(),
+                    };
+                    output
+                        .write_all(line.text.as_bytes())
+                        .and_then(|_| output.flush())
+                        .map_err(|_| "output_unavailable")?;
+                }
+            }
+            if done {
+                return Ok(if more {
+                    ExitCode::SUCCESS
+                } else {
+                    exit(page.state, page.exit_code)
+                });
+            }
+            after = page.next;
+            if !more {
+                tokio::time::sleep(Duration::from_millis(300)).await;
+            }
+        },
+        Command::Download { job, file } => {
+            if !client.downloads_enabled() {
+                return Err("download_directory_required".into());
+            }
+            save = file;
+            client.call(Request::Download { job: job.into() }).await?
+        }
+        Command::Fetch { task_id, file } => client.fetch(task_id, &file).await?,
         Command::Check(job) => client.call(Request::Check { job: job.into() }).await?,
         Command::Upload { job, file } => client.upload(job.into(), &file).await?,
         Command::Get { task_id } => client.call(Request::Get { task_id }).await?,
+        Command::Resume { task_id, file } => client.resume(task_id, &file).await?,
+        Command::Cancel { task_id } => client.call(Request::Cancel { task_id }).await?,
         Command::Lookup { request_id } => client.call(Request::Lookup { request_id }).await?,
     };
     loop {
         let Reply::Task { task } = reply else {
             return Err("incompatible_protocol".into());
         };
-        if !wait || task.state != State::Running {
-            return Ok(task);
+        if !(wait || save.is_some()) || !task.state.active() {
+            if task.state == State::Succeeded
+                && let Some(name) = save
+            {
+                client.fetch(task.id.clone(), &name).await?;
+            }
+            return Ok(super::print_result(
+                Ok((serde_json::json!(task), exit(task.state, task.exit_code()))),
+                json,
+            ));
         }
         tokio::time::sleep(Duration::from_millis(350)).await;
         reply = client.call(Request::Get { task_id: task.id }).await?;
     }
 }
 
-pub fn exit(task: &Task) -> ExitCode {
-    match task.state {
+fn exit(state: State, exit_code: Option<u32>) -> ExitCode {
+    match state {
         State::Unknown => ExitCode::from(2),
-        State::Failed => match task.result.as_ref() {
-            Some(Output::Check { exit_code, .. }) => {
-                ExitCode::from(u8::try_from(*exit_code).unwrap_or(1))
-            }
-            _ => ExitCode::FAILURE,
-        },
-        State::Running | State::Succeeded => ExitCode::SUCCESS,
+        State::Cancelled => ExitCode::from(3),
+        State::Interrupted => ExitCode::from(4),
+        State::Failed => ExitCode::from(exit_code.and_then(|n| u8::try_from(n).ok()).unwrap_or(1)),
+        State::Running | State::Cancelling | State::Succeeded => ExitCode::SUCCESS,
     }
 }

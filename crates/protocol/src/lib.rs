@@ -1,6 +1,7 @@
 //! Public, versioned local messages. Keep this crate free of transports and credentials.
 use semver::Version;
 use serde::{Deserialize, Serialize};
+pub mod audit;
 pub mod owner;
 pub mod tasks;
 
@@ -25,6 +26,7 @@ pub enum Operation {
 #[serde(rename_all = "snake_case")]
 pub enum Action {
     Upload,
+    Download,
     RunCheck,
     ReadLogs,
 }

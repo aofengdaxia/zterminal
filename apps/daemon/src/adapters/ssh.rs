@@ -7,7 +7,6 @@ use russh::{
 use std::{
     net::{IpAddr, Shutdown, TcpStream},
     sync::{Arc, OnceLock},
-    time::Duration,
 };
 use zterminal_core::TrustedHost;
 
@@ -91,10 +90,9 @@ async fn handshake(
         expected,
         observed: observed.clone(),
     };
-    let config = client::Config {
-        inactivity_timeout: Some(Duration::from_secs(10)),
-        ..Default::default()
-    };
+    // A healthy command can be silent for its entire run. Callers cap login
+    // and total operation time independently of packet activity.
+    let config = client::Config::default();
     let session = client::connect_stream(Arc::new(config), stream, handler)
         .await
         .map_err(|e| match e {

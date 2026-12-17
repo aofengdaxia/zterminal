@@ -2,7 +2,7 @@ import { useEffect, useState } from "react";
 import { RefreshCw, Search } from "lucide-react";
 import { readHosts, type Discovery } from "./service";
 
-const actions = { upload: "上传", run_check: "运行检查", read_logs: "读取日志" };
+const actions = { upload: "上传", download: "下载", run_check: "运行检查", read_logs: "读取日志" };
 
 export function AuthorizedHosts() {
   const [result, setResult] = useState<Discovery>();
