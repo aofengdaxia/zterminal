@@ -1,0 +1,828 @@
+/* Only database tabs reserve space for an explorer. */
+.database {
+  position: relative;
+  display: flex;
+  flex: 1;
+  min-height: 0;
+  font-size: 13px;
+  color: #d4d8e9;
+  --db-top: 44px;
+  --db-tools: 46px;
+  --db-line: #272b37;
+}
+.database [hidden] {
+  display: none;
+}
+.database .lucide {
+  width: 15px;
+  height: 15px;
+}
+.database select {
+  cursor: pointer;
+}
+.database option {
+  background: var(--upper);
+  color: var(--text);
+}
+.db-explorer,
+.db-main,
+.db-content,
+.db-grid,
+.sql-console,
+.sql-body {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  min-height: 0;
+  flex: 1;
+}
+.db-main {
+  container: db-main / inline-size;
+}
+.db-heading,
+.db-tools,
+.db-foot,
+.db-filter,
+.db-path,
+.db-modes,
+.db-columns > div,
+.db-object,
+.sql-actions {
+  display: flex;
+  align-items: center;
+}
+.db-heading {
+  height: var(--db-top);
+  flex: none;
+  background: var(--surface);
+  border-bottom: 1px solid var(--stroke);
+  padding: 0 12px;
+  gap: 10px;
+}
+.db-foot {
+  gap: 6px;
+  background: var(--surface);
+  border-top: 1px solid var(--stroke);
+  height: 31px;
+  flex: none;
+  padding: 0 14px;
+  color: #979db3;
+  font-size: 12px;
+}
+.db-foot .lucide {
+  width: 13px;
+}
+.db-explorer {
+  position: relative;
+  flex: none;
+  max-width: 41%;
+  border-right: 1px solid #303442;
+  background: #13151d;
+}
+.db-explorer .db-heading {
+  gap: 8px;
+  padding: 0 14px;
+}
+.db-explorer .db-heading > svg {
+  color: var(--accent);
+  width: 17px;
+  height: 17px;
+}
+.db-explorer h2 {
+  font-size: 14px;
+  color: var(--text);
+}
+.db-engine {
+  position: relative;
+  color: #bfc4da;
+}
+.db-explorer select {
+  border-radius: 5px;
+  appearance: none;
+  padding: 3px 23px 3px 7px;
+  font-size: 12px;
+}
+.db-explorer select:hover {
+  background: var(--hover);
+}
+.db-explorer select + svg {
+  position: absolute;
+  right: 4px;
+  top: 50%;
+  transform: translateY(-50%);
+  pointer-events: none;
+}
+.db-filter {
+  min-width: 0;
+  border: 1px solid #303443;
+  background: #10121a;
+  height: 29px;
+  border-radius: 6px;
+  padding: 0 8px;
+  color: var(--mute);
+  gap: 7px;
+}
+.db-filter:focus-within {
+  border-color: var(--ink);
+}
+.db-filter input {
+  width: 100%;
+  color: var(--text);
+  font-size: 12px;
+}
+.db-filter button {
+  width: 18px;
+  height: 18px;
+}
+.db-explorer > .db-filter {
+  margin: calc((var(--db-tools) - 29px) / 2) 12px;
+  flex: none;
+}
+.db-tree {
+  overflow: auto;
+  min-height: 0;
+  flex: 1;
+  padding: 0 7px 12px;
+}
+.db-level {
+  margin-left: 13px;
+}
+.db-tree .lucide {
+  width: 14px;
+  height: 14px;
+}
+.db-tree button {
+  height: 28px;
+  border-radius: 5px;
+  color: #cdd1df;
+  gap: 6px;
+  justify-content: flex-start;
+  font-size: 13px;
+  outline-offset: -2px;
+}
+.db-tree span {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.db-tree .db-branch {
+  width: 100%;
+  padding: 0 8px 0 4px;
+}
+.db-branch > svg:first-child,
+.db-object button:first-child {
+  color: #969cb2;
+}
+.db-branch small {
+  margin-left: auto;
+  font: 11px var(--mono);
+}
+.db-server {
+  color: #69d5b9;
+}
+.db-catalog {
+  color: #a998ff;
+}
+.db-schema {
+  color: #8dabed;
+}
+.db-folder {
+  color: #e3b369;
+  fill: #584530;
+}
+.db-table-icon {
+  color: #76c5f3;
+}
+.db-view-icon {
+  color: #80dbbe;
+}
+.db-key {
+  color: #f2c26e;
+}
+.db-object {
+  height: 28px;
+  border-radius: 5px;
+}
+.db-object:hover {
+  background: var(--hover);
+}
+.db-object.chosen {
+  background: #302b50;
+}
+.db-object.chosen button {
+  color: #e6e1ff;
+}
+.db-object.chosen .db-name svg {
+  color: #baacff;
+}
+.db-object button:first-child {
+  width: 24px;
+  padding-left: 4px;
+}
+.db-object .db-name {
+  flex: 1;
+  min-width: 0;
+  padding-right: 6px;
+}
+.db-object .db-name:hover:not(:disabled) {
+  background: transparent;
+}
+.db-columns {
+  margin: 2px 2px 2px 11px;
+  border-left: 1px solid #303443;
+  padding-left: 14px;
+}
+.db-columns > div {
+  color: #b7bdd1;
+  font-size: 12px;
+  height: 25px;
+  gap: 7px;
+  padding-right: 6px;
+}
+.db-columns .lucide {
+  width: 12px;
+  height: 12px;
+}
+.db-columns svg:not(.db-key) {
+  color: #7e879f;
+}
+.db-columns small {
+  margin-left: auto;
+  font: 11px var(--mono);
+  color: #848da6;
+}
+.db-divider {
+  position: absolute;
+  z-index: 2;
+  touch-action: none;
+  user-select: none;
+}
+.db-divider.vertical {
+  width: 8px;
+  top: 0;
+  right: -4px;
+  bottom: 0;
+  cursor: col-resize;
+}
+.db-divider.horizontal {
+  height: 8px;
+  bottom: -4px;
+  left: 0;
+  right: 0;
+  cursor: row-resize;
+}
+.db-divider::after {
+  content: "";
+  position: absolute;
+}
+.db-divider.vertical::after {
+  inset: 0 3px;
+}
+.db-divider.horizontal::after {
+  inset: 3px 0;
+}
+.db-divider:is(:hover, :active, :focus-visible)::after {
+  background: var(--ink);
+}
+.db-main > .db-heading {
+  padding: 0 13px 0 9px;
+  gap: 8px;
+}
+.db-main .db-toggle svg {
+  width: 17px;
+  height: 17px;
+}
+.db-path {
+  gap: 5px;
+  min-width: 0;
+  font-size: 13px;
+  color: #949bb2;
+}
+.db-path .lucide {
+  width: 13px;
+  height: 13px;
+  color: #686f84;
+}
+.db-path strong {
+  font-weight: 550;
+  white-space: nowrap;
+  color: #e1e5f7;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.db-modes {
+  height: 100%;
+  gap: 5px;
+  margin-left: auto;
+}
+.db-modes button {
+  position: relative;
+  border-radius: 3px;
+  font-size: 13px;
+  height: 100%;
+  padding: 0 12px;
+  gap: 6px;
+}
+.db-modes button span {
+  margin-left: -2px;
+}
+.db-modes button[aria-pressed="true"] {
+  color: #bcaeff;
+}
+.db-modes button[aria-pressed="true"]::after {
+  content: "";
+  position: absolute;
+  inset: auto 3px -1px;
+  height: 2px;
+  background: var(--ink);
+}
+.db-tools,
+.sql-actions {
+  padding: 0 12px 0 15px;
+  gap: 6px;
+  height: var(--db-tools);
+  flex: none;
+  position: relative;
+  border-bottom: 1px solid var(--stroke);
+  background: #11131b;
+}
+.db-tools .db-filter {
+  width: min(42%, 260px);
+  background: var(--surface);
+}
+.db-tools .icon-btn {
+  width: 25px;
+  height: 25px;
+}
+.db-tools .divider {
+  margin: 0 7px;
+}
+.db-range {
+  font-size: 12px;
+  color: #b5bbd0;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+.db-copy-feedback {
+  position: absolute;
+  right: 16px;
+  top: 85%;
+  padding: 4px 12px;
+  border-radius: 5px;
+  background: var(--raised);
+  box-shadow: 0 4px 16px #0005;
+  color: var(--text);
+  z-index: 3;
+}
+.db-scroll {
+  overflow: auto;
+  min-height: 0;
+  flex: 1;
+  background: #10121a;
+}
+.db-scroll table {
+  border-collapse: separate;
+  border-spacing: 0;
+  text-align: left;
+  width: 100%;
+  white-space: nowrap;
+  color: #cfd4e5;
+  font: 13px/1.6 var(--mono);
+  font-variant-ligatures: none;
+}
+.db-scroll th,
+.db-scroll td {
+  border-right: 1px solid var(--db-line);
+  border-bottom: 1px solid var(--db-line);
+  padding: 0 13px;
+  height: 33px;
+  font-weight: 400;
+}
+.db-scroll td {
+  max-width: 50ch;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.db-scroll td:last-child,
+.db-scroll thead th:last-child {
+  border-right: 0;
+}
+.db-scroll thead th {
+  position: sticky;
+  top: 0;
+  z-index: 1;
+  background: #1b1e28;
+  height: 35px;
+  border-bottom-color: #333747;
+  padding: 0;
+}
+.db-scroll th button {
+  justify-content: start;
+  width: 100%;
+  height: 100%;
+  padding: 0 12px;
+  gap: 7px;
+  border-radius: 0;
+  font-weight: 550;
+  color: #d4d9eb;
+  outline-offset: -2px;
+}
+.db-scroll th button span {
+  max-width: 40ch;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.db-scroll th .lucide {
+  width: 13px;
+  height: 13px;
+}
+.db-scroll th small {
+  font:
+    11px Inter,
+    sans-serif;
+  color: #8991a8;
+}
+.db-scroll .db-sort {
+  margin-left: auto;
+  color: var(--accent);
+}
+.db-scroll [aria-sort="none"] .db-sort {
+  opacity: 0;
+}
+.db-scroll [aria-sort="none"] button:is(:focus-visible, :hover) .db-sort {
+  opacity: 1;
+}
+.db-scroll .db-order {
+  position: sticky;
+  left: 0;
+  background-color: #151720;
+  width: 42px;
+  padding: 0 10px;
+  color: #7f879f;
+  text-align: center;
+  font-size: 11px;
+  user-select: none;
+}
+.db-scroll thead .db-order {
+  z-index: 2;
+  background: #1b1e28;
+}
+.db-scroll tbody tr:nth-child(even) {
+  background: #13161e;
+}
+.db-scroll tbody tr:hover {
+  background: #202534;
+}
+.db-scroll td i {
+  color: var(--mute);
+}
+.db-number {
+  color: #95c5fa;
+}
+.db-state {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+}
+.db-state::before {
+  content: "";
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: currentColor;
+}
+.db-state.green {
+  color: #63d6b0;
+}
+.db-state.yellow {
+  color: #eac074;
+}
+.db-state.red {
+  color: #f38895;
+}
+.db-empty {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  color: var(--mute);
+  font-size: 13px;
+  padding: 24px 16px;
+  text-align: center;
+  overflow-wrap: anywhere;
+}
+.db-empty .lucide {
+  width: 17px;
+  height: 17px;
+}
+/* The editor shares metrics with its syntax layer. Native text selection stays in the textarea. */
+.sql-actions {
+  gap: 12px;
+  font-size: 12px;
+  color: #939bb1;
+  white-space: nowrap;
+}
+.sql-actions .primary,
+.sql-actions .secondary {
+  min-height: 28px;
+  padding: 4px 12px;
+  font-size: 12px;
+}
+.sql-actions .primary .lucide,
+.sql-reset .lucide {
+  width: 13px;
+  height: 13px;
+}
+.sql-actions kbd {
+  padding: 0;
+  border: 0;
+  color: #8b94ae;
+}
+.sql-reset {
+  font-size: 12px;
+  gap: 5px;
+  padding: 5px;
+}
+.sql-editor {
+  position: relative;
+  display: flex;
+  flex: none;
+  background: #0e1017;
+  border-bottom: 1px solid #3a3d50;
+  max-height: calc(100% - 124px);
+  min-height: 76px;
+}
+.sql-editor:focus-within {
+  box-shadow: inset 2px 0 var(--ink);
+}
+.sql-source {
+  position: relative;
+  flex: 1;
+  min-width: 0;
+}
+.sql-editor pre,
+.sql-editor textarea {
+  padding: 13px 14px;
+  font:
+    14px/24px var(--mono),
+    monospace;
+  white-space: pre;
+  overflow-wrap: normal;
+  font-variant-ligatures: none;
+  tab-size: 2;
+  color: #e1e5f2;
+}
+.sql-editor pre {
+  pointer-events: none;
+  overflow: hidden;
+  user-select: none;
+}
+.sql-editor .sql-lines {
+  flex: none;
+  min-width: 49px;
+  padding-right: 14px;
+  color: #69738d;
+  text-align: right;
+  background: #11131b;
+  border-right: 1px solid #212431;
+}
+.sql-source pre,
+.sql-source textarea {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+}
+.sql-source textarea {
+  resize: none;
+  overflow: auto;
+  color: transparent;
+  caret-color: #fff;
+}
+.sql-source textarea::selection {
+  color: transparent;
+  background: #8171fb55;
+}
+.sql-keyword {
+  color: #bd9fff;
+}
+.sql-string {
+  color: #a4df94;
+}
+.sql-number {
+  color: #ffab86;
+}
+.sql-comment {
+  color: #8a93aa;
+}
+.sql-function {
+  color: #72c8ff;
+}
+.sql-body > .db-empty,
+.sql-error {
+  flex: 1;
+  min-height: 0;
+  overflow: auto;
+}
+.sql-body .db-tools {
+  background: #151720;
+}
+.db-caption {
+  font-size: 12px;
+  color: #b8bfd4;
+  white-space: nowrap;
+  margin-right: 12px;
+}
+.sql-error {
+  display: flex;
+  align-items: start;
+  gap: 9px;
+  padding: 20px;
+  color: #ff8994;
+}
+.sql-error svg {
+  margin-top: 3px;
+}
+.sql-error p {
+  font: 13px/1.6 var(--mono);
+  margin-top: 7px;
+  color: var(--sub);
+  overflow-wrap: anywhere;
+}
+@media (forced-colors: active) {
+  .sql-source pre {
+    display: none;
+  }
+  .sql-source textarea {
+    color: CanvasText;
+    caret-color: CanvasText;
+  }
+}
+.database.compact .db-explorer {
+  position: absolute;
+  inset: 0 auto 0 0;
+  z-index: 4;
+  width: min(280px, 92%) !important;
+  max-width: 100%;
+  box-shadow: 4px 0 24px #0006;
+}
+.db-shade {
+  position: absolute;
+  inset: 0;
+  background: #07081282;
+  z-index: 3;
+}
+@container db-main (max-width:1060px) {
+  .db-scroll th small {
+    display: none;
+  }
+  .db-scroll th button {
+    gap: 5px;
+  }
+}
+@container db-main (max-width:890px) {
+  .db-scroll th button,
+  .db-scroll td {
+    padding: 0 9px;
+  }
+  .db-scroll .db-order {
+    width: 34px;
+    padding: 0 7px;
+  }
+  .db-scroll table {
+    font-size: 12px;
+  }
+  .db-scroll .db-sort {
+    position: absolute;
+    right: 5px;
+  }
+  .db-scroll th button {
+    padding-right: 20px;
+  }
+  .db-modes button {
+    padding: 0 7px;
+  }
+}
+@container db-main (max-width:620px) {
+  .db-path span,
+  .db-path svg,
+  .sql-actions kbd {
+    display: none;
+  }
+  .db-scroll .db-order {
+    display: none;
+  }
+  .db-main > .db-heading,
+  .sql-actions,
+  .db-tools {
+    padding: 0 8px;
+    gap: 5px;
+  }
+  .db-modes {
+    gap: 2px;
+  }
+  .db-modes button {
+    font-size: 12px;
+  }
+  .db-caption {
+    max-width: 20%;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    margin-right: 0;
+  }
+  .db-tools .divider {
+    margin: 0 2px;
+  }
+  .db-filter {
+    padding: 0 6px;
+    gap: 5px;
+  }
+  .db-range {
+    font-size: 11px;
+  }
+  .db-scroll th button {
+    gap: 4px;
+    padding-right: 9px;
+  }
+  .db-scroll .db-sort {
+    position: static;
+  }
+  .db-scroll th[aria-sort="none"] .db-sort {
+    display: none;
+  }
+  .sql-editor pre,
+  .sql-editor textarea {
+    font-size: 13px;
+    line-height: 22px;
+    padding: 10px;
+  }
+  .sql-editor .sql-lines {
+    min-width: 35px;
+  }
+}
+@container db-main (max-width:450px) {
+  .db-modes button > svg,
+  .db-modes button span,
+  .db-tools .divider {
+    display: none;
+  }
+  .db-modes button {
+    padding: 0 8px;
+  }
+  .db-tools .db-filter {
+    flex: 1;
+    width: unset;
+  }
+  .db-tools,
+  .sql-actions {
+    gap: 3px;
+  }
+  .sql-body .db-tools {
+    flex-wrap: wrap;
+    height: auto;
+    padding: 6px 8px;
+  }
+  .db-caption {
+    max-width: none;
+    flex-basis: 100%;
+  }
+  .db-foot {
+    padding-inline: 10px;
+  }
+  .db-scroll td {
+    height: 30px;
+  }
+  .db-tools .icon-btn {
+    width: 23px;
+  }
+}
+@container db-main (max-width:350px) {
+  .sql-actions > span {
+    display: none;
+  }
+  .db-filter > svg {
+    display: none;
+  }
+  .db-modes button {
+    padding: 0 5px;
+  }
+}
+@container (max-height:435px) {
+  .database {
+    --db-top: 36px;
+    --db-tools: 36px;
+  }
+  .db-foot {
+    display: none;
+  }
+  .db-content {
+    overflow: auto;
+  }
+  .sql-console {
+    min-height: 255px;
+  }
+  .db-scroll th,
+  .db-scroll td {
+    height: 28px;
+  }
+}

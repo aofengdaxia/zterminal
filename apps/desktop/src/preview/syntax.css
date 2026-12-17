@@ -1,0 +1,37 @@
+/* Keep glyph metrics identical to the surrounding monospace text. */
+.shell-code {
+  color: #dce1f0;
+}
+.terminal .entry > div:first-child .shell-code {
+  white-space: pre-wrap;
+}
+.sh-command {
+  color: #70caff;
+}
+.sh-subcommand {
+  color: #75ded4;
+}
+.sh-keyword {
+  color: #f0a1db;
+}
+.sh-option {
+  color: #ffd080;
+}
+.sh-variable {
+  color: #c3adff;
+}
+.sh-operator {
+  color: #ff90ae;
+}
+.sh-string {
+  color: #a4df94;
+}
+.sh-number {
+  color: #ffab86;
+}
+.sh-path {
+  color: #9fb6ff;
+}
+.sh-comment {
+  color: #949eb6;
+}

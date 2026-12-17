@@ -1,0 +1,380 @@
+.subpage {
+  overflow: auto;
+  min-height: 0;
+  flex: 1;
+  padding: clamp(20px, 2vw, 36px);
+}
+.subpage > p,
+.dialog-body p,
+.dialog-body label {
+  font-size: 13px;
+  line-height: 1.75;
+  color: var(--sub);
+}
+.subpage > p {
+  margin: 6px 0 24px;
+}
+.page-heading,
+.file-pane header,
+.path,
+.modal-head,
+.modal-actions,
+.book-list button,
+.task-list button {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+.page-heading,
+.modal-head {
+  justify-content: space-between;
+  overflow-wrap: anywhere;
+}
+.page-heading h2 {
+  font-size: 20px;
+}
+.hint {
+  color: var(--mute);
+  font-size: 12px;
+}
+.panes {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(275px, 100%), 1fr));
+  gap: 14px;
+}
+.file-pane,
+.book-list,
+.task-list,
+.steps,
+.dialog-body pre {
+  border: 1px solid var(--stroke);
+  background: var(--surface);
+  border-radius: 10px;
+  overflow: hidden;
+}
+.file-pane {
+  padding-bottom: 6px;
+}
+.file-pane header,
+.path {
+  padding: 12px 15px;
+  min-height: 50px;
+  font-size: 13px;
+  border-bottom: 1px solid var(--stroke);
+  font-weight: 550;
+}
+.path {
+  gap: 6px;
+  padding: 6px 9px;
+  min-height: 42px;
+  font-size: 12px;
+  color: var(--sub);
+  font-weight: 400;
+  background: #11131b;
+  overflow-wrap: anywhere;
+}
+.path .icon-btn {
+  width: 23px;
+  height: 23px;
+}
+.path svg {
+  width: 14px;
+}
+.file,
+.book-list button,
+.task-list button {
+  display: flex;
+  justify-content: flex-start;
+  width: 100%;
+  padding: 13px 15px;
+  gap: 10px;
+  font-size: 13px;
+  border-radius: 0;
+  text-align: left;
+  color: #d4d7e5;
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+.file {
+  padding-block: 11px;
+}
+.file small {
+  flex: none;
+}
+.file .lucide-folder {
+  color: #a390fa;
+  fill: #46347c;
+}
+.file.chosen,
+.file.chosen:hover:not(:disabled),
+.filters .selected {
+  background: var(--wash);
+  color: #c3b6ff;
+}
+.book-list button,
+.task-list button {
+  padding: 17px;
+  gap: 15px;
+}
+.book-list button + button,
+.task-list button + button,
+.steps li + li {
+  border-top: 1px solid var(--stroke);
+}
+.book-list button > span:not(.spacer):not(.book-icon) {
+  min-width: 0;
+}
+.book-list small,
+.task-list small {
+  display: block;
+  margin-top: 5px;
+  white-space: normal;
+}
+.book-list strong {
+  font-size: 14px;
+}
+.book-icon,
+.empty-state > svg {
+  display: grid;
+  place-items: center;
+  width: 38px;
+  height: 38px;
+  border-radius: 9px;
+  color: var(--accent);
+  background: var(--wash);
+  flex: none;
+}
+.book-list button > :nth-last-child(2),
+.task-list button > :nth-last-child(2) {
+  white-space: nowrap;
+  font-size: 12px;
+}
+.filters {
+  display: flex;
+  gap: 4px;
+  margin: 20px 0;
+}
+.filters button {
+  padding: 5px 13px;
+  font-size: 13px;
+}
+.task-name {
+  flex-shrink: 1;
+  min-width: 0;
+}
+.empty-state {
+  display: grid;
+  place-items: center;
+  text-align: center;
+  color: var(--mute);
+  gap: 9px;
+  font-size: 13px;
+  padding-top: 14vh;
+}
+.empty-state > svg {
+  background: none;
+  width: 32px;
+  height: 32px;
+  margin-bottom: 8px;
+}
+.empty-state h3 {
+  color: var(--text);
+}
+dialog {
+  width: min(440px, 92vw);
+  color: var(--text);
+  padding: 0;
+  max-height: 88dvh;
+  border: 1px solid #353948;
+  background: #1a1d27;
+  border-radius: 15px;
+  box-shadow: 0 24px 100px #0007;
+}
+dialog::backdrop {
+  background: #060711a6;
+  backdrop-filter: blur(4px);
+}
+.dialog-body {
+  padding: 22px;
+}
+.modal-head {
+  margin-bottom: 15px;
+}
+.modal-head h2 {
+  font-size: 17px;
+}
+.modal-actions {
+  justify-content: flex-end;
+  flex-wrap: wrap;
+  margin-top: 22px;
+}
+.dialog-body label {
+  margin: 15px 0;
+  display: block;
+}
+.dialog-body input,
+.dialog-body select {
+  display: block;
+  width: 100%;
+  padding: 10px 12px;
+  background: #12141b;
+  border-radius: 7px;
+  border: 1px solid #363b4d;
+  color: var(--text);
+  margin-top: 6px;
+  outline: none;
+}
+.dialog-body input:focus,
+.dialog-body select:focus {
+  border-color: var(--ink);
+}
+.dialog-body h3 {
+  margin: 22px 0 12px;
+}
+.dialog-body pre {
+  margin: 14px 0;
+  font-size: 13px;
+  padding: 12px;
+  max-height: 44vh;
+  overflow: auto;
+}
+.steps {
+  list-style: none;
+  padding: 0;
+  counter-reset: step;
+  max-height: 35vh;
+  overflow: auto;
+}
+.steps li {
+  display: flex;
+  align-items: center;
+  padding: 10px 14px;
+  gap: 13px;
+  counter-increment: step;
+  font-size: 13px;
+  overflow-wrap: anywhere;
+}
+.steps li:before {
+  content: counter(step);
+  font: 12px var(--mono);
+  color: var(--accent);
+}
+.steps li button {
+  margin-left: auto;
+}
+.diagnostics {
+  margin-top: 16px;
+  background: #0c1219;
+  border-radius: 8px;
+  padding: 12px;
+}
+.diagnostics .console {
+  height: 238px;
+  overflow: hidden;
+}
+.diagnostics .xterm,
+.diagnostics .xterm-viewport {
+  height: 100%;
+}
+.toast {
+  position: fixed;
+  left: 50%;
+  transform: translateX(-50%);
+  bottom: 55px;
+  font-size: 13px;
+  border-radius: 8px;
+  z-index: 30;
+  padding: 11px 17px;
+  color: var(--text);
+  border: 1px solid #3f4255;
+  background: #252837;
+  box-shadow: 0 8px 38px #0006;
+  width: max-content;
+  max-width: 90vw;
+  pointer-events: none;
+}
+
+/* Secondary pages share the same tab and pane as a terminal. */
+.utility {
+  width: min(100%, 850px);
+  margin-inline: auto;
+}
+.utility h2,
+.utility h3,
+.preference,
+.key-row,
+.collect-steps {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+.utility h2 {
+  font-size: 20px;
+}
+.utility h2 svg {
+  width: 21px;
+  height: 21px;
+  color: var(--accent);
+}
+.utility h3 {
+  margin: 25px 0 12px;
+  color: #d6d9ed;
+}
+.utility > p {
+  margin: 12px 0;
+  max-width: 54em;
+}
+.utility code {
+  color: #bcaeff;
+}
+.preference,
+.key-row,
+.collect-steps {
+  justify-content: space-between;
+  font-size: 13px;
+  color: #c1c5d8;
+}
+.key-row {
+  border-bottom: 1px solid var(--soft);
+  padding: 8px 0;
+}
+.key-row kbd {
+  color: var(--sub);
+}
+.collect-steps {
+  margin-top: 15px;
+  flex-wrap: wrap;
+}
+.task-list button[aria-pressed="true"] {
+  background: var(--wash);
+  box-shadow: inset 3px 0 var(--ink);
+  color: #d6cdff;
+}
+.preference select {
+  background: var(--surface);
+  border: 1px solid #343848;
+  min-height: 35px;
+  border-radius: 6px;
+  padding: 5px 10px;
+  font-size: 13px;
+}
+@container (max-width:580px) {
+  .subpage {
+    padding: 15px;
+  }
+  .filters {
+    flex-wrap: wrap;
+  }
+  .filters button {
+    padding-inline: 10px;
+  }
+  .page-heading h2 {
+    font-size: 17px;
+  }
+  .hint {
+    white-space: nowrap;
+  }
+  .files .panes {
+    grid-template-columns: 1fr;
+  }
+}

@@ -1,0 +1,27 @@
+# Reproducible inputs include Cargo.lock and package-lock.json.
+target/
+node_modules/
+dist/
+.vite/
+*.tsbuildinfo
+/apps/desktop/src-tauri/gen/
+
+# Local runtime state and credentials
+.env
+.env.*
+!.env.example
+.zterminal/
+*.sock
+*.sqlite
+*.sqlite3
+*.sqlite-*
+*.sqlite3-*
+*.pem
+*.key
+*.p12
+*.log
+
+.DS_Store
+Thumbs.db
+
+dist-offline/

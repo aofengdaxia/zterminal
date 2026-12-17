@@ -1,0 +1,138 @@
+// A leaf is the ID of a tab. Moving a view never restarts its session.
+export type ResourceKind = "terminal" | "files" | "database";
+export type ToolKind = "books" | "tasks" | "settings" | "help";
+export type TabKind = ResourceKind | ToolKind;
+export type Tab = { id: string; host: string; kind: TabKind; number: number };
+export type Axis = "x" | "y";
+export type Edge = "left" | "right" | "top" | "bottom";
+export type Zone = Edge | "center";
+export type Tree = string | { axis: Axis; ratio: number; first: Tree; second: Tree };
+export type Workspace = { tabs: Tab[]; active: string; tree: Tree; next: number; lastHidden?: string };
+export type Box = { left: number; top: number; width: number; height: number };
+export type Divider = { axis: Axis; ratio: number; bounds: Box; path: string };
+
+export function workspace(): Workspace {
+  const tabs = ["web", "api", "local"].map((host): Tab => ({
+    id: host,
+    host,
+    kind: "terminal",
+    number: 1,
+  }));
+  return { tabs, active: "web", tree: "web", next: 1 };
+}
+
+export function measure(tree: Tree) {
+  const panes = new Map<string, Box>();
+  const dividers: Divider[] = [];
+  function walk(node: Tree, bounds: Box, path: string) {
+    if (typeof node === "string") {
+      panes.set(node, bounds);
+      return;
+    }
+    const { axis, ratio } = node;
+    const first = { ...bounds },
+      second = { ...bounds };
+    const size = axis === "x" ? "width" : "height",
+      start = axis === "x" ? "left" : "top";
+    first[size] *= ratio;
+    second[size] -= first[size];
+    second[start] += first[size];
+    dividers.push({ axis, ratio, bounds, path });
+    walk(node.first, first, path + "0");
+    walk(node.second, second, path + "1");
+  }
+  walk(tree, { left: 0, top: 0, width: 1, height: 1 }, "");
+  return { panes, dividers };
+}
+export function resizeSplit(tree: Tree, path: string, ratio: number): Tree {
+  if (typeof tree === "string") return tree;
+  if (!path) return { ...tree, ratio: Math.min(0.8, Math.max(0.2, ratio)) };
+  const child = path[0] === "0" ? "first" : "second";
+  return { ...tree, [child]: resizeSplit(tree[child], path.slice(1), ratio) };
+}
+function contains(tree: Tree, id: string): boolean {
+  return typeof tree === "string" ? tree === id : contains(tree.first, id) || contains(tree.second, id);
+}
+function mapLeaves(tree: Tree, transform: (id: string) => Tree): Tree {
+  if (typeof tree === "string") return transform(tree);
+  return { ...tree, first: mapLeaves(tree.first, transform), second: mapLeaves(tree.second, transform) };
+}
+function replace(tree: Tree, id: string, node: Tree) {
+  return mapLeaves(tree, (leaf) => (leaf === id ? node : leaf));
+}
+function detach(tree: Tree, id: string): Tree | undefined {
+  if (typeof tree === "string") return tree === id ? undefined : tree;
+  const first = detach(tree.first, id),
+    second = detach(tree.second, id);
+  if (!first) return second;
+  if (!second) return first;
+  return { ...tree, first, second };
+}
+export function activate(ws: Workspace, id: string): Workspace {
+  if (id === ws.active || !ws.tabs.some((t) => t.id === id)) return ws;
+  if (contains(ws.tree, id)) return { ...ws, active: id };
+  return { ...ws, active: id, lastHidden: ws.active, tree: replace(ws.tree, ws.active, id) };
+}
+export function connect(ws: Workspace, host: string, kind: TabKind = "terminal"): Workspace {
+  const number =
+    1 + ws.tabs.reduce((n, t) => (t.host === host && t.kind === kind ? Math.max(n, t.number) : n), 0);
+  const tab = { id: "tab-" + ws.next, host, kind, number };
+  return activate({ ...ws, tabs: [...ws.tabs, tab], next: ws.next + 1 }, tab.id);
+}
+export function closeTab(ws: Workspace, id: string): Workspace {
+  if (ws.tabs.length === 1) return ws;
+  const tabs = ws.tabs.filter((t) => t.id !== id);
+  const oldIndex = ws.tabs.findIndex((tab) => tab.id === id);
+  const tree = detach(ws.tree, id) ?? tabs[Math.max(0, oldIndex - 1)].id;
+  const active = ws.active === id ? measure(tree).panes.keys().next().value! : ws.active;
+  return { ...ws, tabs, active, tree };
+}
+export function zoneAt(x: number, y: number): Zone {
+  const edges: [Edge, number][] = [
+    ["left", x],
+    ["right", 1 - x],
+    ["top", y],
+    ["bottom", 1 - y],
+  ];
+  const edge = edges.reduce((a, b) => (b[1] < a[1] ? b : a));
+  return edge[1] < 0.3 ? edge[0] : "center";
+}
+export function previousTab(ws: Workspace) {
+  const hidden = ws.tabs.filter((tab) => !contains(ws.tree, tab.id));
+  return hidden.find((tab) => tab.id === ws.lastHidden) ?? hidden[0];
+}
+export function dock(ws: Workspace, source: string, target: string, zone: Zone): Workspace {
+  if (!contains(ws.tree, target) || !ws.tabs.some((t) => t.id === source)) return ws;
+  if (zone === "center") {
+    if (source === target) return activate(ws, source);
+    // Dropping in the middle swaps two visible panes, or opens a hidden tab here.
+    const tree = mapLeaves(ws.tree, (id) => (id === target ? source : id === source ? target : id));
+    return { ...ws, tree, active: source };
+  }
+  let tree = ws.tree;
+  if (source === target) {
+    const other = previousTab(ws);
+    if (!other) return ws;
+    tree = replace(tree, source, other.id);
+    target = other.id;
+  } else tree = detach(tree, source)!;
+  const before = zone === "left" || zone === "top";
+  const pair: Tree = {
+    axis: zone === "left" || zone === "right" ? "x" : "y",
+    ratio: 0.5,
+    first: before ? source : target,
+    second: before ? target : source,
+  };
+  return { ...ws, tree: replace(tree, target, pair), active: source };
+}
+
+export function unsplit(ws: Workspace, source: string): Workspace {
+  const tree = detach(ws.tree, source);
+  if (!tree) return ws;
+  return {
+    ...ws,
+    tree,
+    lastHidden: source,
+    active: source === ws.active ? measure(tree).panes.keys().next().value! : ws.active,
+  };
+}
