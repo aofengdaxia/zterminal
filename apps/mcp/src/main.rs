@@ -1,15 +1,50 @@
 use rmcp::{
-    ServiceExt,
+    ServerHandler, ServiceExt,
+    handler::server::router::tool::ToolRouter,
+    handler::server::wrapper::Parameters,
     model::{CallToolResult, ContentBlock},
-    tool, tool_router,
+    schemars, tool, tool_handler, tool_router,
     transport::stdio,
 };
+#[cfg(target_os = "linux")]
+mod tasks;
 
 #[derive(Clone)]
-struct Server;
+struct Server {
+    hosts: std::sync::Arc<zterminal_ipc::HostClient>,
+    tool_router: ToolRouter<Self>,
+    #[cfg(target_os = "linux")]
+    tasks: Option<zterminal_ipc::tasks::Client>,
+}
 
-#[tool_router(server_handler)]
+#[derive(Debug, serde::Deserialize, schemars::JsonSchema)]
+#[serde(deny_unknown_fields)]
+struct NoArguments {}
+
+#[tool_handler(router = self.tool_router)]
+impl ServerHandler for Server {}
+
+#[tool_router(router=base_router)]
 impl Server {
+    #[tool(
+        name = "zterminal_list_hosts",
+        description = "List visible hosts and scoped permissions. Read-only discovery; no connection or command is performed."
+    )]
+    async fn list_hosts(&self, _args: Parameters<NoArguments>) -> CallToolResult {
+        #[cfg(target_os = "linux")]
+        if let Some(client) = &self.tasks {
+            return tasks::reply(
+                client
+                    .call(zterminal_protocol::tasks::Request::List {})
+                    .await,
+            );
+        }
+        match self.hosts.list().await {
+            Ok(info) => CallToolResult::structured(serde_json::json!(info)),
+            Err(err) => CallToolResult::error(vec![ContentBlock::text(err.code())]),
+        }
+    }
+
     #[tool(
         name = "zterminal_status",
         description = "Read the local zterminal service and protocol version."
@@ -24,8 +59,31 @@ impl Server {
     }
 }
 
+fn main() -> Result<(), Box<dyn std::error::Error>> {
+    let hosts = zterminal_ipc::HostClient::from_launcher()?.into();
+    let tool_router = Server::base_router();
+    #[cfg(target_os = "linux")]
+    let tasks = zterminal_ipc::tasks::Client::configured()?;
+    #[cfg(target_os = "linux")]
+    let tool_router = if let Some(client) = &tasks {
+        let mut extra = Server::task_router();
+        if !client.uploads_enabled() {
+            extra.remove_route("zterminal_upload");
+        }
+        tool_router + extra
+    } else {
+        tool_router
+    };
+    run(Server {
+        hosts,
+        tool_router,
+        #[cfg(target_os = "linux")]
+        tasks,
+    })
+}
+
 #[tokio::main(flavor = "current_thread")]
-async fn main() -> Result<(), Box<dyn std::error::Error>> {
-    Server.serve(stdio()).await?.waiting().await?;
+async fn run(server: Server) -> Result<(), Box<dyn std::error::Error>> {
+    server.serve(stdio()).await?.waiting().await?;
     Ok(())
 }

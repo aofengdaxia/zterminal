@@ -26,6 +26,10 @@ import {
   X,
 } from "lucide-react";
 import icon from "../../icon.svg";
+import { desktopAvailable } from "../service";
+import { AuthorizedHosts } from "../AuthorizedHosts";
+import { OwnerHosts } from "../OwnerHosts";
+import { ownerSupported } from "../owner";
 import type { Host } from "./model";
 import type { Tab, ResourceKind, ToolKind, TabKind, Edge } from "./layout";
 import { Distro, Metric } from "./Visuals";
@@ -313,26 +317,52 @@ export function NewTab({
   add: () => void;
   openTool: (k: ToolKind) => void;
 }) {
+  const [source, show] = useState<"authorized" | "owner" | "demo">(() =>
+    desktopAvailable() ? "authorized" : "demo",
+  );
   return (
     <>
-      <div className="resource-types">
-        {kinds.map((k) => {
-          const Icon = icons[k];
-          return (
-            <button key={k} aria-pressed={kind === k} onClick={() => change(k)}>
-              <Icon />
-              {kindNames[k]}
+      {desktopAvailable() && (
+        <div className="resource-types">
+          <button aria-pressed={source === "authorized"} onClick={() => show("authorized")}>
+            授权主机
+          </button>
+          {ownerSupported() && (
+            <button aria-pressed={source === "owner"} onClick={() => show("owner")}>
+              SSH 主机
             </button>
-          );
-        })}
-      </div>
-      <Connections
-        key={kind}
-        hosts={hosts}
-        openHosts={tabs.filter((t) => t.kind === kind).map((t) => t.host)}
-        connect={connect}
-        add={add}
-      />
+          )}
+          <button aria-pressed={source === "demo"} onClick={() => show("demo")}>
+            演示主机
+          </button>
+        </div>
+      )}
+      {source === "owner" ? (
+        <OwnerHosts />
+      ) : source === "authorized" ? (
+        <AuthorizedHosts />
+      ) : (
+        <>
+          <div className="resource-types">
+            {kinds.map((k) => {
+              const Icon = icons[k];
+              return (
+                <button key={k} aria-pressed={kind === k} onClick={() => change(k)}>
+                  <Icon />
+                  {kindNames[k]}
+                </button>
+              );
+            })}
+          </div>
+          <Connections
+            key={kind}
+            hosts={hosts}
+            openHosts={tabs.filter((t) => t.kind === kind).map((t) => t.host)}
+            connect={connect}
+            add={add}
+          />
+        </>
+      )}
       <div className="extra-pages">
         <ToolButton kind="settings" open={openTool} />
         <ToolButton kind="help" open={openTool} />

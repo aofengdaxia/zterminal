@@ -1,17 +1,25 @@
 //! Service decisions. Only the daemon calls this entry point.
+mod inventory;
+pub mod tasks;
+pub use inventory::{AccessError, Host, Inventory, TrustedHost, valid_id};
 use zterminal_protocol::{Operation, PROTOCOL_VERSION, Request, Response, Status};
+
+pub fn status() -> Status {
+    Status {
+        protocol_version: PROTOCOL_VERSION,
+        service_version: env!("CARGO_PKG_VERSION")
+            .parse()
+            .expect("Cargo package version"),
+    }
+}
 
 pub fn handle(request: Request) -> Response {
     if request.protocol_version != PROTOCOL_VERSION {
         return Response::UnsupportedVersion;
     }
     match request.operation {
-        Operation::Status => Response::Status(Status {
-            protocol_version: PROTOCOL_VERSION,
-            service_version: env!("CARGO_PKG_VERSION")
-                .parse()
-                .expect("Cargo package version"),
-        }),
+        Operation::ListHosts => Response::Denied,
+        Operation::Status => Response::Status(status()),
     }
 }
 

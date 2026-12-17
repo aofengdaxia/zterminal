@@ -1,0 +1,94 @@
+.owner-head,
+.owner-actions,
+.owner-panel .owner-check,
+.owner-print span {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.owner-head {
+  justify-content: space-between;
+  margin-bottom: 12px;
+}
+.owner-head .host-search {
+  min-width: 0;
+  flex: 1;
+}
+.owner-head .host-search input {
+  min-width: 0;
+  font-size: 12px;
+}
+.owner-head .primary {
+  flex-shrink: 0;
+}
+.owner-panel fieldset {
+  margin: 0;
+  border: 0;
+  padding: 0;
+  display: grid;
+  grid-template-columns: minmax(0, 1.3fr) minmax(105px, 1fr);
+  gap: 10px;
+}
+.owner-panel fieldset label {
+  margin: 0;
+}
+.owner-panel p {
+  margin: 12px 0;
+  font-size: 12px;
+  overflow-wrap: anywhere;
+}
+.owner-confirm .primary,
+.owner-panel form .primary {
+  width: 100%;
+}
+.owner-panel .owner-check input {
+  width: 16px;
+  height: 16px;
+  margin: 0;
+  accent-color: var(--purple);
+}
+.owner-panel [role="alert"],
+.owner-panel .danger {
+  color: var(--red);
+}
+.owner-panel p.success,
+.owner-print span {
+  color: var(--green);
+}
+.owner-print {
+  background: #11131a;
+  padding: 12px;
+  border-radius: 8px;
+  margin-top: 15px;
+}
+.owner-panel code {
+  font: 12px/1.65 var(--mono);
+  overflow-wrap: anywhere;
+}
+.owner-print code {
+  display: block;
+  margin-top: 8px;
+  user-select: text;
+}
+.owner-panel details {
+  margin: 6px 0;
+  color: var(--mute);
+  font-size: 12px;
+}
+.owner-panel summary {
+  cursor: pointer;
+}
+.owner-actions {
+  margin-top: 12px;
+  font-size: 12px;
+  flex-wrap: wrap;
+}
+.owner-actions button {
+  padding: 5px 9px;
+  min-height: 29px;
+  font-size: 12px;
+}
+.owner-actions .lucide {
+  width: 14px;
+  height: 14px;
+}

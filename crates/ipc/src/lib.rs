@@ -1,5 +1,13 @@
-//! Single-request local RPC. The scaffold exposes only non-sensitive service status.
+//! Framed local RPC. Only private supervisor-provisioned streams can carry host data.
+mod discovery;
+pub use discovery::{HostClient, HostError};
+#[cfg(target_os = "linux")]
+pub mod controlled;
 mod endpoint;
+#[cfg(target_os = "linux")]
+pub mod owner;
+#[cfg(target_os = "linux")]
+pub mod tasks;
 
 use interprocess::local_socket::{
     ListenerOptions,
@@ -8,7 +16,10 @@ use interprocess::local_socket::{
 use serde::{Serialize, de::DeserializeOwned};
 use std::{io, time::Duration};
 use tokio::{
-    io::{AsyncBufReadExt, AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt, BufReader},
+    io::{
+        AsyncBufRead, AsyncBufReadExt, AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt,
+        BufReader,
+    },
     task::JoinSet,
     time::timeout,
 };
@@ -22,11 +33,15 @@ fn invalid_frame() -> io::Error {
     io::Error::new(io::ErrorKind::InvalidData, "invalid local protocol frame")
 }
 
-async fn read<T: DeserializeOwned>(stream: impl AsyncRead + Unpin) -> io::Result<T> {
+async fn read<T: DeserializeOwned>(stream: impl AsyncBufRead + Unpin) -> io::Result<T> {
     let mut frame = Vec::new();
-    BufReader::new(stream.take(MAX_FRAME as u64))
+    stream
+        .take(MAX_FRAME as u64)
         .read_until(b'\n', &mut frame)
         .await?;
+    if frame.is_empty() {
+        return Err(io::ErrorKind::UnexpectedEof.into());
+    }
     if frame.last() != Some(&b'\n') {
         return Err(invalid_frame());
     }
@@ -43,23 +58,49 @@ async fn write(stream: &mut (impl AsyncWrite + Unpin), value: &impl Serialize) -
     stream.flush().await
 }
 
-pub async fn status() -> io::Result<Status> {
-    timeout(DEADLINE, async {
-        let mut stream = Stream::connect(endpoint::name(false)?).await?;
-        let request = Request {
+async fn round_trip(
+    stream: &mut (impl AsyncRead + AsyncWrite + Unpin),
+    operation: Operation,
+) -> io::Result<Response> {
+    write(
+        stream,
+        &Request {
             protocol_version: PROTOCOL_VERSION,
-            operation: Operation::Status,
+            operation,
+        },
+    )
+    .await?;
+    read(BufReader::new(stream)).await
+}
+
+async fn exchange(operation: Operation) -> io::Result<Response> {
+    let mut stream = Stream::connect(endpoint::name(false)?).await?;
+    round_trip(&mut stream, operation).await
+}
+
+pub async fn status() -> io::Result<Status> {
+    #[cfg(target_os = "linux")]
+    if let Some(client) = tasks::Client::configured()? {
+        use zterminal_protocol::tasks::{Reply, Request};
+        return match client.call(Request::Status {}).await {
+            Ok(Reply::Status { status }) if status.protocol_version == PROTOCOL_VERSION => {
+                Ok(status)
+            }
+            Err(_) => Err(io::ErrorKind::NotConnected.into()),
+            _ => Err(invalid_frame()),
         };
-        write(&mut stream, &request).await?;
-        match read(&mut stream).await? {
-            Response::Status(info) if info.protocol_version == PROTOCOL_VERSION => Ok(info),
-            _ => Err(io::Error::new(
-                io::ErrorKind::InvalidData,
-                "incompatible IPC version",
-            )),
-        }
-    })
-    .await?
+    }
+    match timeout(DEADLINE, exchange(Operation::Status)).await?? {
+        Response::Status(info) if info.protocol_version == PROTOCOL_VERSION => Ok(info),
+        _ => Err(invalid_frame()),
+    }
+}
+
+pub fn bounded(response: Response) -> Response {
+    match serde_json::to_vec(&response) {
+        Ok(data) if data.len() < MAX_FRAME => response,
+        _ => Response::TooLarge,
+    }
 }
 
 pub async fn serve(handle: fn(Request) -> Response) -> io::Result<()> {
@@ -75,7 +116,7 @@ pub async fn serve(handle: fn(Request) -> Response) -> io::Result<()> {
                 clients.spawn(async move {
                     // A bad or idle client loses its connection, never the listener.
                     let _ = timeout(DEADLINE, async {
-                        let req = read(&mut stream).await?;
+                        let req = read(BufReader::new(&mut stream)).await?;
                         write(&mut stream, &handle(req)).await
                     }).await;
                 });

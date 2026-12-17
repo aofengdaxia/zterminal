@@ -1,8 +1,8 @@
 # zterminal
 
-面向维护者、Codex 和 Claude Code 的跨平台终端项目。桌面、CLI 和 MCP 共用一个独立 Rust 后台。
+面向维护者、Codex 和 Claude Code 的跨平台终端项目。桌面、CLI 和 MCP 共用 Rust 后台。Linux 桌面另有独立的 SSH 认证服务。
 
-**当前可以试用 V5.5 交互原型。** 数据库标签支持[浏览表和运行只读 SQL](#数据库工作区)。真实后台目前只提供版本查询。下一轮建议先实现按权限列出主机，首个试点验证关闭桌面后由助手上传文件并运行检查。
+**P0.2 已接通 Linux 无头任务。** [试用 CLI 和 MCP](docs/headless-tasks.md) 提交已批准的固定检查、上传文件和查询结果。在「＋ → SSH 主机」中[管理主机、核对指纹并测试登录](#linux-桌面-ssh-主机管理)。凭据由独立服务加密保存。另有[受控主机列表](#核对主机授权)、[真实本地终端](#试用真实本地终端)和可[浏览表与运行只读 SQL](#数据库工作区)的 V5.5 离线原型。
 
 [开发路线图](docs/roadmap.md) · [系统架构](docs/architecture.md) · [开发指南](AGENTS.md) · [功能清单](docs/features.md) · [产品需求](docs/requirements.md) · [技术选型](docs/tech-stack.md) · [开源调研](docs/research.md)
 
@@ -107,7 +107,109 @@ cargo test --workspace --locked
 node --test tests/status.test.mjs
 ```
 
-在支持 stdio 的客户端中，可将 MCP 启动命令设为仓库下 `target/debug/zterminal-mcp` 的绝对路径，Windows 添加 `.exe`。无需参数。客户端只会发现 `zterminal_status`。工具返回后台版本需要另行启动 `zterminald`。无需修改任何实际客户端配置即可运行上述测试。
+在支持 stdio 的客户端中，可将 MCP 启动命令设为仓库下 `target/debug/zterminal-mcp` 的绝对路径，Windows 添加 `.exe`。无需参数。工具 `zterminal_status` 查询已启动的后台，`zterminal_list_hosts` 查询授权主机。普通启动的 CLI 和 MCP 没有主机权限。无需修改实际客户端配置即可运行上述测试。
+
+## 核对主机授权
+
+在 Linux 上使用 Rust 和 Node.js 24。启动器会在临时目录启动独立后台，装入两台虚构主机，为两个 CLI 进程分配不同通道，分别调用 `zterminal hosts list --json`。退出时清理实例。
+
+```sh
+cargo build --locked
+node scripts/discovery-lab.mjs
+```
+
+| 启动器分配的身份 | 可见主机 | 显示的权限和范围 |
+| --- | --- | --- |
+| `uploader` | `orders-test` | 上传到 `orders-inbox`、运行固定检查 `config-check` |
+| `reader` | `logs-test`、`orders-test` | 读取各自的 `service-log` |
+
+列表只用于核对授权，该启动器没有上传、运行检查或读取日志的权限。授权仅在该实例的内存中生效。修改客户端名、环境变量或请求字段都不能选取身份。该实验依赖可信启动器和预先选定的客户端，详见[身份与协议限制](docs/architecture.md#linux-受控主机查询)。
+
+`zterminal hosts list --json` 和 `zterminal_list_hosts` 的成功结果都有 `hosts` 数组。已验证的身份没有获准主机时返回 `{"hosts":[]}`。未获验证返回 `access_denied`，后台离线返回 `service_unavailable`。CLI 失败时退出码非零，错误 JSON 写到标准错误。MCP 通过 `isError` 和文本错误码报告失败。
+
+在有图形界面的 Linux 开发机上安装下方的桌面依赖后，可在同一实验中核对桌面端。
+
+```sh
+npm --prefix apps/desktop run tauri -- build --debug --no-bundle
+node scripts/discovery-lab.mjs --desktop
+```
+
+打开「＋ → 授权主机」，应看到上传身份对应的一台主机和两项权限。可搜索别名、主机 ID 或环境，点刷新立即复查。窗口打开期间每 5 秒复查，断线后清空。切换到「演示主机」可继续体验模拟终端、文件和数据库。普通 Tauri 启动没有授权通道，浏览器与离线 HTML 仅提供演示。
+
+## 验证本机 SSH 认证
+
+在 Linux 上从仓库根目录运行。需要稳定版 Rust 和 C 工具链。测试程序启动独立的 `zterminald` 和仅监听 `127.0.0.1` 随机端口的 SSH 服务，现场生成主机密钥、测试账号凭据和解锁密钥。无需启动系统 sshd、创建系统用户或提供任何密码。
+
+```sh
+cargo test --locked -p zterminald --test ssh
+```
+
+五项集成测试覆盖以下情形。
+
+- 预先核对指纹后，用 Ed25519 私钥或密码登录，认证后立即断开。指纹变化时，服务端收到的公钥、签名和密码请求均为零。
+- 轮换凭据、锁定与解锁、改别名、改绑登录身份。旧授权和旧凭据不能因改回原配置而自动恢复。
+- 授权范围不符、握手中撤权、连接超时、目标不可达。超时后不自动重试。
+- 服务端要求第二步验证时返回 `verification_required`，停止无人值守认证。
+- 在同账号测试 Shell 中检查进程内存访问权限、描述符继承、临时目录和普通套接字。发现通道不能提交认证请求。
+
+该回环实验使用 `--controlled-ssh`，凭据只保存在内存，退出后清除。请勿向测试控制器导入真实凭据。实验和下方的桌面登录测试均不开远端 Shell、不传文件、不转发 Agent。
+
+## Linux 桌面 SSH 主机管理
+
+**先用一次性账号验证。** 在装有 Rust 和 Docker 的 Linux 开发机上运行 `bash tests/openssh/run.sh`。脚本建立内部网络，用两个临时容器运行 OpenSSH 和客户端。在客户端容器内用独立系统账号验证桌面授权、助手拒绝、GNOME Keyring 和重启恢复。无需提供服务器、密钥或密码。结束时自动清理容器和网络。
+
+要在桌面试用，按[桌面开发环境](#启动桌面开发环境)安装依赖，打包本地前端。浏览器、离线版和 Vite 开发页面无法管理真实主机。
+
+```sh
+cargo build --locked -p zterminald
+npm --prefix apps/desktop ci
+npm --prefix apps/desktop run tauri -- build --debug --no-bundle
+```
+
+在隔离环境中将 `target/debug/zterminald` 和 `apps/desktop/src-tauri/target/debug/zterminal-desktop` 安装到助手无法修改的可信目录。下表中的 UID 仅作示例，使用各账号的 `id -u` 确认实际值。服务和桌面在同一 Linux 网络命名空间中运行，双方核验对端 UID，拒绝 root 和相同 UID。
+
+| 运行身份 | 启动方式 |
+| --- | --- |
+| 独立认证账号，示例 UID 12001 | 在该账号自己的 D-Bus 会话中解锁 Secret Service 默认密钥库，启动 `zterminald --owner-service 12002`。参数是允许管理主机的桌面 UID |
+| 维护者桌面账号，示例 UID 12002 | 从可信启动环境运行 `ZTERMINAL_AUTH_UID=12001 zterminal-desktop`。环境变量固定认证服务的 UID |
+| 助手账号 | 使用第三个受限账号，不共享桌面、会话总线、凭据文件、启动配置和管理员权限。助手与维护者共用同一 UID 时，上述隔离不成立 |
+
+1. 打开「＋ → SSH 主机 → 新建 SSH 主机」，输入名称、环境、地址、端口和登录账号，选择密码或 Ed25519 私钥。
+2. 点击「读取主机指纹」。通过服务器控制台或管理员独立核对 SHA-256 指纹。使用 Ed25519 主机密钥的服务器可在控制台运行 `ssh-keygen -l -E sha256 -f /etc/ssh/ssh_host_ed25519_key.pub`。无法核实时取消。
+3. 勾选已核对，点击「继续验证登录」。在原生窗口中再次确认目标，输入密码或选择未加密的 OpenSSH Ed25519 私钥。只有重新握手匹配且登录成功才保存。编辑也需重新验证。
+4. 可以按名称、地址、账号或环境查找主机。「测试连接」使用已保存的指纹与凭据，登录完成即断开。若指纹变化，停止登录并独立核实原因。「删除」会一并删除该记录中的凭据，导入时选取的原始私钥文件仍由维护者保管。
+
+认证账号在 `$XDG_DATA_HOME/zterminal/hosts-<桌面 UID>.zt` 保存加密快照，未设置数据目录时使用 `~/.local/share`。主密钥保存在该账号的系统密钥库中。锁定后需要在认证账号解锁，主密钥丢失时单凭快照无法恢复。详见[认证适配器](apps/daemon/src/adapters/README.md)。
+
+**保存主机不会授权助手。** 「授权主机」仍展示独立实验的列表。真实无头任务由维护者在 `zterminal access` 中授权。编辑并保存、轮换凭据或删除主机都会撤销该主机的所有助手权限。
+
+## Linux 无头任务
+
+先阅读[试用指南](docs/headless-tasks.md)，按账号分别设置认证服务和暂存目录。
+
+| 入口 | 操作 |
+| --- | --- |
+| 维护者 | `zterminal access list` 核对目标，`grant-check` 和 `grant-upload` 分开授权，`revoke` 撤销 |
+| 助手 CLI | `zterminal hosts list` 查看范围。`zterminal tasks check` 和 `upload` 提交，经 `get` 或 `lookup` 找回结果 |
+| 助手 MCP | 设置 `ZTERMINAL_TASK_UID` 后可提交检查、查询任务。配置 `ZTERMINAL_UPLOAD_DIR` 后支持上传已批准文件 |
+| 隔离验证 | `bash tests/openssh/run.sh` 测试真实 OpenSSH、SFTP、UID 隔离与重启。可选用 Codex 和 Claude Code 原生客户端在锁定的虚拟桌面下验证 |
+
+此次只允许指定的无参数脚本和限定摘要、大小、目标路径的单文件上传。上限为 1 MiB，禁止覆盖。断线后先按原请求编号查询。锁屏时机器需保持唤醒，认证服务和密钥库仍需可用。详见[验收记录](docs/roadmap.md#p02-无头任务验收)。
+
+## 试用真实本地终端
+
+**仅在隔离的 Linux 开发环境中运行。** 实验启动当前系统用户的真实 Bash。工作目录和 HOME 为临时目录，退出后清理，禁用 Bash 历史文件。Shell 仍有该用户的文件与网络权限。请勿输入凭据或运行不可信命令。
+
+需要 Rust、Node.js 24、`/bin/bash` 和系统 Chromium。浏览器默认路径为 `/usr/bin/chromium`，可通过 `CHROMIUM_PATH` 指定。最后一条命令需要图形桌面。
+
+```sh
+npm --prefix apps/desktop ci
+cargo build --locked -p zterminald --example pty_probe
+npm --prefix apps/desktop run test:pty
+npm --prefix apps/desktop run lab:pty
+```
+
+试着输入 `echo 你好`，调整窗口后用 `stty size` 核对行列，运行 `sleep 30` 后按 Ctrl+C，再用 `exit 7` 核对退出码。此实验通过独立进程管道连接 xterm.js 和 PTY，不需要启动后台。AI、命令记录、高亮、MCP 和离线原型均无法通过应用接口读写该会话。
 
 ## 启动桌面开发环境
 
@@ -127,9 +229,11 @@ Tauri 会启动 Vite 并打开交互原型。要验证真实通信，另行启�
 ```text
 apps/
   daemon/                 zterminald 后台
+    examples/pty_probe.rs Linux 本地 PTY 实验
   cli/                    zterminal 命令行
   mcp/                    zterminal-mcp stdio 服务
   desktop/
+    lab/                  独立 xterm.js 实验和浏览器测试
     src/                  React、TypeScript、xterm.js
       preview/            交互原型组件和内存示例数据
     src-tauri/            Tauri 2 Rust 桥，独立 Cargo 工程
@@ -137,6 +241,7 @@ crates/
   protocol/               共享请求与响应
   core/                   后台请求处理与业务规则
   ipc/                    本机通信
+scripts/discovery-lab.mjs Linux 测试身份与授权启动器
 tests/                    跨进程测试
 docs/                     产品、架构与开发决策
 ```

@@ -10,3 +10,4 @@ workspace = true
 
 [dependencies]
 zterminal-protocol.workspace = true
+serde.workspace = true

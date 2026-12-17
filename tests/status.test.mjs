@@ -1,7 +1,9 @@
 // Run after "cargo build --locked". No SSH host, credentials or GUI are used.
+import { supervisor, orders, readLogs, upload, check } from "../scripts/discovery-lab.mjs";
 import assert from "node:assert/strict";
 import { spawn, spawnSync } from "node:child_process";
 import { once } from "node:events";
+import { createServer } from "node:net";
 import { chmodSync, mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
@@ -15,6 +17,30 @@ const bin = (name) =>
     "debug",
     process.platform === "win32" ? name + ".exe" : name,
   );
+
+const listCall = { name: "zterminal_list_hosts", arguments: {} };
+async function mcp(server, clientName = "smoke") {
+  const lines = createInterface({ input: server.stdout })[Symbol.asyncIterator]();
+  const send = (message) => server.stdin.write(JSON.stringify({ jsonrpc: "2.0", ...message }) + "\n");
+  async function request(id, method, params) {
+    send({ id, method, params });
+    const { value, done } = await lines.next();
+    assert.equal(done, false, "unexpected end of MCP stream");
+    const reply = JSON.parse(value);
+    assert.equal(reply.id, id);
+    assert.equal(reply.error, undefined, JSON.stringify(reply.error));
+    return reply.result;
+  }
+
+  const init = await request(1, "initialize", {
+    protocolVersion: "2025-06-18",
+    capabilities: {},
+    clientInfo: { name: clientName, version: "1" },
+  });
+  assert.ok(init.capabilities.tools);
+  send({ method: "notifications/initialized" });
+  return request;
+}
 
 test("CLI and MCP observe the same independent service", { timeout: 15_000 }, async (t) => {
   const dir = mkdtempSync(join(tmpdir(), "zt-"));
@@ -38,39 +64,31 @@ test("CLI and MCP observe the same independent service", { timeout: 15_000 }, as
     rmSync(dir, { recursive: true, force: true });
   });
 
+  function publicList() {
+    const result = spawnSync(bin("zterminal"), ["hosts", "list", "--json"], {
+      env,
+      encoding: "utf8",
+      timeout: 4000,
+    });
+    assert.equal(result.status, 1);
+    assert.equal(result.stdout, "");
+    return JSON.parse(result.stderr).error;
+  }
+  assert.equal(publicList(), "service_unavailable");
   const offline = cli();
   assert.equal(offline.status, 1, String(offline.error ?? offline.stderr));
   assert.equal(offline.stdout, "");
 
   const server = start("zterminal-mcp");
-  const lines = createInterface({ input: server.stdout })[Symbol.asyncIterator]();
-  const send = (message) =>
-    server.stdin.write(JSON.stringify({ jsonrpc: "2.0", ...message }) + "\n");
-  async function request(id, method, params) {
-    send({ id, method, params });
-    const { value, done } = await lines.next();
-    assert.equal(done, false, "unexpected end of MCP stream");
-    const reply = JSON.parse(value);
-    assert.equal(reply.id, id);
-    assert.equal(reply.error, undefined, JSON.stringify(reply.error));
-    return reply.result;
-  }
-
-  const init = await request(1, "initialize", {
-    protocolVersion: "2025-06-18",
-    capabilities: {},
-    clientInfo: { name: "smoke", version: "1" },
-  });
-  assert.ok(init.capabilities.tools);
-  send({ method: "notifications/initialized" });
+  const request = await mcp(server);
   const { tools } = await request(2, "tools/list", {});
-  assert.deepEqual(
-    tools.map((tool) => tool.name),
-    ["zterminal_status"],
-  );
+  assert.deepEqual(tools.map((tool) => tool.name).sort(), ["zterminal_list_hosts", "zterminal_status"]);
   const call = { name: "zterminal_status", arguments: {} };
   assert.equal((await request(3, "tools/call", call)).isError, true);
 
+  const unavailable = await request(5, "tools/call", listCall);
+  assert.equal(unavailable.isError, true);
+  assert.equal(unavailable.content[0].text, "service_unavailable");
   const daemon = start("zterminald");
   let online;
   for (let i = 0; i < 50; i++) {
@@ -87,6 +105,10 @@ test("CLI and MCP observe the same independent service", { timeout: 15_000 }, as
   assert.ok(!result.isError);
   assert.deepEqual(result.structuredContent, info);
 
+  assert.equal(publicList(), "access_denied");
+  const denied = await request(6, "tools/call", listCall);
+  assert.equal(denied.isError, true);
+  assert.equal(denied.content[0].text, "access_denied");
   const closed = once(server, "exit");
   server.stdin.end();
   await closed;
@@ -109,3 +131,165 @@ test(
     assert.match(result.stderr, /private runtime directory/);
   },
 );
+const controlled = { skip: process.platform !== "linux", timeout: 15000 };
+async function listCli(child) {
+  const exit = once(child, "exit");
+  const data = Buffer.concat(await child.stdout.toArray());
+  assert.equal((await exit)[0], 0);
+  return JSON.parse(data);
+}
+
+test(
+  "supervised clients cannot switch identities and recheck permissions on every call",
+  controlled,
+  async (t) => {
+    const lab = supervisor(["uploader", "reader", "uploader", "unassigned", "reader", "reader"]);
+    t.after(lab.close);
+    await lab.seed();
+    const [uploader, reader] = await Promise.all([
+      mcp(lab.start(0, "mcp"), "reader"),
+      mcp(lab.start(1, "mcp"), "uploader"),
+    ]);
+    let id = 50;
+    const view = async (client) => {
+      const result = await client(++id, "tools/call", listCall);
+      assert.ok(!result.isError);
+      assert.doesNotMatch(
+        JSON.stringify(result),
+        /orders\.invalid|logs\.invalid|deploy|log-reader|credential|login|address|principal/,
+      );
+      return result.structuredContent;
+    };
+    const visible = await view(uploader);
+    const forgedRole = await uploader(++id, "tools/call", {
+      ...listCall,
+      arguments: { principal: "reader" },
+    });
+    assert.equal(forgedRole.isError, true);
+    assert.equal(forgedRole.structuredContent, undefined);
+    assert.deepEqual(await view(uploader), visible);
+    assert.deepEqual(visible, {
+      hosts: [
+        {
+          id: orders.id,
+          alias: orders.alias,
+          environment: orders.environment,
+          permissions: [upload, check],
+        },
+      ],
+    });
+    const logs = await view(reader);
+    assert.deepEqual(
+      logs.hosts.map((h) => h.alias),
+      ["logs-test", "orders-test"],
+    );
+    assert.ok(
+      logs.hosts.every((h) => h.permissions.length === 1 && h.permissions[0].action === "read_logs"),
+    );
+    assert.deepEqual(await listCli(lab.start(2, "cli")), visible);
+    assert.deepEqual(await listCli(lab.start(3, "cli")), { hosts: [] });
+
+    // The untrusted side gets neither a role selector nor the supervisor's update protocol.
+    for (const [i, forged] of [
+      [4, { protocol_version: 1, operation: "list_hosts", principal: "uploader" }],
+      [
+        5,
+        {
+          op: "set_grant",
+          principal: "reader",
+          host_id: orders.id,
+          permissions: [upload],
+          expires_at: 9999999999,
+        },
+      ],
+    ]) {
+      const channel = lab.channels[i];
+      const bytes = [];
+      channel.on("data", (chunk) => bytes.push(chunk));
+      const closed = once(channel, "end");
+      channel.write(JSON.stringify(forged) + "\n");
+      await closed;
+      assert.equal(bytes.length, 0);
+    }
+    await lab.grant("uploader", orders.id, [check]);
+    assert.deepEqual((await view(uploader)).hosts[0].permissions, [check]);
+    assert.deepEqual(await view(reader), logs);
+    await lab.put({ ...orders, alias: "新名称" });
+    assert.deepEqual((await view(uploader)).hosts[0], {
+      ...visible.hosts[0],
+      alias: "新名称",
+      permissions: [check],
+    });
+    await lab.put({ ...orders, login: "other" });
+    await lab.put(orders);
+    assert.deepEqual(await view(uploader), { hosts: [] });
+    assert.deepEqual((await view(reader)).hosts, [logs.hosts[0]]);
+    await lab.grant("reader", orders.id, [readLogs], 1);
+    assert.deepEqual((await view(reader)).hosts, [logs.hosts[0]]);
+    const audit = lab.audit.join("");
+    assert.match(audit, /caller=uploader result=allowed/);
+    assert.doesNotMatch(audit, /orders\.invalid|logs\.invalid|deploy|log-reader|other|新名称/);
+    const exit = once(lab.daemon, "exit");
+    lab.daemon.kill();
+    await exit;
+    assert.equal((await uploader(++id, "tools/call", listCall)).content[0].text, "service_unavailable");
+  },
+);
+
+test("copying launcher flags without a connected channel fails closed", controlled, () => {
+  const failed = spawnSync(bin("zterminal"), ["hosts", "list", "--json"], {
+    env: { LISTEN_FDS: "1", ZTERMINAL_CHANNEL: "1" },
+    encoding: "utf8",
+    timeout: 3000,
+  });
+  assert.equal(failed.status, 1);
+  assert.equal(failed.stdout, "");
+});
+
+test("large results fail explicitly without dropping the authorized channel", controlled, async (t) => {
+  const lab = supervisor(["reader"]);
+  t.after(lab.close);
+  await lab.seed();
+  const request = await mcp(lab.start(0, "mcp"));
+  for (let i = 0; i < 30; i++) {
+    await lab.put({ ...orders, id: "large-" + i, alias: "x".repeat(92) });
+    await lab.grant("reader", "large-" + i, [readLogs]);
+  }
+  const result = await request(2, "tools/call", listCall);
+  assert.equal(result.isError, true);
+  assert.equal(result.content[0].text, "result_too_large");
+  for (let i = 0; i < 30; i++) await lab.grant("reader", "large-" + i, []);
+  assert.equal((await request(3, "tools/call", listCall)).structuredContent.hosts.length, 2);
+});
+test("loss of the provisioning channel invalidates open MCP sessions", controlled, async (t) => {
+  const lab = supervisor(["reader"]);
+  t.after(lab.close);
+  await lab.seed();
+  const request = await mcp(lab.start(0, "mcp"));
+  assert.equal((await request(2, "tools/call", listCall)).structuredContent.hosts.length, 2);
+  assert.throws(() => lab.start(0, "cli"), /already transferred/);
+  const stopped = once(lab.daemon, "exit");
+  lab.daemon.stdio[3].end();
+  assert.equal((await stopped)[0], 0);
+  const result = await request(3, "tools/call", listCall);
+  assert.equal(result.isError, true);
+  assert.equal(result.structuredContent, undefined);
+  assert.equal(result.content[0].text, "service_unavailable");
+});
+
+test("a public endpoint cannot supply a client with a host list", controlled, async (t) => {
+  const dir = mkdtempSync(join(tmpdir(), "zt-public-"));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const server = createServer((socket) => socket.once("data", () => socket.end('{"hosts":[]}\n')));
+  server.listen(join(dir, "service.sock"));
+  t.after(() => server.close());
+  await once(server, "listening");
+  const child = spawn(bin("zterminal"), ["hosts", "list", "--json"], {
+    env: { ZTERMINAL_RUNTIME_DIR: dir },
+  });
+  const exit = once(child, "exit");
+  const [out, err] = await Promise.all([child.stdout.toArray(), child.stderr.toArray()]);
+  assert.equal((await exit)[0], 1);
+  assert.equal(out.length, 0);
+  assert.equal(JSON.parse(Buffer.concat(err)).error, "incompatible_protocol");
+});

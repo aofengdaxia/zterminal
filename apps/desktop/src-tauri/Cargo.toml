@@ -11,6 +11,12 @@ tauri-build = { version = "2", features = [] }
 [dependencies]
 tauri = { version = "2", features = [] }
 zterminal-ipc = { path = "../../../crates/ipc" }
+zterminal-protocol = { path = "../../../crates/protocol" }
+
+[target.'cfg(target_os = "linux")'.dependencies]
+gtk = "0.19"
+libc = "0.2"
+zeroize = "1.9"
 
 [lints.rust]
 unsafe_code = "forbid"

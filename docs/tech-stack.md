@@ -59,11 +59,19 @@
 | 远程连接与文件 | `russh`、`russh-sftp` | SSH 身份认证、指纹校验、执行通道、流式传输和文件校验 |
 | 命令行与 MCP | `clap`、`rmcp` | CLI 提供可供脚本解析的结果。MCP 优先使用 stdio，按权限暴露工具 |
 | 本机进程通信 | Unix Domain Socket、Windows Named Pipe | 前者用于 Linux 和 macOS，后者用于 Windows。验证对端身份并限制端点访问权限 |
-| 凭据管理 | 系统密钥库、`keyring`、`zeroize`、专用 SSH Agent | 保护解密密钥、缩短敏感数据在内存中的驻留时间，支持私钥代签 |
+| 凭据管理 | Linux 使用 `secret-service`、`ring`、`zeroize`。其他平台的密钥库和专用 SSH Agent 待验证 | 保护解密密钥、缩短敏感数据在内存中的驻留时间，后续验证私钥代签 |
 | 本地持久化与日志 | SQLite、SQLx、`tracing` | 保存主机元数据、凭据引用、任务与审计记录。诊断日志使用脱敏字段 |
 | 模型接入（P1） | `reqwest`、按提供方协议解析 SSE 等流式响应 | 由 Rust 管理模型配置、上下文筛选与工具调用，React 展示增量回复和操作计划 |
 | 操作手册（P1） | Markdown、YAML、受控脚本或 Ansible Playbook | 保存步骤说明、参数、前置条件、验证与恢复规则，按审核版本运行 |
 | 数据库（P2） | SQLx 的 MySQL、PostgreSQL 驱动，React 表格组件 | 先通过独立工具满足需求。若集成，查询、事务和写入授权由 Rust 处理 |
+
+**P0.1 验证范围。** Linux 的受控入口用 [listenfd 1.0.2](https://crates.io/crates/listenfd)（Apache-2.0）接收匿名套接字，`rustix` 检查对端。终端实验使用 [portable-pty 0.9.0](https://crates.io/crates/portable-pty)（MIT）、xterm.js 6 和 Bash。[playwright-core 1.66.0](https://www.npmjs.com/package/playwright-core)（Apache-2.0）驱动开发机已有的 Chromium，仅用于实验和测试。生产桌面不引入浏览器控制依赖。Linux 的实验结果尚不能代表其他平台的 PTY、授信方式或 WebView 行为。
+
+**SSH 认证。** Linux 后台采用 [russh 0.66.2](https://crates.io/crates/russh/0.66.2)（Apache-2.0），关闭默认特性，仅启用 `ring` 后端。凭据库使用 [ring 0.17.14](https://crates.io/crates/ring/0.17.14)（Apache-2.0 与 ISC）和 [zeroize 1.9.2](https://crates.io/crates/zeroize/1.9.2)（Apache-2.0 或 MIT）。回环测试控制器用 [command-fds 0.3.4](https://crates.io/crates/command-fds/0.3.4)（Apache-2.0）传入私有通道。
+
+Linux 独立服务使用 [secret-service 6.0.0](https://crates.io/crates/secret-service/6.0.0)（MIT 或 Apache-2.0）经 D-Bus 与系统密钥库建立 DH 加密会话，用 [tempfile 3.27.0](https://crates.io/crates/tempfile/3.27.0)（MIT 或 Apache-2.0）在同目录替换快照。桌面原生窗口使用 [gtk 0.19.0](https://crates.io/crates/gtk/0.19.0)（MIT），与 Tauri 的 Linux GTK 3 依赖一致。已在隔离容器验证 GNOME Keyring 48、OpenSSH 10.0p2 的 Ed25519 和密码认证。SSH 证书、加密私钥、Agent 和其他平台的原生密钥库仍待验证。
+
+P0.2 Linux 无头服务使用 [russh-sftp 4.0.0](https://crates.io/crates/russh-sftp/4.0.0)（Apache-2.0），已加入 Linux 后台的运行依赖。通过 SSH 子系统写入独占临时文件、读回校验再用 SFTP v3 标准重命名发布，验证 OpenSSH 目标上已有文件不会被覆盖。
 
 离线数据库原型使用 [sql.js 1.17.0](https://github.com/sql-js/sql.js)（MIT）的 WebAssembly 浏览器构建。查询在独立 Web Worker 中访问内存示例库。单文件 HTML 内嵌 Worker 和引擎，桌面包从应用同源资源加载 Worker。两种构建都包含许可声明。此处按 SQLite 语义运行查询，MySQL 和 PostgreSQL 的专用语法、连接与权限验证留到 P2。
 

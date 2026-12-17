@@ -11,6 +11,9 @@
     "typecheck": "tsc --noEmit",
     "build": "npm run typecheck && vite build",
     "offline": "npm run typecheck && vite build --mode offline",
+    "lab:pty": "node scripts/pty-lab.mjs",
+    "test:pty": "node --test lab/pty.test.mjs",
+    "test:discovery": "node --test lab/discovery.test.mjs",
     "tauri": "tauri",
     "test": "node --experimental-strip-types --test tests/*.test.mjs",
     "postbuild": "node scripts/embed-notices.mjs dist",
@@ -34,6 +37,7 @@
     "@types/react-dom": "^19.3.0",
     "@types/sql.js": "1.16.1",
     "@vitejs/plugin-react": "^6.3.1",
+    "playwright-core": "1.66.0",
     "typescript": "^7.0.2",
     "vite": "^8.4.4",
     "vite-plugin-singlefile": "^2.3.4"
