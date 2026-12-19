@@ -40,7 +40,7 @@ export function MacTasks({ visible }: { visible: boolean }) {
     if (group === "进行中" && !active(row)) return false;
     if (group === "需关注" && !["paused", "conflict", "unknown"].includes(row.status)) return false;
     if (group === "已完成" && row.status !== "completed") return false;
-    return [row.host, row.id, row.name, row.remote, row.upload ? "上传" : "下载"].join(" ").toLowerCase().includes(query.trim().toLowerCase());
+    return [row.host, row.id, row.name, row.local_folder, row.remote, row.upload ? "上传" : "下载"].join(" ").toLowerCase().includes(query.trim().toLowerCase());
   });
   const current = matches.find(r => r.id === selected) ?? matches[0];
   const reload = () => refresh(r => r + 1);
@@ -101,6 +101,7 @@ function TaskDetail({ row, reload }: { row: TransferRow; reload: () => void }) {
     <dl>
       <dt>主机</dt><dd>{row.host}</dd>
       <dt>{row.upload ? "远程目标" : "远程来源"}</dt><dd><code>{row.remote}</code></dd>
+      {row.local_folder && <><dt>本机目录</dt><dd>{row.local_folder}</dd></>}
       <dt>任务 ID</dt><dd><code>{row.id}</code></dd>
       <dt>提交时间</dt><dd>{new Date(row.created * 1000).toLocaleString("zh-CN", { hour12: false })}</dd>
     </dl>
