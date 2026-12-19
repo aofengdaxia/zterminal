@@ -2,6 +2,8 @@
 
 [交互原型](../README.md#试用交互原型) · [功能清单](features.md) · [系统架构](architecture.md) · [试点验收](requirements.md#6-试点验收清单)
 
+[Build 21](build21.md) 已将 Build 20 和后续修复分批纳入版本库，从干净检出重新构建。日常试用先看[平台功能差异](implementation-status.md#不同平台能用什么)。Mac 传输记录保存在桌面本机，跨机交办与真实手册仍待开发。
+
 ## 第一件值得交付的事
 
 以 V5.5 为交互参考，Linux 上的 P0.2 已接通固定检查、受限日志、增量输出、受限文件上传和下载、桌面授权、任务管理和加密审计归档。首个试点让 Codex 或 Claude Code 在桌面窗口关闭后完成这件事。

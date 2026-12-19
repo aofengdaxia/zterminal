@@ -2,7 +2,9 @@
 
 2026-12-19 · [最初的需求](requirements.md) · [23 项功能定义](features.md) · [逐项实现、使用场景与验收状态](implementation-status.md)
 
-> 后续进展见 [Build 20 复测记录](implementation-status.md#本次复测与范围)。已修复下文前三项的关闭、分屏和目标识别问题，以及第 5 项的新建标签快捷键。下文保留 Build 19 当时的复现情况。
+> 第 4 至 7 项及第一阶段代码基线见 [Build 21 操作与复测](build21.md)。
+>
+> 其他进展见 [Build 20 复测记录](implementation-status.md#本次复测与范围)。已修复下文前三项的关闭、分屏和目标识别问题，以及第 5 项的新建标签快捷键。下文保留 Build 19 当时的复现情况。
 
 ## 现在能交给它什么工作
 
