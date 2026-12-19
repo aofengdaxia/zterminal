@@ -1,0 +1,270 @@
+.ai-backdrop {
+  position: absolute;
+  inset: 0;
+}
+.live-ai {
+  position: absolute;
+  z-index: 2;
+  max-width: 880px;
+  right: 22px;
+  height: var(--ai-row);
+  color: var(--text);
+  --ink: #c2b3ff;
+  --mist: #a19abf;
+}
+.live-ai, .ai-result-action { --comment: #8fb4a1; }
+.ai-prompt, .ai-advice, .ai-prompt small, .ai-past-head, .live-ai button {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+.ai-prompt {
+  height: 100%;
+  position: relative;
+  background: var(--page);
+  color: var(--ink);
+}
+.ai-prompt[data-suggestion=true] input {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  caret-color: transparent;
+  pointer-events: none;
+}
+.ai-command {
+  font: inherit;
+  font-family: var(--mono);
+  white-space: pre;
+  overflow-x: auto;
+  min-width: 0;
+  flex: 1;
+  user-select: text;
+  scrollbar-width: thin;
+}
+.ai-prompt input {
+  font: inherit;
+  font-family: var(--mono);
+  border: 0;
+  outline: none;
+  background: none;
+  color: #e3ddff;
+  caret-color: var(--ink);
+  padding: 0;
+  min-width: 0;
+  flex: 1;
+  height: 100%;
+}
+.ai-prompt input::placeholder { color: var(--mist); font-size: .93em; }
+.live-ai button, .live-ai small { font-size: 12px; flex: none; color: var(--mist); }
+.live-ai button { padding: 2px 4px; border-radius: 4px; }
+.live-ai button:hover { color: white; background: #ffffff13; }
+.live-ai svg { width: 14px; height: 14px; }
+.live-ai .ai-send, .live-ai .ai-use { color: var(--ink); }
+.ai-response {
+  position: absolute;
+  top: calc(100% + 4px);
+  width: min(100%, 700px);
+  max-height: min(270px, var(--ai-space));
+  overflow-y: auto;
+  overflow-wrap: anywhere;
+  background: #141720;
+  border-left: 2px solid #9582ee;
+  padding: 6px 10px;
+  border-radius: 0 5px 5px 0;
+  color: #ced2e0;
+  font: 13px/1.55 Inter, "PingFang SC", sans-serif;
+  user-select: text;
+  overscroll-behavior: contain;
+}
+.ai-response:empty { display: none; }
+
+.ai-past-head {
+  font-size: 12px;
+  color: var(--mist);
+  text-overflow: ellipsis;
+  overflow: hidden;
+  white-space: nowrap;
+}
+.ai-advice { gap: 10px; margin: 4px 0 0 17px; flex-wrap: wrap; }
+.ai-advice .ai-run { color: #6be5c5; }
+.ai-advice > small { font-size: 11px; }
+.ai-past code {
+  display: block;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  font: 14px/1.6 var(--mono);
+  min-width: 0;
+  flex: 1;
+}
+.ai-advice kbd { font: 11px/1.4 var(--mono); padding: 0 4px; border: 1px solid #65588b; border-radius: 4px; }
+.ai-past-head { justify-content: space-between; }
+.ai-past { padding: 6px 0; border-top: 1px solid var(--stroke); }
+.ai-past strong { display: block; color: var(--ink); font-weight: 500; }
+.live-ai [role=alert] { color: var(--red); }
+.live-ai [role=alert] button { display: inline-flex; color: var(--ink); margin-left: 6px; }
+.live-footer .live-ai-toggle { flex: none; gap: 5px; }
+.live-footer .live-ai-toggle[aria-pressed=true] { color: #d5cbff; }
+@container (max-width: 465px) {
+  .ai-advice { gap: 3px; margin-left: 0; }
+  .ai-response { padding: 5px 8px; }
+}
+
+.live-ai:focus { outline: none; }
+.live-footer .live-explain { display: inline-flex; align-items: center; gap: 5px; flex: none; }
+.live-footer .live-explain small { color: var(--sub); }
+.live-footer .live-explain:hover small, .ai-explain[aria-expanded=true] { color: var(--ink, #c2b3ff); }
+.ai-command > .shell-code { display: inline-block; }
+.ai-result-action {
+  position: absolute;
+  z-index: 1;
+  visibility: hidden;
+}
+.live-ai .ai-explain {
+  display: inline-flex;
+  align-items: center;
+  flex: none;
+  gap: 5px;
+  padding: 0 5px;
+  height: 100%;
+  max-height: 22px;
+  border: 1px solid #52487b;
+  border-radius: 5px;
+  background: #241f38;
+  color: #d2c6ff;
+  white-space: nowrap;
+  font: 500 12px/1 Inter, "PingFang SC", sans-serif;
+  user-select: none;
+}
+.ai-advice .ai-explain { height: 21px; }
+.ai-explain svg { width: 13px; height: 13px; color: #c0a8ff; }
+.ai-explain kbd, .ai-advice .ai-explain kbd {
+  font: 11px/1.1 var(--mono);
+  color: #c2b2fa;
+  padding: 0 0 0 5px;
+  border: 0;
+  border-left: 1px solid #625686;
+  border-radius: 0;
+}
+.live-ai .ai-explain:hover, .live-ai .ai-explain[aria-expanded=true] {
+  background: #39305b;
+  border-color: #9381df;
+  color: white;
+}
+/* Match the terminal grid. The hash is visual only, never part of a
+   command, a selected answer or the data read from xterm. */
+.ai-response[data-notes=true] {
+  top: 100%;
+  width: 100%;
+  font: inherit;
+  line-height: var(--ai-row);
+  background: none;
+  border: none;
+  border-radius: 0;
+  padding: 0;
+}
+.ai-comment {
+  display: grid;
+  grid-template-columns: 2ch minmax(0, 1fr);
+  font-family: var(--mono);
+  color: var(--comment);
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  user-select: text;
+  min-width: 0;
+}
+.ai-comment::before {
+  content: "#";
+  color: #759e8a;
+  user-select: none;
+}
+.ai-output-note {
+  display: flex;
+  align-items: flex-start;
+  gap: 6px;
+  width: max-content;
+  right: auto;
+  height: auto;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+}
+.ai-output-note.live-ai > button {
+  align-self: flex-start;
+  height: 1lh;
+  padding: 0 2px;
+  color: #769888;
+  font: inherit;
+}
+.ai-output-note.live-ai > button svg { width: 12px; height: 12px; }
+.ai-result-action .ai-result-hint {
+  font: inherit;
+  font-family: var(--mono);
+  gap: 0;
+  padding: 0;
+  user-select: none;
+  border-radius: 0;
+}
+.ai-result-action .ai-result-hint:hover:not(:disabled) {
+  color: var(--comment);
+  text-decoration: underline;
+  text-underline-offset: 3px;
+  background: transparent;
+}
+.ai-result-text strong { font-weight: 400; }
+.ai-result-text details { display: block; }
+.ai-result-text summary { color: var(--comment); cursor: pointer; width: fit-content; font-size: .9em; }
+.ai-result-text summary:hover { color: #c1ddcd; }
+.ai-thinking {
+  display: flex;
+  align-items: center;
+  position: relative;
+  overflow: hidden;
+  padding: 10px 12px;
+  gap: 10px;
+  min-height: 42px;
+  color: #e6dfff;
+  background: linear-gradient(105deg, #302750, #1d2035 60%, #191c2a);
+  border-radius: 5px;
+  font-size: 14px;
+}
+.ai-response:has(> .ai-thinking:only-child) { padding: 0; border-left: none; }
+.ai-thinking svg { width: 19px; height: 19px; color: #c1a8ff; flex: none; }
+.ai-thinking strong { font-weight: 600; white-space: nowrap; }
+.ai-thinking .ai-elapsed { color: #b8c4e2; font: 12px var(--mono); margin-left: auto; white-space: nowrap; }
+.ai-thinking small { color: #aba9c7; }
+.ai-pulse { display: flex; gap: 4px; }
+.ai-pulse i { border-radius: 50%; width: 4px; height: 4px; background: #c2a8ff; }
+.ai-thinking::after {
+  content: "";
+  position: absolute;
+  inset: auto auto 0 0;
+  width: 45%;
+  height: 2px;
+  background: linear-gradient(90deg, transparent, #ab83ff, #70c3ff, transparent);
+}
+.ai-comment .ai-thinking {
+  font: inherit;
+  color: var(--comment);
+  gap: 7px;
+  padding: 0;
+  min-height: 0;
+  background: none;
+}
+.ai-comment .ai-thinking svg { width: 1em; height: 1em; color: currentColor; }
+.ai-comment .ai-thinking strong { font-weight: 500; }
+.ai-comment .ai-thinking .ai-elapsed { margin: 0; color: var(--comment); }
+.ai-comment .ai-thinking::after, .ai-comment .ai-thinking small { display: none; }
+.ai-comment .ai-pulse i { background: currentColor; }
+@media (prefers-reduced-motion: no-preference) {
+  .ai-thinking svg { animation: ai-turn 1s linear infinite; }
+  .ai-thinking::after { animation: ai-sweep 2s ease-in-out infinite; }
+  .ai-pulse i { animation: ai-glow 1.3s ease-in-out infinite; }
+  .ai-pulse i:nth-child(2) { animation-delay: .16s; }
+  .ai-pulse i:nth-child(3) { animation-delay: .32s; }
+}
+@keyframes ai-turn { to { transform: rotate(360deg); } }
+@keyframes ai-sweep { from { transform: translateX(-100%); } to { transform: translateX(225%); } }
+@keyframes ai-glow { 0%, 80%, 100% { opacity: .35; } 40% { opacity: 1; transform: translateY(-2px); } }
+@container (max-width: 390px) {
+  .ai-thinking small, .ai-pulse { display: none; }
+  .ai-thinking { gap: 6px; font-size: 13px; }
+}

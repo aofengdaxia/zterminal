@@ -5,6 +5,7 @@
 .terminal .entry > div:first-child .shell-code {
   white-space: pre-wrap;
 }
+.sh-command, .sh-subcommand, .sh-keyword { font-weight: 650; }
 .sh-command {
   color: #70caff;
 }
@@ -30,8 +31,13 @@
   color: #ffab86;
 }
 .sh-path {
-  color: #9fb6ff;
+  color: #a8b7ff;
 }
 .sh-comment {
   color: #949eb6;
 }
+.sh-address { color: #66ddff; }
+.sh-port { color: #ffad6b; }
+.sh-pattern { color: #ef96e0; }
+.sh-value { color: #b8e5ef; }
+.sh-unit { color: #ffb28a; }

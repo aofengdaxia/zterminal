@@ -1,0 +1,295 @@
+import type { IMarker, Terminal } from "@xterm/xterm";
+import { echoPrompt, emptyPrompt } from "./echoPrompt.ts";
+import { maskAddresses, protectOutputAddresses } from "./outputAddresses.ts";
+
+// Only AI suggestions can carry this link. Never recover an intent from
+// arbitrary shell text or from the last conversation in the tab.
+export type Origin = { revision: string; question: string; command: string };
+export type OutputExcerpt = {
+  title: string; text?: string; note: string; origin?: Origin;
+  exitCode?: number; localAnswer?: string; restore?: (answer: string) => string;
+};
+const select = "请选中要解读的内容，再按 Tab。";
+const blocked = "包含可能的凭据或隐藏内容，未发送。请仅选中非敏感行。";
+const tooLarge = "内容超过 80 行或 6 KiB，未发送。" + select;
+const maxBytes = 6144;
+const sensitive = [
+  /-----\s*(?:BEGIN|END)\b|\.ssh\/|\/etc\/shadow\b/i,
+  /(?:password|passwd|passphrase|db_pass|mysql_pwd|secret|token|api[ _-]?key|private[ _-]?key|access[ _-]?key|authorization|cookie|credential|密码|口令|密钥|验证码)\s*['"]?\s*[:：=]/i,
+  /--(?:password|passwd|token|secret|api-key)\s+\S|(?:bearer|basic|ssh-rsa|ssh-ed25519)\s+\S+|:\/\/[^/\s]+:[^/\s]+@/i,
+  /\b(?:gh[pousr]_|github_pat_|sk-|xox[baprs]-|AKIA)[\w-]{8,}|[A-Za-z0-9+/=_-]{48,}|\beyJ[\w-]+\.[\w-]+\.[\w-]+/i,
+  /[\p{Cf}\u0000-\u0008\u000b-\u001f\u007f-\u009f]/u,
+];
+
+export function privateText(text: string) {
+  // Long horizontal rules in tables and logs are not encoded secrets.
+  const content = text.replace(/^[ \t]*[-=_+]{48,}[ \t]*$/gm, "");
+  return sensitive.some(pattern => pattern.test(content));
+}
+
+function redactAccounts(text: string) {
+  return text
+    .replace(/\/(Users|home)\/[^/\s]+/g, "/$1/<用户>")
+    .replace(/\b[\w.+-]+@[\w.-]+\b/g, "<账号>");
+}
+
+// Keep only the user’s wording in the current open exchange. Later turns
+// can narrow a question ("how much space?" → "root only").
+export function questionForExplanation(previous: string, current: string) {
+  const text = current.trim();
+  if (!text || privateText(text)) return "";
+  const next = maskAddresses(redactAccounts(text));
+  if (previous.split("\n").at(-1) === next) return previous;
+  const combined = previous ? previous + "\n" + next : next;
+  const bytes = new TextEncoder();
+  if (bytes.encode(combined).length <= 1024) return combined;
+  return bytes.encode(next).length <= 1024 ? next : "";
+}
+
+export function suggestionOrigin(revision?: string, question?: string, command?: string): Origin | undefined {
+  if (!revision || !question || !command || privateText(command) || new TextEncoder().encode(command).length > 1024) return;
+  return { revision, question, command };
+}
+
+// Both manual and question-linked explanations use the same bounded filter.
+// Do not silently truncate selections or send an arbitrary screenful.
+export function excerpt(raw: string, selected: boolean, clipped = false): OutputExcerpt {
+  const title = selected ? "选区解读" : "输出解读";
+  const text = raw.replace(/\r\n/g, "\n").trim();
+  if (!text) return { title, note: "没有可解读的文字。" + select };
+  if (privateText(text)) return { title, note: blocked };
+  const lines = text.split("\n").length;
+  const encoder = new TextEncoder();
+  if (lines > 80 || encoder.encode(text).length > maxBytes) return { title, note: tooLarge };
+  const safe = protectOutputAddresses(redactAccounts(text));
+  if (encoder.encode(safe.text).length > maxBytes) return { title, note: tooLarge };
+  const scope = selected ? "所选 " : clipped ? "仅可见的末尾 " : "最近一次输出 · ";
+  const note = scope + lines + " 行";
+  if (safe.localAnswer) return { title, ...safe, note: note + " · 本地解读" };
+  return { title, ...safe, note: note + (safe.text === text ? "" : " · 已隐去部分标识") };
+}
+
+function visibleRow(term: Terminal, row: number) {
+  const line = term.buffer.active.getLine(row);
+  if (!line) return;
+  for (let x = 0; x < term.cols; x++) if (line.getCell(x)?.isInvisible()) return;
+  return line.translateToString(true);
+}
+
+// Track positions, not a second PTY transcript. For a standard SSH shell
+// without C/D markers, use a user-submitted prompt and its next empty prompt.
+export function trackOutput(term: Terminal, expectsMarkers: () => boolean = () => false) {
+  let submitted: IMarker | undefined;
+  let promptLength = 0;
+  let promptSign: string | undefined;
+  const sign = (prompt: string) => prompt.match(/[#$%❯➜]/u)?.[0];
+  let start: IMarker | undefined;
+  let end: IMarker | undefined;
+  let origin: Origin | undefined;
+  let exitCode: number | undefined;
+  let automatic = false;
+  let staged: { origin: Origin; expected: string } | undefined;
+  function cancelSummary() { automatic = false; }
+  function forget() { cancelSummary(); origin = undefined; staged = undefined; }
+  function reset() {
+    forget();
+    submitted?.dispose();
+    start?.dispose();
+    end?.dispose();
+    submitted = start = end = undefined;
+    exitCode = undefined;
+  }
+  function stage(value?: Origin) {
+    reset();
+    // Preserve only the count of leading spaces already on the prompt
+    // when Tab was pressed. A later edit must still break the association.
+    const line = echoPrompt(term);
+    if (value && line && !line.text) {
+      const prefix = " ".repeat(term.buffer.active.cursorX - line.positions[0]);
+      staged = { origin: value, expected: prefix + value.command };
+    }
+  }
+  function begin(direct?: Origin) {
+    const line = echoPrompt(term);
+    // Tab is editable. Link it only if the unmodified command actually
+    // echoed at this prompt before the user pressed Return.
+    const linked = direct ?? (staged && line?.text === staged.expected ? staged.origin : undefined);
+    reset();
+    if (line) {
+      submitted = term.registerMarker(0);
+      promptLength = line.prompt.length;
+      promptSign = sign(line.prompt);
+      if (submitted) origin = linked;
+      automatic = !!origin;
+    }
+    return automatic;
+  }
+  function event(type: "C" | "D", code?: number) {
+    if (!submitted || term.buffer.active.type !== "normal") return;
+    if (end) return reset();
+    if (type === "C") {
+      if (start) return reset();
+      start = term.registerMarker(0);
+    } else {
+      end = term.registerMarker(0);
+      if (code !== undefined && Number.isInteger(code) && code >= 0 && code <= 255) exitCode = code;
+    }
+  }
+  function echoedCommand() {
+    if (!submitted || submitted.isDisposed) return;
+    return visibleRow(term, submitted.line)?.slice(promptLength).trim();
+  }
+  const parsed = term.onWriteParsed(() => {
+    const b = term.buffer.active;
+    // With shell integration wait for D, even if a program prints what
+    // looks like a prompt. A regular SSH session has no markers.
+    if (!submitted || start || end || expectsMarkers() || b.type !== "normal" ||
+        b.baseY + b.cursorY <= submitted.line) return;
+    // A progress line like "91% " isn't the return of a "$ " prompt.
+    const line = echoPrompt(term);
+    if (!line || sign(line.prompt) !== promptSign || !emptyPrompt(term)) return;
+    // Only associate an AI question with the matching, visible command echo.
+    if (origin && echoedCommand() !== origin.command.trim()) forget();
+    end = term.registerMarker(0);
+  });
+  const switchBuffer = term.buffer.onBufferChange(reset);
+  const resize = term.onResize(reset);
+
+  function bounds() {
+    if (!submitted || !end || (start ?? submitted).isDisposed || end.isDisposed) return;
+    return { first: start ? start.line : submitted.line + 1, last: end.line };
+  }
+  function atResult() {
+    const b = term.buffer.active;
+    const range = bounds();
+    if (range && b.type === "normal" && b.viewportY === b.baseY &&
+        b.baseY + b.cursorY === range.last && emptyPrompt(term)) return range;
+  }
+
+  function firstVisibleRow(range: { first: number; last: number }) {
+    const b = term.buffer.active;
+    let from = Math.max(range.first, b.viewportY, range.last - 80);
+    // Omit the tail of a wrapped command or a clipped logical line.
+    while (from < range.last && b.getLine(from)?.isWrapped) from++;
+    return from;
+  }
+
+  function finishedSilently() {
+    // A prompt redraw or an empty Enter is not a completed command.
+    return start ? exitCode !== undefined : !!echoedCommand();
+  }
+
+  // Keep the action after the last non-blank cell of the result. Inspect
+  // cell geometry here, leaving extraction of the text to the user action.
+  function actionPosition() {
+    const range = atResult();
+    if (!range || term.hasSelection()) return;
+    const b = term.buffer.active;
+    const first = firstVisibleRow(range);
+    for (let row = range.last - 1; row >= first; row--) {
+      const line = b.getLine(row);
+      if (!line) return;
+      for (let x = term.cols - 1; x >= 0; x--) {
+        const cell = line.getCell(x);
+        if (cell && cell.getChars()?.trim()) {
+          return {
+            result: { row: row - b.viewportY, col: x + cell.getWidth() },
+            prompt: { row: b.cursorY, col: b.cursorX },
+          };
+        }
+      }
+    }
+    if (finishedSilently()) {
+      const prompt = { row: b.cursorY, col: b.cursorX };
+      return { result: prompt, prompt };
+    }
+  }
+
+  function withOrigin(value: OutputExcerpt) {
+    if (!value.text || !origin) return value;
+    const command = maskAddresses(redactAccounts(origin.command));
+    return { ...value, origin: command === origin.command ? origin : { ...origin, command } };
+  }
+
+  function read(): OutputExcerpt {
+    const b = term.buffer.active;
+    const title = "输出解读";
+    if (b.type !== "normal") return { title, note: "请先退出全屏程序，再选择要解读的文字。" };
+    const selection = term.getSelectionPosition();
+    if (selection) {
+      const title = "选区解读";
+      const last = selection.end.y - Number(selection.end.x === 0);
+      if (last - selection.start.y >= 80) return { title, note: tooLarge };
+      // Inspect whole logical lines, including wraps outside the selection.
+      // A credential label and its value can be on different screen rows.
+      let first = selection.start.y;
+      let through = last;
+      while (b.getLine(first)?.isWrapped) {
+        if (first === 0 || through - first >= 79) return { title, note: blocked };
+        first--;
+      }
+      while (b.getLine(through + 1)?.isWrapped) {
+        if (through - first >= 79) return { title, note: blocked };
+        through++;
+      }
+      let line = "";
+      for (let y = first; y <= through; y++) {
+        const row = visibleRow(term, y);
+        if (row === undefined) return { title, note: blocked };
+        line += row;
+        if (!b.getLine(y + 1)?.isWrapped) {
+          if (privateText(line)) return { title, note: blocked };
+          line = "";
+        }
+      }
+      // Only xterm's exact selection leaves this check.
+      const result = excerpt(term.getSelection(), true);
+      const range = bounds();
+      return range && first >= range.first && through < range.last ? withOrigin(result) : result;
+    }
+    const range = atResult();
+    if (!submitted || !range) {
+      return { title, note: "无法确定上一次输出的范围。" + select };
+    }
+    // A secret printed alone can look like any other short string. Do
+    // not auto-select the result of an obvious credential/variable dump.
+    if (!submitted.isDisposed) {
+      const source = visibleRow(term, submitted.line);
+      const risky = /(?:^|[\s/|;&])(?:env|printenv|set|export|history|security|keychain|pass|op|gpg)(?:\s|$)|\$\{?\w*(?:password|secret|token|key)|(?:^|[\/\s])\.env\b|\b(?:secrets?|credentials?|id_rsa|id_ed25519)\b|\.pem\b/i;
+      if (source === undefined || privateText(source) || risky.test(source) || (origin && risky.test(origin.command)))
+        return { title, note: blocked };
+    }
+    const from = firstVisibleRow(range);
+    const clipped = from > range.first && (range.first < b.viewportY || range.first < range.last - 80);
+    const rows: string[] = [];
+    for (let y = from; y < range.last; y++) {
+      const text = visibleRow(term, y);
+      if (text === undefined) return { title, note: blocked };
+      if (b.getLine(y)?.isWrapped && rows.length) rows[rows.length - 1] += text;
+      else rows.push(text);
+    }
+    const text = rows.join("\n");
+    const result = !text.trim() && !clipped && finishedSilently()
+      ? { title, note: "没有文本输出 · " + (exitCode === undefined ? "退出码未知" : "退出码 " + exitCode),
+          text: exitCode === undefined ? "没有可见的文本输出，退出码未知。" : "没有可见的文本输出。" }
+      : excerpt(text, false, clipped);
+    return withOrigin(exitCode === undefined ? result : { ...result, exitCode });
+  }
+
+  // Only the user's acceptance of this specific suggestion arms a single
+  // summary. A selection is always a separate, explicit user action.
+  function takeSummary(): OutputExcerpt | undefined {
+    if (!automatic || !origin || !atResult()) return;
+    cancelSummary();
+    if (term.getSelectionPosition() || !submitted || submitted.isDisposed) return;
+    const result = read();
+    if (!result.text) return result;
+    return result.origin ? result : undefined;
+  }
+  return {
+    begin, stage, forget, event, read, reset, actionPosition, takeSummary, cancelSummary,
+    pendingSummary: () => automatic,
+    hintPosition: () => automatic ? undefined : actionPosition(),
+    dispose() { reset(); parsed.dispose(); switchBuffer.dispose(); resize.dispose(); },
+  };
+}

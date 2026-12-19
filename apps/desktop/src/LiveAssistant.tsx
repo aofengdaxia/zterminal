@@ -1,0 +1,316 @@
+import { useLayoutEffect, useRef, useState } from "react";
+import type { Terminal } from "@xterm/xterm";
+import { Check, Copy, History, Settings, X } from "lucide-react";
+import { modelError, modelRequest, type Turn } from "./liveModel";
+import { AssistantExplanation, ExplainAction, Thinking } from "./AssistantExplanation";
+import { questionForExplanation, suggestionOrigin, type Origin } from "./explainOutput";
+import { inlineReply } from "./inlineReply";
+import { emptyPrompt } from "./echoPrompt";
+import { CommandText } from "./preview/CommandText";
+import "./live-assistant.css";
+
+export type Ask = { initial?: string; diagnostic?: { question: string; revision: string; intent?: string } };
+type Props = {
+  open?: Ask;
+  term?: Terminal;
+  canSuggest?: () => boolean;
+  focused: boolean;
+  close: () => void;
+  settings: () => void;
+  context?: () => string;
+  forgetOrigin: () => void;
+  insert: (text: string, run: boolean, followUp: boolean, origin?: Origin) => boolean;
+};
+
+// Align the local editor with the visible cursor. Never put questions, status
+// text or answers into the terminal buffer, even when there is no room below it.
+function anchor(node: HTMLElement, term: Terminal) {
+  const screen = term.element?.querySelector(".xterm-screen");
+  const pane = node.parentElement;
+  if (!screen || !pane || !pane.clientWidth) return;
+  // Keep suggestions and their comments together even at the last row.
+  // Translate only the display, never resize or write to the PTY.
+  term.element?.style.removeProperty("translate");
+  const box = screen.getBoundingClientRect();
+  const bounds = pane.getBoundingClientRect();
+  const b = term.buffer.active;
+  const height = box.height / term.rows;
+  const y = box.top - bounds.top + (b.baseY - b.viewportY + b.cursorY) * height;
+  const x = box.left - bounds.left + b.cursorX * box.width / term.cols;
+  const bottom = box.bottom - bounds.top;
+  const row = Math.max(22, Math.round(height));
+  const inline = emptyPrompt(term) && bounds.width - x > 315 && y < bottom;
+  const left = inline ? x : box.left - bounds.left;
+  const top = inline ? y + (height - row) / 2 : Math.min(y + height, bottom);
+  node.style.left = Math.round(left) + "px";
+  node.style.setProperty("--ai-row", row + "px");
+  node.style.setProperty("--ai-space", Math.floor(Math.max(54, box.height - row * 2)) + "px");
+  node.style.fontSize = (term.options.fontSize ?? 14) + "px";
+  const notes = node.querySelector(".ai-response")!.getBoundingClientRect().height;
+  const lift = Math.ceil(Math.max(0, top + row + notes + 4 - bottom));
+  if (lift && term.element) term.element.style.translate = "0 -" + lift + "px";
+  node.style.top = Math.max(0, Math.round(top - lift)) + "px";
+}
+
+export function LiveAssistant({ open, term, canSuggest, focused, close, settings, context, insert, forgetOrigin }: Props) {
+  const [draft, edit] = useState("");
+  const [history, remember] = useState<Turn[]>([]);
+  const [revision, update] = useState<string>();
+  const [model, identify] = useState("");
+  const [pending, wait] = useState<"ask" | "diagnose">();
+  const [error, fail] = useState("");
+  const [detail, expand] = useState<"open" | "closed">();
+  const [showPast, browse] = useState(false);
+  const [latest, display] = useState<Turn>();
+  const [question, setQuestion] = useState("");
+  const [actionLeft, setActionLeft] = useState<number>();
+  const [available, allow] = useState(false);
+  const [note, inform] = useState("");
+  const line = useRef<HTMLElement>(null);
+  const field = useRef<HTMLInputElement>(null);
+  const request = useRef(0);
+  const reply = latest && inlineReply(latest.answer);
+  const command = reply?.command;
+  const origin = suggestionOrigin(revision, question, command);
+  const preview = useRef<HTMLElement>(null);
+  const [fits, measure] = useState(false);
+  const showing = !!command && !draft && !pending && !showPast;
+  const runnable = showing && fits && available && focused;
+
+  useLayoutEffect(() => {
+    const element = preview.current;
+    if (!showing || !element) return;
+    const text = element.querySelector(".shell-code")!;
+    const refresh = () => {
+      const width = element.clientWidth;
+      measure(width > 0 && element.scrollWidth <= width + 1);
+      // Don't take width away from a command or change Enter eligibility.
+      const left = Math.ceil(text.getBoundingClientRect().width) + 14;
+      setActionLeft(left + 128 <= width ? left : undefined);
+    };
+    refresh();
+    const observer = new ResizeObserver(refresh);
+    observer.observe(element);
+    observer.observe(text);
+    return () => observer.disconnect();
+  }, [showing, command]);
+
+  useLayoutEffect(() => {
+    edit(open?.initial ?? "");
+    setQuestion("");
+    expand(undefined);
+    display(undefined);
+    browse(false);
+    wait(undefined);
+    fail("");
+    inform("");
+    const diagnostic = open?.diagnostic;
+    if (diagnostic) {
+      const id = request.current;
+      queueMicrotask(() => {
+        if (request.current === id) void submit(diagnostic.question, diagnostic.revision);
+      });
+    }
+    return () => { request.current++; };
+  }, [open]);
+
+  useLayoutEffect(() => {
+    const node = line.current;
+    if (!node || !term || !open) return;
+    const position = () => anchor(node, term);
+    position();
+    allow(canSuggest?.() ?? false);
+    // An asynchronous answer must not be pasted into a different prompt.
+    const changed = () => { allow(false); position(); };
+    const handlers = [term.onWriteParsed(changed), term.onResize(changed), term.onScroll(position)];
+    const observer = new ResizeObserver(position);
+    observer.observe(node.parentElement!);
+    observer.observe(node.querySelector(".ai-response")!);
+    return () => {
+      observer.disconnect();
+      term.element?.style.removeProperty("translate");
+      handlers.forEach(h => h.dispose());
+    };
+  }, [open, term, canSuggest]);
+
+  useLayoutEffect(() => {
+    if (open && focused) field.current?.focus({ preventScroll: true });
+  }, [open, focused, pending, showPast, detail]);
+
+  function clear() {
+    request.current++;
+    remember([]);
+    forgetOrigin();
+    setQuestion("");
+    update(undefined);
+    identify("");
+    expand(undefined);
+    display(undefined);
+    browse(false);
+    wait(undefined);
+    fail("");
+    inform("");
+    field.current?.focus();
+  }
+
+  async function submit(text = draft, automatic?: string) {
+    const question = text.trim();
+    if (!question || (pending && !automatic)) return;
+    const current = ++request.current;
+    wait(automatic ? "diagnose" : "ask");
+    expand(undefined);
+    display(undefined);
+    browse(false);
+    fail("");
+    inform("");
+    try {
+      const previous = automatic && automatic !== revision ? [] : history.slice(-6);
+      const response = await modelRequest({ op: "ask", question, history: previous, revision: automatic ?? revision,
+        automatic: !!automatic, context: context?.() });
+      if (request.current !== current) return;
+      if (response.kind !== "answer") throw "model_response";
+      const turn = { question, answer: response.answer };
+      // A recovered question carries only its fixed topic. Never reuse
+      // raw terminal text or an unrelated diagnostic as a question.
+      setQuestion(previous => automatic ? open?.diagnostic?.intent ?? "" : questionForExplanation(
+        revision === response.revision ? previous : "", question));
+      identify(response.model);
+      update(response.revision);
+      remember([...previous.slice(-5), turn]);
+      display(turn);
+      edit("");
+    } catch (reason) {
+      if (request.current === current) fail(modelError(reason));
+    } finally {
+      if (request.current === current) wait(undefined);
+    }
+  }
+
+  async function copy() {
+    if (!command) return;
+    const current = request.current;
+    let message = "已复制";
+    try { await navigator.clipboard.writeText(command); }
+    catch { message = "请选中命令后复制"; }
+    if (request.current === current) {
+      inform(message);
+      field.current?.focus();
+    }
+  }
+
+  function accept(run = false) {
+    if (!command || !showing || !focused) return;
+    if (run) {
+      const code = preview.current;
+      if (!runnable || !code || code.scrollWidth > code.clientWidth + 1 || !code.clientWidth || !document.hasFocus()) return;
+    }
+    if (!available) return void copy();
+    if (insert(command, run, !!reply?.followUp, origin)) return close();
+    allow(false);
+    inform("提示符已变化，请复制后核对");
+    field.current?.focus();
+  }
+
+  function toggleExplanation() {
+    if (showing) expand(value => value === "open" ? "closed" : "open");
+  }
+
+  if (!open) return null;
+  const explain = showing && <ExplainAction left={actionLeft} expanded={detail === "open"} onClick={toggleExplanation} />;
+  // xterm stays inert through mouse-up. Only a click that starts and ends
+  // outside this panel dismisses it. Never discard an unsent question.
+  const backdrop = <div className="ai-backdrop" aria-hidden="true"
+    onMouseDown={event => event.preventDefault()} onClick={draft && !pending ? undefined : close} />;
+  const panel = <section className="live-ai" aria-label="终端 AI" ref={line} tabIndex={-1}
+    onKeyDown={e => {
+      if (e.nativeEvent.isComposing || e.keyCode === 229) return;
+      if (e.metaKey && !e.altKey && !e.shiftKey && !e.ctrlKey && e.code === "KeyE") {
+        e.preventDefault();
+        if (!e.repeat) toggleExplanation();
+        return;
+      }
+      if (e.key === "Escape" || (e.metaKey && e.code === "KeyI") ||
+          (e.ctrlKey && e.code === "KeyC")) {
+        e.preventDefault();
+        if (showPast) browse(false);
+        else if (e.key === "Escape" && showing && detail === "open") expand("closed");
+        else close();
+      }
+    }}>
+    <div className="ai-prompt" data-suggestion={showing}>
+      <input ref={field} value={draft} onChange={e => { edit(e.target.value); browse(false); inform(""); }}
+        readOnly={!!pending} maxLength={8192} aria-label="向 AI 提问" autoComplete="off" spellCheck={false}
+        aria-description={showing ? command : undefined}
+        onKeyDown={e => {
+          if (e.nativeEvent.isComposing || e.keyCode === 229) return;
+          if (e.key === "Enter") {
+            e.preventDefault();
+            if (e.repeat || e.altKey || e.ctrlKey || e.metaKey || e.shiftKey) return;
+            if (showing) accept(true);
+            else if (!showPast) void submit();
+          } else if (e.key === "Tab" && !e.shiftKey && showing) {
+            e.preventDefault();
+            if (!e.repeat) accept();
+          } else if (e.key === "ArrowUp" && !draft && !pending && history.length) {
+            e.preventDefault();
+            edit(history[history.length - 1].question);
+            browse(false);
+          }
+        }}
+        placeholder={showing ? "" : pending ? "已提交" : latest ? "继续提问…" : "输入你的问题…"} />
+      {showing && <code className="ai-command" ref={preview} dir="ltr"><CommandText text={command!} /></code>}
+      {actionLeft !== undefined && explain}
+      {!pending && !showing && <button className="ai-send" aria-label="发送问题" disabled={!draft} onClick={() => void submit()}>✦ 提问 ↵</button>}
+      {!!history.length && !pending &&
+        <button title="最近问答" aria-label="最近问答" aria-expanded={showPast} onClick={() => browse(!showPast)}><History /></button>}
+      <button onClick={close} title="返回终端 (Esc)" aria-label="收起 AI"><X /></button>
+    </div>
+    <div className="ai-response" aria-live="polite" data-notes={!!reply && !showPast && !pending && !error}>
+      {/* Keep the same, already requested explanation when switching views. */}
+      {command && detail && <div className="ai-command-detail" hidden={!showing || detail === "closed"}>
+        <div className="ai-comment" onClick={e => {
+          if (e.detail && !(e.target as Element).closest("button") && window.getSelection()?.isCollapsed) field.current?.focus();
+        }}>
+          <AssistantExplanation target="command" text={command} revision={revision} origin={origin} settings={settings} />
+        </div>
+      </div>}
+      {pending ? <Thinking label={pending === "diagnose" ? "正在分析执行结果" : "AI 正在思考"} />
+        : showPast ? <>
+        <div className="ai-past-head"><span>{model} · 最近问答</span><button onClick={clear}>清空对话</button></div>
+        {[...history].reverse().map(({question, answer}, index) => {
+          const previous = inlineReply(answer);
+          return <div key={index} className="ai-past">
+            <strong>{question}</strong>
+            {previous.command && <code><CommandText text={previous.command} /></code>}
+            {previous.text}
+          </div>;
+        })}
+      </> : error ? <div role="alert">{error}
+        {!!history.length && <button onClick={clear}>清空对话</button>}
+        <button onClick={settings}><Settings />打开设置</button>
+      </div> : reply ? <>
+        {reply.text && !(showing && detail === "open") &&
+          <div className="ai-answer ai-comment" title={[model, context?.()].filter(Boolean).join(" · ")}>
+            <span>{reply.text}</span>
+          </div>}
+        {showing && <div className="ai-advice">
+          {runnable && <button onClick={() => accept(true)} className="ai-run" aria-label="执行建议"
+            title={origin ? "执行后自动将本次筛选过的输出交给当前模型解读" : "执行这一条命令"}>
+            <kbd>↵</kbd>{origin ? "执行并解读" : "执行"}
+          </button>}
+          <button className="ai-use" onClick={() => accept()} aria-label={available ? "填入" : "复制到剪贴板"}
+            title={available ? "填入提示符，继续编辑" : "提示符已变化或不支持括号粘贴，请复制后核对"}>
+            <kbd>Tab</kbd>{available ? "编辑" : "复制"}
+          </button>
+          {actionLeft === undefined && explain}
+          <small>{!available ? "当前仅可复制" : !fits ? "命令较长，请先编辑核对" : "直接打字追问"}</small>
+          {available && <button aria-label="复制命令" title="复制命令" onClick={copy}>
+            {note === "已复制" ? <Check /> : <Copy />}
+          </button>}
+        </div>}
+        {note && <small role="status">{note}</small>}
+      </> : null}
+    </div>
+  </section>;
+  return <>{backdrop}{panel}</>;
+}

@@ -1,0 +1,202 @@
+import { useEffect, useLayoutEffect, useRef, useState } from "react";
+import { BookOpenText, LoaderCircle, X } from "lucide-react";
+import { modelError, modelRequest } from "./liveModel";
+import type { Terminal } from "@xterm/xterm";
+import { emptyPrompt } from "./echoPrompt";
+import { privateText, type Origin, type OutputExcerpt, type trackOutput } from "./explainOutput";
+
+export function Thinking({ label }: { label: string }) {
+  const [seconds, elapsed] = useState(0);
+  useEffect(() => {
+    const start = performance.now();
+    const timer = window.setInterval(() => elapsed(Math.floor((performance.now() - start) / 1000)), 1000);
+    return () => window.clearInterval(timer);
+  }, []);
+  return <div className="ai-thinking" role="status">
+    <LoaderCircle aria-hidden />
+    <strong>{label}</strong>
+    <span className="ai-pulse" aria-hidden><i /><i /><i /></span>
+    <span aria-hidden className="ai-elapsed">{seconds} 秒</span>
+    <small>Esc 收起</small>
+  </div>;
+}
+
+export function ExplainAction({ onClick, expanded, left }: {
+  onClick: () => void; expanded?: boolean; left?: number;
+}) {
+  return <button type="button" className="ai-explain" aria-label="解释命令" aria-keyshortcuts="Meta+E"
+    style={left !== undefined ? { position: "absolute", left } : undefined}
+    aria-expanded={expanded} onMouseDown={event => event.preventDefault()} onClick={onClick}
+    title="了解这条命令的作用和影响 (⌘ E)">
+    <BookOpenText aria-hidden />
+    {expanded ? "收起解释" : "解释命令"}<kbd>⌘E</kbd>
+  </button>;
+}
+
+type Locate = ReturnType<typeof trackOutput>["actionPosition"];
+
+// The hint, progress indicator and answer use the same comment and anchor.
+// Keep all three outside xterm, including when a full line needs extra room.
+export function OutputNote({ term, locate, output, close, settings, explain }: {
+  term: Terminal; locate: Locate; output?: OutputExcerpt; close: () => void;
+  settings: () => void; explain: () => void;
+}) {
+  const note = useRef<HTMLDivElement>(null);
+  useLayoutEffect(() => {
+    const el = note.current!;
+    const pane = el.parentElement!;
+    const terminal = term.element;
+    const screen = terminal?.querySelector(".xterm-screen");
+    if (!screen || !terminal) return;
+    const hide = () => {
+      el.style.visibility = "hidden";
+      terminal.style.removeProperty("translate");
+    };
+    const place = () => {
+      const position = locate();
+      if (!output && !position) return hide();
+      terminal.style.removeProperty("translate");
+      const grid = screen.getBoundingClientRect();
+      if (!grid.width || !grid.height) return hide();
+      const bounds = pane.getBoundingClientRect();
+      const height = grid.height / term.rows;
+      const width = grid.width / term.cols;
+      const b = term.buffer.active;
+      const prompt = b.baseY - b.viewportY + b.cursorY;
+      el.style.visibility = "visible";
+      el.style.fontSize = (term.options.fontSize ?? 14) + "px";
+      el.style.lineHeight = height + "px";
+      el.style.maxWidth = grid.width + "px";
+      el.style.maxHeight = Math.max(height, Math.floor(term.rows * .45) * height) + "px";
+      let x = 0;
+      let row = Math.min(term.rows, prompt + 1);
+      if (position) {
+        const { result } = position;
+        const edge = Math.ceil(result.col * width + 14);
+        if (edge + el.offsetWidth <= grid.width && el.scrollHeight <= height + 1) {
+          row = result.row;
+          x = edge;
+        } else if (result.row + 1 + Math.ceil(el.offsetHeight / height) <= prompt) {
+          row = result.row + 1;
+        }
+      }
+      // On a full line, use the free space after the cursor on the next
+      // prompt. An occupied prompt or a selection in scrollback stays intact.
+      if (row > prompt && emptyPrompt(term)) {
+        const edge = Math.ceil((b.cursorX + 2) * width);
+        if (grid.width - edge >= Math.min(220, el.offsetWidth)) {
+          row = prompt;
+          x = edge;
+          el.style.maxWidth = grid.width - x + "px";
+        }
+      }
+      const lift = Math.ceil(Math.max(0, row * height + el.offsetHeight - grid.height));
+      if (lift) terminal.style.translate = "0 -" + lift + "px";
+      el.style.left = Math.round(grid.left - bounds.left + x) + "px";
+      el.style.top = Math.round(grid.top - bounds.top + row * height - lift) + "px";
+    };
+    const handlers = output ? [] : [
+      term.onRender(place), term.onScroll(place), term.onSelectionChange(place), term.onData(hide),
+    ];
+    const observer = new ResizeObserver(place);
+    observer.observe(el);
+    observer.observe(screen);
+    place();
+    return () => {
+      observer.disconnect();
+      handlers.forEach(handler => handler.dispose());
+      terminal.style.removeProperty("translate");
+    };
+  }, [term, locate, output]);
+
+  if (!output) return <div ref={note} className="ai-output-note ai-result-action">
+    <button type="button" className="ai-comment ai-result-hint" aria-label="解读结果" aria-keyshortcuts="Tab"
+      onMouseDown={event => event.preventDefault()} onClick={explain}
+      title="将本次可见输出交给 AI 解读"><span>按 Tab 解读结果</span></button>
+  </div>;
+
+  const description = [output.origin?.question.replaceAll("\n", " · ") || output.title, output.note].join(" · ");
+  return <div className="live-ai ai-output-note" ref={note} role="note" tabIndex={-1} aria-label={description} title={description}
+    onClick={e => {
+      // A pointer click on text or the disclosure keeps typing in xterm.
+      // Leave actual selections and keyboard navigation alone.
+      if (e.detail && !(e.target as Element).closest("button") && window.getSelection()?.isCollapsed) term.focus();
+    }}
+    onKeyDown={e => {
+      if (e.key === "Escape") {
+        e.preventDefault();
+        close();
+      }
+    }}>
+    <div className="ai-comment" aria-live="polite">
+      {output.localAnswer ? <OutputAnswer text={output.localAnswer} /> : output.text
+        ? <AssistantExplanation target="output" text={output.text} exitCode={output.exitCode} origin={output.origin} restore={output.restore} settings={settings} />
+        : <div className="ai-detail" role="status">{output.note}</div>}
+    </div>
+    <button onMouseDown={e => e.preventDefault()} onClick={close} title="收起解读 (Esc)" aria-label="收起解读"><X /></button>
+  </div>;
+}
+
+function OutputAnswer({ text }: { text: string }) {
+  // Providers sometimes ignore the brevity request. Keep the conclusion
+  // visible and let the user expand the supporting detail.
+  const sentence = text.match(/^[^\n]{1,120}?(?:[。！？!?]|\.(?=\s|$)|\n)/u)?.[0];
+  const lead = sentence ?? Array.from(text).slice(0, 120).join("");
+  const rest = text.slice(lead.length).trim();
+  return <div className="ai-detail ai-result-text">
+    <strong>{lead.trim()}{!sentence && rest ? "…" : ""}</strong>
+    {rest && (text.length > 110 || rest.includes("\n")
+      ? <details><summary>查看详情</summary>{rest}</details>
+      : <span>{rest}</span>)}
+  </div>;
+}
+
+type Props = {
+  target: "command" | "output";
+  text: string;
+  revision?: string;
+  exitCode?: number;
+  origin?: Origin;
+  restore?: (answer: string) => string;
+  settings: () => void;
+};
+
+// Explanation text never passes through the executable suggestion parser,
+// enters recent turns, or replaces the current command.
+export function AssistantExplanation({ target, text, revision, origin, exitCode, restore, settings }: Props) {
+  const question = origin?.question;
+  const command = target === "output" ? origin?.command : undefined;
+  const version = origin?.revision ?? revision;
+  const [answer, display] = useState("");
+  const [error, fail] = useState("");
+  useEffect(() => {
+    let live = true;
+    if (privateText(text)) {
+      fail("内容可能包含凭据，已阻止发送。");
+      return;
+    }
+    // StrictMode can synchronously mount, unmount and remount this component.
+    queueMicrotask(async () => {
+      if (!live) return;
+      try {
+        const reply = await modelRequest({
+          op: "explain", target, text, revision: version,
+          ...(exitCode !== undefined && { exit_code: exitCode }),
+          ...(question && { question }), ...(command && { command }),
+        });
+        if (!live) return;
+        if (reply.kind !== "explanation" || !reply.text.trim()) throw "model_response";
+        display(reply.text.trim());
+      } catch (reason) {
+        if (live) fail(modelError(reason));
+      }
+    });
+    return () => { live = false; };
+  }, [target, text, version, question, command, exitCode]);
+
+  if (error) return <div className="ai-detail" role="alert">{error}
+    <button onClick={settings}>模型设置</button>
+  </div>;
+  if (!answer) return <Thinking label={target === "command" ? "正在解释命令" : "正在解读输出"} />;
+  return target === "output" ? <OutputAnswer text={restore ? restore(answer) : answer} /> : <div className="ai-detail">{answer}</div>;
+}

@@ -1,6 +1,11 @@
-import { useEffect, useRef, useState } from "react";
+import { LiveDatabase } from "./database/LiveDatabase";
+import { PaneCloseScope, useCloseGuard } from "./CloseGuard";
+import { newTabShortcut } from "./newTabShortcut";
+import { liveDatabases } from "./database/client";
+import { lazy, Suspense, useEffect, useRef, useState } from "react";
 import { TaskWorkspace } from "./OwnerTasks";
-import { ownerSupported } from "./owner";
+import { localTerminalSupported, ownerSupported, type SavedHost } from "./owner";
+import { RemoteFiles } from "./RemoteFiles";
 import { Play } from "lucide-react";
 import { Terminal } from "./preview/Terminal";
 import { getHistoryStorage, canPersist, loadLog, saveLog } from "./preview/history";
@@ -36,6 +41,8 @@ import {
   activate,
   closeTab,
   connect,
+  connectShell,
+  connectFiles,
   dock,
   unsplit,
   previousTab,
@@ -51,6 +58,8 @@ import {
 import { suggest } from "./preview/suggest";
 import { modelLabel, type ModelSettings } from "./preview/modelSettings";
 
+const LiveTerminal = lazy(() => import("./LiveTerminal"));
+
 type DialogState =
   | { type: "diagnostics" }
   | { type: "new" | "hosts"; kind: ResourceKind }
@@ -60,10 +69,11 @@ type DialogState =
   | { type: "task"; task: Task };
 
 export function App() {
+  const live = localTerminalSupported();
   const [hosts, setHosts] = useState(sampleHosts);
-  const [ws, setWorkspace] = useState(workspace);
+  const [ws, setWorkspace] = useState(() => workspace(live));
   const [storage] = useState(getHistoryStorage);
-  const [demo, setDemo] = useState(() => startDemo(loadLog(storage)));
+  const [demo, setDemo] = useState(() => startDemo(loadLog(storage), !live));
   const [writeFailed, setWriteFailed] = useState<Record<string, boolean>>({});
   const [demoTasks, setDemoTasks] = useState(false);
   const [books, setBooks] = useState(examples);
@@ -81,13 +91,16 @@ export function App() {
   const { panes, dividers } = measure(zoom ? ws.active : tree);
   const visible = Array.from(panes.keys());
   const canvas = useRef<HTMLDivElement>(null);
+  const guard = useCloseGuard(live, tabs, t => tabTitle(t, get(t.host)), remove, toast, refocus);
 
   function refocus() {
     bump((n) => n + 1);
   }
   function close() {
     setDialog(undefined);
-    refocus();
+    // WebKit may restore the old control after React's layout effects run.
+    if (dialog) requestAnimationFrame(refocus);
+    else refocus();
   }
   function add() {
     setDialog({ type: "hosts", kind: "terminal" });
@@ -107,7 +120,7 @@ export function App() {
     const previous = tabs.find((t) => t.kind === kind);
     if (previous) select(previous.id);
     else {
-      setWorkspace(connect(ws, active.host, kind));
+      setWorkspace(connect(ws, "target" in active ? "local" : active.host, kind));
       find(undefined);
       close();
     }
@@ -120,9 +133,21 @@ export function App() {
     find(undefined);
     close();
   }
+  function openFiles(host: SavedHost) {
+    setWorkspace(connectFiles(ws, host));
+    find(undefined);
+    close();
+  }
+  function openShell(host: SavedHost | null) {
+    setWorkspace(connectShell(ws, host));
+    find(undefined);
+    close();
+  }
   function remove(id: string) {
-    if (tabs.length < 2) return;
-    setWorkspace(closeTab(ws, id));
+    if (tabs.length < 2 && !("target" in active) && !(active.kind === "database" && liveDatabases())) return;
+    const base = tabs.length === 1 ? connect(ws, "local", "help") : ws;
+    setWorkspace(closeTab(base, id));
+    if (tabs.length === 1) add();
     setDemo((old) => {
       const sessions = { ...old.sessions };
       delete sessions[id];
@@ -132,14 +157,18 @@ export function App() {
     setZoom(false);
     refocus();
   }
-  function place(source: string, target: string, zone: Zone) {
+  function place(source: string, target: string, zone: Zone, fromMenu = false) {
     let base = zoom ? { ...ws, tree: active.id } : ws;
-    // Dragging the only tab creates a second, independent session on the same host.
+    // Only shell and file tabs have a reusable target. A database/tool tab's
+    // host is a preview placeholder and must never select a simulated shell.
     if (source === target && zone !== "center" && !previousTab(base)) {
       const tab = tabs.find((t) => t.id === target)!;
-      const next = connect(base, tab.host);
-      update(next.active, initial(get(tab.host), false));
+      const next = tab.kind === "shell" ? connectShell(base, tab.target)
+        : tab.kind === "sftp" ? connectFiles(base, tab.target)
+        : live ? connectShell(base, null) : connect(base, tab.host);
+      if (!live) update(next.active, initial(get(tab.host), false));
       base = { ...base, tabs: next.tabs, next: next.next };
+      if (fromMenu) source = next.active;
     }
     setWorkspace(dock(base, source, target, zone));
     find(undefined);
@@ -148,7 +177,7 @@ export function App() {
   }
   function split(edge: Edge) {
     const source = previousTab(zoom ? { ...ws, tree: active.id } : ws);
-    place(source?.id ?? active.id, active.id, edge);
+    place(source?.id ?? active.id, active.id, edge, true);
   }
   const { begin, preview } = useDockDrag(({ source, target, zone }) => {
     if (zone !== "strip") {
@@ -208,6 +237,13 @@ export function App() {
     if (saving && draft) setDialog({ type: "save", draft });
   }
   function play(book: Book, hostId: string) {
+    if (live) {
+      // A demo playbook may show sample output, but never create a terminal
+      // that can later be docked next to a real database or SSH session.
+      const task = run(get(hostId), "sample-" + hostId, book.steps, book.name);
+      setDialog({ type: "task", task });
+      return;
+    }
     const candidates = tabs.filter((t) => t.kind === "terminal" && t.host === hostId);
     const target =
       candidates.find((t) => t.id === active.id) ??
@@ -249,8 +285,20 @@ export function App() {
       ?.scrollIntoView({ block: "nearest", inline: "nearest" });
   }, [active.id, zoom]);
   useEffect(() => {
+    // Capture only this shortcut before xterm can send it to the PTY.
+    function newTab(e: KeyboardEvent) {
+      if (e.defaultPrevented || e.isComposing || e.keyCode === 229 || e.altKey ||
+          !newTabShortcut.matches(e)) return;
+      e.preventDefault();
+      e.stopPropagation();
+      if (!e.repeat && !dialog && !guard.prompt && !document.querySelector('.pane.current [role="dialog"]')) add();
+    }
+    window.addEventListener("keydown", newTab, true);
+    return () => window.removeEventListener("keydown", newTab, true);
+  }, [dialog, guard.prompt]);
+  useEffect(() => {
     function keys(e: KeyboardEvent) {
-      if (dialog || e.isComposing) return;
+      if (dialog || guard.prompt || e.isComposing || active.kind === "shell") return;
       if (e.key === "Escape") {
         if (search) find(undefined);
         else if (zoom) setZoom(false);
@@ -260,11 +308,6 @@ export function App() {
       }
       if (!e.ctrlKey && !e.metaKey) return;
       const key = e.key.toLowerCase();
-      if (key === "k") {
-        e.preventDefault();
-        add();
-        return;
-      }
       if (active.kind !== "terminal") return;
       if (key === "i") {
         e.preventDefault();
@@ -279,10 +322,17 @@ export function App() {
     }
     window.addEventListener("keydown", keys);
     return () => window.removeEventListener("keydown", keys);
-  }, [dialog, active, search, zoom, demo.sessions]);
+  }, [dialog, guard.prompt, active, search, zoom, demo.sessions]);
 
   function page(tab: Tab) {
     const { id } = tab;
+    if (tab.kind === "sftp") return <RemoteFiles host={tab.target} tasks={() => openTool("tasks")} />;
+    if (tab.kind === "shell") return (
+      <Suspense fallback={<p role="status">正在加载终端…</p>}>
+        <LiveTerminal target={tab.target} fontSize={fontSize} settings={() => openTool("settings")}
+          focus={active.id === id && !dialog && !guard.prompt ? focus : -1} begin={begin} tabId={id} />
+      </Suspense>
+    );
     const host = get(tab.host);
     const session = demo.sessions[id];
     const edit = (draft: Draft) => setDialog({ type: "save", draft });
@@ -318,7 +368,7 @@ export function App() {
       case "files":
         return <FileBrowser files={demo.files} host={host} transfer={(step) => run(host, id, [step])} />;
       case "database":
-        return <DatabaseView host={host} />;
+        return liveDatabases() ? <LiveDatabase /> : <DatabaseView host={host} />;
       case "books":
         return (
           <Books
@@ -367,7 +417,7 @@ export function App() {
         visible={visible}
         get={get}
         choose={select}
-        remove={remove}
+        remove={guard.closeTab}
         add={add}
         openTool={openTool}
         begin={begin}
@@ -422,7 +472,9 @@ export function App() {
                 onPointerDown={focusPane}
                 onFocusCapture={focusPane}
               >
-                {page(tab)}
+                <PaneCloseScope value={{ id: tab.id, checks: guard.checks }}>
+                  {page(tab)}
+                </PaneCloseScope>
                 {preview?.target === tab.id && <DropPreview zone={preview.zone} />}
               </section>
             );
@@ -450,14 +502,15 @@ export function App() {
             change={(kind) => setDialog({ type: "hosts", kind })}
             hosts={hosts}
             tabs={tabs}
-            connect={(h) => open(h, dialog.kind)}
+            connect={open}
+            openShell={openShell}
+            openFiles={openFiles}
             add={() => setDialog({ type: "new", kind: dialog.kind })}
-            openTool={openTool}
           />
         </Modal>
       )}
       {dialog?.type === "new" && (
-        <Modal title="添加模拟主机" close={close}>
+        <Modal title="新建主机 · 离线预览" close={close}>
           <NewHost
             hosts={hosts}
             add={(h) => {
@@ -530,13 +583,13 @@ export function App() {
         </Modal>
       )}
       {dialog?.type === "task" && (
-        <Modal title="任务详情" close={close}>
+        <Modal title={live ? "演示任务详情" : "任务详情"} close={close}>
           <p>
             {get(dialog.task.host).name} · {dialog.task.time} ·{" "}
             {dialog.task.failed ? "未完成" : "模拟完成"}
           </p>
           <pre>{dialog.task.details.join("\n\n")}</pre>
-          <div className="modal-actions">
+          {!live && <div className="modal-actions">
             <button
               className="secondary"
               onClick={() => {
@@ -546,7 +599,7 @@ export function App() {
             >
               打开会话
             </button>
-          </div>
+          </div>}
         </Modal>
       )}
       {dialog?.type === "diagnostics" && (
@@ -554,6 +607,7 @@ export function App() {
           <Diagnostics />
         </Modal>
       )}
+      {guard.prompt}
     </div>
   );
 }

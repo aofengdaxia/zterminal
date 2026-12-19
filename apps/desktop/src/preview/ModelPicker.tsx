@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useEffectEvent, useRef, useState } from "react";
 import { Box, Check, ChevronDown, LoaderCircle, RefreshCw } from "lucide-react";
 import { discoverModels, type DemoService, type ModelList } from "./modelDiscovery";
 
@@ -7,11 +7,12 @@ type Props = {
   model: string;
   change: (id: string) => void;
   error?: string;
+  lookup?: () => Promise<ModelList>;
 };
 
 // The parent keys this field by service, never by model. A new service cancels the old
 // lookup; neither a delayed result nor a refresh can replace text entered by the user.
-export function ModelPicker({ service, model, change, error }: Props) {
+export function ModelPicker({ service, model, change, error, lookup }: Props) {
   const [result, setResult] = useState<ModelList>();
   const [open, setOpen] = useState(false);
   const [filtering, setFiltering] = useState(false);
@@ -22,10 +23,15 @@ export function ModelPicker({ service, model, change, error }: Props) {
   const { modelsUrl, format, keyRef } = service ?? {};
   const loading = !!service && !result;
 
+  const load = useEffectEvent(async (target: DemoService) => lookup ? lookup() : discoverModels(target));
   useEffect(() => {
     if (!modelsUrl || !format || !keyRef || result) return;
-    const timer = setTimeout(() => setResult(discoverModels({ modelsUrl, format, keyRef })), 480);
-    return () => clearTimeout(timer);
+    let active = true;
+    const timer = setTimeout(async () => {
+      const next = await load({ modelsUrl, format, keyRef });
+      if (active) setResult(next);
+    }, 480);
+    return () => { active = false; clearTimeout(timer); };
   }, [modelsUrl, format, keyRef, result]);
 
   const models = result?.models ?? [];
@@ -62,7 +68,7 @@ export function ModelPicker({ service, model, change, error }: Props) {
         <div className="model-list-state">
           <small
             id="list-status"
-            title={modelsUrl ? "模拟 GET " + modelsUrl : undefined}
+            title={modelsUrl ? (lookup ? "GET " : "模拟 GET ") + modelsUrl : undefined}
             aria-live="polite"
             className={result?.error ? "warning" : undefined}
           >

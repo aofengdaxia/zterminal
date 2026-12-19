@@ -9,11 +9,11 @@ import { connect, executablePath } from "../scripts/pty-lab.mjs";
 
 const linux = { skip: process.platform !== "linux", timeout: 30000 };
 
-async function terminal(t) {
+async function terminal(t, integration = false) {
   const browser = await chromium.launch({ executablePath });
   t.after(() => browser.close());
   const page = await browser.newPage({ offline: true, viewport: { width: 1000, height: 640 } });
-  const { view, done } = await connect(page);
+  const { view, done } = await connect(page, integration);
   const lines = () =>
     view.evaluate(({ terminal: t }) => {
       const buffer = t.buffer.active;
@@ -125,4 +125,61 @@ test("ending a session never submits the partially typed command", linux, async 
   await page.getByRole("button", { name: "结束会话" }).click();
   assert.equal(await done, 0);
   assert.equal(existsSync(mark), false);
+});
+test("opt-in Bash integration follows committed prompts only and never executes a history fill", linux, async (t) => {
+  const { page, view, command, waitFor, line, done, lines } = await terminal(t, true);
+  const records = () => view.evaluate((lab) => lab.entries);
+  const fill = (s) => view.evaluate((lab, text) => lab.fill(text), s);
+  await view.evaluate((lab) => lab.setRecording(false));
+  await page.keyboard.type("ls -lah");
+  await waitFor(async () => (await lines()).includes("zt-lab$ ls -lah"), "no echo");
+  await waitFor(async () => page.locator(".xterm-decoration").count().then((n) => n >= 2), "missing syntax decorations");
+  assert.equal(await fill("pwd"), false);
+  assert.deepEqual(await records(), []);
+  await page.keyboard.press("Enter");
+  await line("zt-lab$");
+  assert.deepEqual(await records(), []);
+  await view.evaluate((lab) => lab.setRecording(true));
+  await page.keyboard.type("whoami");
+  await page.keyboard.press("Control+c");
+  await command("false");
+  await waitFor(async () => (await records()).length === 1, "no completed command");
+  const [failed] = await records();
+  assert.equal(failed.command, "false");
+  assert.equal(failed.code, 1);
+  assert.ok(failed.cwd.includes("zt-pty-"));
+  assert.equal(await fill("pwd\nid"), false);
+  // The completion marker and the following Readline prompt may arrive separately.
+  await waitFor(() => fill("pwd"), "prompt did not accept a history fill");
+  await waitFor(async () => (await lines()).includes("zt-lab$ pwd"), "command wasn't filled");
+  assert.equal((await records()).length, 1);
+  await page.keyboard.press("Enter");
+  await line(failed.cwd);
+  await command(" whoami");
+  await command("read -rs -p 'hidden> ' value; echo; unset value");
+  await line("hidden>");
+  assert.equal(await fill("pwd"), false);
+  await command("private-input");
+  await command("echo token=private-value");
+  await command("id");
+  await waitFor(async () => (await records()).at(-1)?.command === "id", "missing id");
+  assert.deepEqual((await records()).map((r) => r.command), ["false", "pwd", "read …", "echo …", "id"]);
+  if (existsSync("/usr/bin/vim.tiny")) {
+    await command("vim.tiny -Nu NONE -i NONE -n");
+    const buffer = () => view.evaluate(({ terminal: t }) => t.buffer.active.type);
+    await waitFor(async () => (await buffer()) === "alternate", "Vim did not start");
+    assert.equal(await fill("pwd"), false);
+    await page.keyboard.type("iinsert-private");
+    await page.keyboard.press("Escape");
+    await command(":q!");
+    await waitFor(async () => (await buffer()) === "normal", "Vim did not exit");
+    assert.doesNotMatch(JSON.stringify(await records()), /insert-private|:q!/);
+  }
+  await command("set +o history");
+  await command("uname -r");
+  await command("echo disabled-done");
+  await line("disabled-done");
+  assert.ok(!(await records()).some((row) => row.command === "uname -r"));
+  await command("exit 0");
+  assert.equal(await done, 0);
 });

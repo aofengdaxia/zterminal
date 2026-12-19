@@ -1,5 +1,6 @@
 /* The connection picker disappears entirely between connections. */
-.dialog-body .host-search {
+.dialog-body .host-search,
+.access-preferences .host-search {
   display: flex;
   align-items: center;
   border: 1px solid #3b4155;
@@ -416,8 +417,7 @@
   width: 14px;
   height: 14px;
 }
-.resource-types,
-.extra-pages {
+.resource-types {
   display: flex;
   align-items: center;
 }
@@ -438,21 +438,10 @@
   background: #322d50;
   color: #c2b5ff;
 }
-.resource-types .lucide,
-.extra-pages .lucide {
+.resource-types .lucide {
   width: 15px;
   height: 15px;
 }
-.extra-pages {
-  margin: 14px auto -6px;
-  justify-content: center;
-  gap: 8px;
-}
-.extra-pages button {
-  font-size: 12px;
-  padding: 5px 10px;
-}
-
 /* Views are keyed by tab. Resizing a split does not remount the contents. */
 main {
   min-height: 0;
@@ -984,4 +973,11 @@ main {
   font-size: 12px;
   text-align: center;
   margin: 12px 0 0;
+}
+
+.access-preferences { margin-top: 16px; }
+.access-preferences > section { margin-top: 12px; }
+@media (max-width: 520px) {
+  .resource-types .lucide { display: none; }
+  .resource-types button { font-size: 12px; padding: 0; }
 }

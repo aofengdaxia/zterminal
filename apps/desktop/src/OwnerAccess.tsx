@@ -4,9 +4,10 @@ import { buildGrant, newDraft, type Draft } from "./accessForm";
 import { manage, message, type Access, type AccessChange, type Grant, type Rule } from "./owner";
 import "./owner-access.css";
 
-const kinds = { check: "固定检查", upload: "上传文件", download: "下载文件" };
-const paths = { check: "检查脚本", upload: "远端目标文件", download: "远端源文件" };
+const kinds = { check: "固定检查", read_logs: "读取日志", upload: "上传文件", download: "下载文件" };
+const paths = { check: "检查脚本", read_logs: "远端日志文件", upload: "远端目标文件", download: "远端源文件" };
 const placeholders = {
+  read_logs: "/srv/diagnostics/app.log",
   check: "/usr/local/bin/config-check",
   upload: "/srv/inbox/release.tar.gz",
   download: "/srv/export/report.csv",
@@ -32,7 +33,8 @@ function GrantRow({ grant, name, busy, revoke }: {
         <summary>查看授权范围</summary>
         <dl>
           <dt>{paths[r.kind]}</dt><dd><code>{path}</code></dd>
-          {r.kind !== "check" && <>
+          {r.kind === "read_logs" && <><dt>末尾行数</dt><dd>最多 {r.max_lines} 行</dd></>}
+          {(r.kind === "download" || r.kind === "upload") && <>
             <dt>字节数</dt><dd>{r.bytes.toLocaleString()}</dd>
             <dt>SHA-256</dt><dd><code>{r.sha256}</code></dd>
           </>}
@@ -190,14 +192,18 @@ export function OwnerAccess({ hostId, onBack }: { hostId: string; onBack: () => 
             </div>
             <label className="full">操作标识 <small>供 CLI 和 MCP 使用</small>
               <input required maxLength={64} spellCheck={false} value={editor.scope}
-                placeholder={editor.kind === "check" ? "config-check" : editor.kind === "upload" ? "release-upload" : "report-download"}
+                placeholder={editor.kind === "read_logs" ? "orders-logs" : editor.kind === "check" ? "config-check" : editor.kind === "upload" ? "release-upload" : "report-download"}
                 onChange={(e) => patch({scope: e.target.value})} />
             </label>
             <label className="full">{paths[editor.kind]}
               <input required maxLength={512} spellCheck={false} value={editor.path} placeholder={placeholders[editor.kind]}
                 onChange={(e) => patch({path: e.target.value})} />
             </label>
-            {editor.kind !== "check" && <>
+            {editor.kind === "read_logs" && <label className="full">末尾行数（1–100）
+              <input type="number" required min={1} max={100} value={editor.lines}
+                onChange={(e) => patch({lines: e.target.value})} />
+            </label>}
+            {(editor.kind === "download" || editor.kind === "upload") && <>
               <button type="button" className="full secondary" onClick={() => void chooseFile()}>
                 <FileCheck2 />选择已审核的本地副本
               </button>
@@ -219,11 +225,12 @@ export function OwnerAccess({ hostId, onBack }: { hostId: string; onBack: () => 
                 onChange={(e) => patch({minutes: e.target.value})} />
             </label>
             <label>单次超时（秒）
-              <input type="number" required min={1} max={editor.kind === "check" ? 300 : 3600} value={editor.timeout}
+              <input type="number" required min={1} max={editor.kind === "check" || editor.kind === "read_logs" ? 300 : 3600} value={editor.timeout}
                 onChange={(e) => patch({timeout: e.target.value})} />
             </label>
           </fieldset>
           <p>{editor.kind === "check" ? "仅允许无参数脚本。请确认脚本不可被助手修改，且输出可以公开。"
+            : editor.kind === "read_logs" ? "仅授权已脱敏的诊断日志。助手可在有效期内反复读取，每次最多返回 8 KiB。"
             : editor.kind === "upload" ? "只授权匹配的内容。请另行将同一文件放入助手的上传目录。"
             : "文件内容必须与批准的摘要一致。助手领取后可读取本地副本。"}</p>
           <button type="submit" className="primary" disabled={!!busy || (editor.kind === "upload" && !editor.sha256)}>

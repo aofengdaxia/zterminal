@@ -1,0 +1,428 @@
+//! Files stay in the native process. Exports are published without replacing
+//! existing files; CSV import appends in a single transaction.
+use super::{
+    Db, Engine, Profile, Result, native,
+    tables::{self, Cell, Schema, Table},
+};
+use serde_json::{Value, json};
+use std::{
+    fs::{self, File},
+    io::{Read, Write},
+    os::unix::fs::OpenOptionsExt,
+    path::{Path, PathBuf},
+    process::Stdio,
+};
+use tauri::WebviewWindow;
+use tempfile::NamedTempFile;
+use zeroize::Zeroizing;
+
+const IO: &str = "文件读写失败，请检查权限、空间和文件类型。";
+const CSV: &str = "无法解析 CSV。请使用带字段名的 UTF-8 文件，各行列数须一致。";
+fn source(path: &Path) -> Result<File> {
+    let file = fs::OpenOptions::new()
+        .read(true)
+        .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
+        .open(path)
+        .map_err(|_| IO)?;
+    if !file.metadata().is_ok_and(|m| m.is_file()) {
+        return Err(IO.into());
+    }
+    Ok(file)
+}
+fn dest(dir: &Path) -> Result<NamedTempFile> {
+    if !dir.symlink_metadata().is_ok_and(|m| m.is_dir()) {
+        return Err(IO.into());
+    }
+    NamedTempFile::new_in(dir).map_err(|_| IO.into())
+}
+fn publish(tmp: NamedTempFile, dir: &Path, label: &str, ext: &str) -> Result<String> {
+    let stem: String = label
+        .chars()
+        .take(40)
+        .map(|c| {
+            if c.is_alphanumeric() || c == '-' {
+                c
+            } else {
+                '_'
+            }
+        })
+        .collect();
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_err(|_| IO)?
+        .as_secs();
+    let name = format!("{stem}-{now}.{ext}");
+    tmp.as_file().sync_all().map_err(|_| IO)?;
+    tmp.persist_noclobber(dir.join(&name))
+        .map_err(|_| "无法保存，请检查目录权限或是否已有同名文件。")?;
+    Ok(name)
+}
+fn csv_value(value: &Option<String>) -> String {
+    match value {
+        None => "\\N".into(),
+        Some(v) if v.starts_with('\\') => format!("\\{v}"),
+        Some(v) => v.clone(),
+    }
+}
+pub async fn csv_out(db: &mut Db, schema: &Schema, output: &mut File) -> Result<usize> {
+    let mut writer = csv::Writer::from_writer(output);
+    writer
+        .write_record(schema.fields.iter().map(|f| &f.name))
+        .map_err(|_| IO)?;
+    let mut count = 0;
+    db.stream(&schema.select(db.engine()), |_, row, binary| {
+        if binary {
+            return Err("表中包含二进制数据，请改用数据库备份。".into());
+        }
+        writer
+            .write_record(row.iter().map(csv_value))
+            .map_err(|_| IO)?;
+        count += 1;
+        Ok(true)
+    })
+    .await?;
+    writer.flush().map_err(|_| IO)?;
+    Ok(count)
+}
+pub async fn export_result(w: &WebviewWindow, grid: &super::driver::Grid) -> Result<Value> {
+    if grid.binary || grid.rows.is_empty() {
+        return Err("空结果或二进制数据无法导出为 CSV。".into());
+    }
+    let dir = native::choose(
+        w,
+        format!(
+            "导出已返回的 {} 行查询结果到 CSV，选择保存目录",
+            grid.rows.len()
+        ),
+        true,
+    )
+    .await?;
+    let mut tmp = dest(&dir)?;
+    {
+        let mut writer = csv::Writer::from_writer(tmp.as_file_mut());
+        writer.write_record(&grid.columns).map_err(|_| IO)?;
+        for row in &grid.rows {
+            writer
+                .write_record(row.iter().map(csv_value))
+                .map_err(|_| IO)?;
+        }
+        writer.flush().map_err(|_| IO)?;
+    }
+    let name = publish(tmp, &dir, "query", "csv")?;
+    Ok(json!({"message":format!("已导出 {} 行 · {name}",grid.rows.len())}))
+}
+pub async fn export(w: &WebviewWindow, db: &mut Db, table: &Table) -> Result<Value> {
+    let dir = native::choose(
+        w,
+        format!(
+            "导出 {}.{} 全部数据到 CSV，选择保存目录",
+            table.schema, table.name
+        ),
+        true,
+    )
+    .await?;
+    db.read_only().await?;
+    let schema = tables::describe(db, table).await?;
+    let mut tmp = dest(&dir)?;
+    let n = csv_out(db, &schema, tmp.as_file_mut()).await?;
+    let name = publish(tmp, &dir, &table.name, "csv")?;
+    Ok(json!({"message":format!("已导出 {n} 行 · {name}")}))
+}
+
+pub fn decode_csv(file: File, schema: &Schema) -> Result<Vec<Vec<Cell>>> {
+    if !schema.editable {
+        return Err("请在有主键、可安全编辑的表中导入。".into());
+    }
+    const MAX: u64 = 32 * 1024 * 1024;
+    let mut bytes = Vec::new();
+    file.take(MAX + 1).read_to_end(&mut bytes).map_err(|_| IO)?;
+    if bytes.len() as u64 > MAX {
+        return Err("CSV 最大 32 MiB，请分批导入。".into());
+    }
+    let mut reader = csv::Reader::from_reader(bytes.as_slice());
+    let mut indices = Vec::new();
+    for name in reader.headers().map_err(|_| CSV)? {
+        let index = schema
+            .fields
+            .iter()
+            .position(|f| f.name == name)
+            .ok_or("CSV 表头包含不存在的字段，请核对列名。")?;
+        if indices.contains(&index) {
+            return Err("CSV 表头包含重复列。".into());
+        }
+        indices.push(index);
+    }
+    let mut rows = vec![];
+    for record in reader.records() {
+        if rows.len() >= 50000 || (rows.len() + 1) * indices.len() > 500000 {
+            return Err("单次导入最多 5 万行、50 万个单元格。".into());
+        }
+        let record = record.map_err(|_| CSV)?;
+        let row = indices
+            .iter()
+            .zip(&record)
+            .filter(|(i, _)| !schema.fields[**i].generated)
+            .map(|(&index, v)| Cell {
+                index,
+                value: if v == "\\N" {
+                    None
+                } else {
+                    Some(if v.starts_with("\\\\") { &v[1..] } else { v }.to_owned())
+                },
+            })
+            .collect::<Vec<_>>();
+        if row.is_empty() {
+            return Err(CSV.into());
+        }
+        rows.push(row);
+    }
+    if rows.is_empty() {
+        return Err("CSV 没有数据行。".into());
+    }
+    Ok(rows)
+}
+pub async fn append(
+    db: &mut Db,
+    table: &Table,
+    schema: &Schema,
+    rows: &[Vec<Cell>],
+) -> Result<usize> {
+    db.execute("START TRANSACTION").await?;
+    let result = async {
+        let current = tables::describe(db, table).await?;
+        if !current.editable || current.fields != schema.fields {
+            return Err("表结构已变更，请重新导入。".into());
+        }
+        for (i, row) in rows.iter().enumerate() {
+            let stmt = current.insert(db.engine(), row)?;
+            if db
+                .execute(&stmt)
+                .await
+                .map_err(|e| format!("第 {} 条记录导入失败，已中止。{e}", i + 1))?
+                != 1
+            {
+                return Err("导入影响行数异常。".into());
+            }
+        }
+        Ok(rows.len())
+    }
+    .await;
+    tables::finish(db, result).await
+}
+pub async fn import(w: &WebviewWindow, db: &mut Db, table: &Table, details: &str) -> Result<Value> {
+    let path = native::choose(w, "选择带字段名的 UTF-8 CSV 文件".into(), false).await?;
+    let schema = tables::describe(db, table).await?;
+    let rows = decode_csv(source(&path)?, &schema)?;
+    native::confirm(
+        w,
+        "追加导入 CSV？",
+        format!(
+            "{details}\n{}\n目标表 {}\n共 {} 行。按表头匹配，跳过生成列，遇到冲突整批回滚。",
+            path.display(),
+            schema.qualified,
+            rows.len()
+        ),
+        "确认导入",
+    )
+    .await?;
+    let n = append(db, table, &schema, &rows).await?;
+    Ok(json!({"message":format!("已导入 {n} 行。")}))
+}
+
+// Only trusted, absolute install locations. Do not invoke a shell or look up
+// user-supplied executables in the working directory or PATH.
+fn tool(name: &str) -> Result<PathBuf> {
+    let mut roots = Vec::new();
+    #[cfg(test)]
+    if let Some(path) = std::env::var_os("ZT_DB_FIXTURES") {
+        roots.push(PathBuf::from(path).join("dbtools"));
+    }
+    for prefix in ["/opt/homebrew", "/usr/local"] {
+        for location in [
+            "opt/libpq/bin",
+            "opt/mysql-client/bin",
+            "opt/mysql/bin",
+            "mysql/bin",
+            "bin",
+        ] {
+            roots.push(Path::new(prefix).join(location));
+        }
+        for n in (13..=19).rev() {
+            roots.push(Path::new(prefix).join(format!("opt/postgresql@{n}/bin")));
+        }
+    }
+    roots.push("/usr/bin".into());
+    roots
+        .into_iter()
+        .map(|dir| dir.join(name))
+        .find(|path| path.is_file())
+        .ok_or_else(|| {
+            let package = if name.starts_with("pg_") {
+                "libpq"
+            } else {
+                "mysql-client"
+            };
+            format!("未找到 {name}。请安装与服务器版本兼容的 {package} 客户端工具。")
+        })
+}
+pub async fn transfer(p: &Profile, password: &str, restore: bool, file: File) -> Result<()> {
+    let pg = p.engine == Engine::Postgres;
+    let bin = match (pg, restore) {
+        (true, false) => "pg_dump",
+        (true, true) => "pg_restore",
+        (false, true) => "mysql",
+        (false, false) => "mysqldump",
+    };
+    let mut cmd = tokio::process::Command::new(tool(bin)?);
+    cmd.kill_on_drop(true)
+        .env_clear()
+        .env("PATH", "/usr/bin:/bin:/usr/local/bin:/opt/homebrew/bin")
+        .env("LC_ALL", "C");
+    let private = tempfile::tempdir().map_err(|_| IO)?;
+    cmd.env("HOME", private.path());
+    let mut auth = NamedTempFile::new_in(private.path()).map_err(|_| IO)?;
+    // The tools run with an isolated HOME and cannot rely on the user's
+    // ~/.postgresql/root.crt, ~/.my.cnf or any implicit authentication state.
+    let ca = [
+        "/etc/ssl/certs/ca-certificates.crt",
+        "/etc/ssl/cert.pem",
+        "/etc/pki/tls/certs/ca-bundle.crt",
+        "/opt/homebrew/etc/ca-certificates/cert.pem",
+        "/usr/local/etc/ca-certificates/cert.pem",
+    ]
+    .into_iter()
+    .find(|path| Path::new(path).is_file());
+    if pg {
+        if p.tls {
+            cmd.env("PGSSLROOTCERT", ca.unwrap_or("system"));
+        }
+        let pass = Zeroizing::new(format!(
+            "*:*:*:*:{}\n",
+            password.replace('\\', "\\\\").replace(':', "\\:")
+        ));
+        auth.write_all(pass.as_bytes()).map_err(|_| IO)?;
+        cmd.env("PGPASSFILE", auth.path())
+            .env("PGSSLMODE", if p.tls { "verify-full" } else { "disable" })
+            .env("PGCONNECT_TIMEOUT", "15")
+            .arg("--no-password")
+            .arg(format!("--host={}", p.host))
+            .arg(format!("--port={}", p.port))
+            .arg(format!("--username={}", p.user))
+            .arg(format!("--dbname={}", p.database));
+        if restore {
+            cmd.args([
+                "--single-transaction",
+                "--exit-on-error",
+                "--no-owner",
+                "--no-privileges",
+            ]);
+        } else {
+            cmd.args(["--format=custom", "--no-owner", "--no-privileges"]);
+        }
+    } else {
+        let pass = Zeroizing::new(format!(
+            "[client]\npassword=\"{}\"\n",
+            password.replace('\\', "\\\\").replace('"', "\\\"")
+        ));
+        auth.write_all(pass.as_bytes()).map_err(|_| IO)?;
+        cmd.arg(format!("--defaults-file={}", auth.path().display()))
+            .args(["--protocol=TCP", "--default-character-set=utf8mb4"])
+            .arg(if p.tls {
+                "--ssl-mode=VERIFY_IDENTITY"
+            } else {
+                "--ssl-mode=DISABLED"
+            })
+            .arg(format!("--host={}", p.host))
+            .arg(format!("--port={}", p.port))
+            .arg(format!("--user={}", p.user));
+        if p.tls
+            && let Some(path) = ca
+        {
+            cmd.arg(format!("--ssl-ca={path}"));
+        }
+        if restore {
+            cmd.args(["--binary-mode", "--local-infile=0", "--batch"]);
+        } else {
+            cmd.args([
+                "--single-transaction",
+                "--quick",
+                "--no-tablespaces",
+                "--hex-blob",
+                "--routines",
+                "--events",
+                "--triggers",
+                "--set-gtid-purged=OFF",
+                "--skip-add-drop-table",
+            ]);
+        }
+        cmd.arg(&p.database);
+    }
+    if restore {
+        cmd.stdin(file).stdout(Stdio::null());
+    } else {
+        cmd.stdin(Stdio::null()).stdout(file);
+    }
+    let status = cmd
+        .stderr(Stdio::null())
+        .status()
+        .await
+        .map_err(|_| format!("无法启动 {bin}，请检查安装和执行权限。"))?;
+    if !status.success() {
+        return Err(format!(
+            "{bin} 未完成，请检查客户端版本、TLS、账号权限及文件格式。{}",
+            if restore && !pg {
+                "MySQL 可能已部分写入，请检查目标库。"
+            } else {
+                ""
+            }
+        ));
+    }
+    Ok(())
+}
+
+pub async fn archive(
+    w: &WebviewWindow,
+    p: &Profile,
+    pass: &str,
+    details: &str,
+    restore: bool,
+) -> Result<Value> {
+    let ext = if p.engine.pg() { "dump" } else { "sql" };
+    if restore {
+        let path = native::choose(w, format!("选择可信的 .{ext} 数据库备份"), false).await?;
+        let file = source(&path)?;
+        if !file.metadata().is_ok_and(|m| m.len() > 0) {
+            return Err("备份文件为空。".into());
+        }
+        let detail = if p.engine.pg() {
+            "使用 pg_restore，恢复失败将回滚。"
+        } else {
+            "MySQL 结构变更不能整体回滚。失败时可能已部分写入。"
+        };
+        native::confirm(
+            w,
+            "恢复备份到空数据库？",
+            format!(
+                "{details}\n{}\n备份可能包含任意 SQL，只能恢复自己信任的文件。{detail}",
+                path.display()
+            ),
+            "恢复到此库",
+        )
+        .await?;
+        let mut db = Db::open(p, pass).await?;
+        if !tables::catalog(&mut db).await?.relations.is_empty() {
+            return Err("该数据库已有表或视图。请新建空库并切换后再恢复。".into());
+        }
+        transfer(p, pass, true, file).await?;
+        Ok(json!({"message":"恢复完成，请刷新核对表结构与数据。"}))
+    } else {
+        let dir = native::choose(w, format!("{details}\n选择数据库备份的保存目录"), true).await?;
+        let tmp = dest(&dir)?;
+        transfer(p, pass, false, tmp.reopen().map_err(|_| IO)?).await?;
+        if !tmp.as_file().metadata().is_ok_and(|m| m.len() > 0) {
+            return Err("备份未产生数据，未发布。".into());
+        }
+        let name = publish(tmp, &dir, &p.database, ext)?;
+        Ok(json!({"message":format!("数据库备份已保存 · {name}")}))
+    }
+}

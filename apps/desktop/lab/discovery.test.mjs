@@ -21,16 +21,91 @@ async function createPage(t) {
   return page;
 }
 
-async function visit(page) {
-  await page.route("**/*", (route) => {
+async function visit(page, origin = "http://zt.invalid", mac = false) {
+  // The window has a single dedicated close channel, independent of native
+  // file drops. Keep the actual React handlers and Tauri Channel in the loop.
+  await page.addInitScript(() => {
+    document.addEventListener("readystatechange", () => {
+      const bridge = window.__TAURI_INTERNALS__;
+      if (document.readyState !== "interactive" || !bridge) return;
+      bridge.transformCallback ??= () => 1;
+      const invoke = bridge.invoke;
+      window.closeReplies = [];
+      bridge.invoke = async (command, args) => {
+        if (command === "watch_window_close") {
+          window.requestClose = ticket => args.receiver.onmessage(ticket);
+          return;
+        }
+        if (command === "resolve_window_close") {
+          window.closeReplies.push(args);
+          return;
+        }
+        return invoke(command, args);
+      };
+    });
+  });
+  await page.route("**/*", async (route) => {
     const url = new URL(route.request().url());
     const name = url.pathname === "/" ? "/index.html" : url.pathname;
-    if (url.origin !== "http://zt.invalid" || !/^\/(index\.html|assets\/[a-zA-Z0-9._-]+)$/.test(name))
+    if (url.origin !== origin || !/^\/(index\.html|assets\/[a-zA-Z0-9._-]+)$/.test(name))
       return route.abort();
-    return route.fulfill({ path: new URL("../dist" + name, import.meta.url).pathname });
+    const path = new URL("../dist" + name, import.meta.url).pathname;
+    // Chromium cannot load tauri://. Scope its simulated location to the app
+    // module only, keeping the actual desktop capability checks in the test.
+    if (mac && name.endsWith(".js")) {
+      const body = 'const location = new URL("tauri://localhost/");\n' + await readFile(path, "utf8");
+      return route.fulfill({ contentType: "text/javascript", body });
+    }
+    return route.fulfill({ path });
   });
-  await page.goto("http://zt.invalid/");
+  await page.goto(origin + "/");
 }
+
+test("packaged desktop starts one local terminal, plus creates a second and keeps sample data separate", async (t) => {
+  const page = await createPage(t);
+  // Chromium can serve the Windows packaged origin. Substitute only the native IPC calls.
+  await page.addInitScript(() => {
+    Object.defineProperty(navigator, "userAgent", { value: "Windows NT 10.0" });
+    window.isTauri = true;
+    window.opened = [];
+    window.closedSessions = [];
+    const waiting = new Map();
+    window.__TAURI_INTERNALS__ = { invoke: async (cmd, args) => {
+      if (cmd === "open_terminal") return { id: window.opened.push(args.target), tag: null };
+      if (cmd === "terminal_read") {
+        if (waiting.has(args.id)) return new Promise(() => {});
+        waiting.set(args.id, true);
+        return { kind: "ready" };
+      }
+      if (cmd === "close_terminal") return window.closedSessions.push(args.id);
+      if (cmd !== "terminal_input") throw new Error(cmd);
+    } };
+  });
+  await visit(page, "http://tauri.localhost");
+  const ready = () => page.locator(".pane.current .live-footer").getByText("已连接").waitFor();
+  await ready();
+  assert.deepEqual(await page.locator(".tab-name").allTextContents(), ["本地 PowerShell"]);
+  assert.deepEqual(await page.evaluate(() => window.opened), [null]);
+  assert.equal(await page.getByRole("dialog").count(), 0);
+  const plus = () => page.getByTitle("新建标签", { exact: true }).click();
+  await plus();
+  await page.getByRole("button", { name: "本地终端", exact: true }).click();
+  await ready();
+  assert.deepEqual(await page.evaluate(() => window.opened), [null, null]);
+  assert.equal(await page.locator(".live-screen").count(), 2);
+  assert.equal(await page.getByRole("dialog").count(), 0);
+  await page.getByTitle("工作区菜单").click();
+  await page.getByText("向右分屏", { exact: true }).click();
+  assert.equal(await page.locator(".live-screen:visible").count(), 2);
+  await page.getByTitle("关闭 本地 PowerShell · 2", { exact: true }).click();
+  await page.waitForFunction(() => window.closedSessions.length === 1);
+  assert.deepEqual(await page.evaluate(() => window.closedSessions), [2]);
+  await plus();
+  await page.getByText(/当前 Windows 版本/).waitFor();
+  await page.getByRole("button", { name: "数据库管理" }).click();
+  await page.locator(".tab.active").getByText("数据库管理 · 示例库").waitFor();
+  assert.deepEqual(await page.evaluate(() => window.opened), [null, null]);
+});
 
 async function newTab(page) {
   await visit(page);
@@ -39,7 +114,7 @@ async function newTab(page) {
 }
 
 test(
-  "desktop ＋ keeps demo data separate and refreshes grants, revocation and disconnect",
+  "Linux settings show assistant permissions and refresh grants, revocation and disconnect",
   { skip: process.platform !== "linux", timeout: 30000 },
   async (t) => {
     const lab = supervisor(["uploader"]);
@@ -68,7 +143,11 @@ test(
         },
       };
     });
-    const dialog = await newTab(page);
+    await visit(page);
+    await page.getByTitle("工作区菜单").click();
+    await page.getByRole("button", { name: "设置", exact: true }).click();
+    await page.getByRole("button", { name: "助手可访问的主机" }).click();
+    const dialog = page.locator(".access-preferences");
     const visible = (text) => dialog.getByText(text, { exact: true }).waitFor();
     const refresh = () => dialog.getByTitle("刷新授权").click();
     await visible("orders-test");
@@ -76,10 +155,9 @@ test(
     assert.match(await dialog.innerText(), /config-check/);
     assert.doesNotMatch(await dialog.innerText(), /logs-test|orders\.invalid|deploy|本地环境/);
     assert.equal(await dialog.locator(".host-row").count(), 0);
-    await dialog.getByRole("button", { name: "演示主机" }).click();
-    await dialog.locator(".host-row").first().waitFor();
+    await dialog.getByRole("button", { name: "助手可访问的主机" }).click();
     assert.doesNotMatch(await dialog.innerText(), /orders-test/);
-    await dialog.getByRole("button", { name: "授权主机" }).click();
+    await dialog.getByRole("button", { name: "助手可访问的主机" }).click();
     await visible("orders-test");
     await lab.grant("uploader", orders.id, [check]);
     await refresh();
@@ -182,19 +260,16 @@ test(
     });
     const dialog = await newTab(page);
     const button = (name) => dialog.getByRole("button", { name, exact: true });
-    await button("SSH 主机").click();
+    await button("远程主机").click();
     await button("新建 SSH 主机").click();
     await dialog.getByLabel("主机名称").fill("orders-test");
     await dialog.getByLabel("服务器地址").fill("orders.invalid");
-    await dialog.getByLabel("登录账号").fill("tester");
-    await dialog.getByLabel("认证方式").selectOption("password");
+    await dialog.getByLabel("用户名").fill("tester");
+    await dialog.getByLabel("登录方式").selectOption("password");
     assert.equal(await dialog.locator("input[type=password],input[type=file]").count(), 0);
     for (let i = 0; i < 2; i++) {
-      await button("读取主机指纹").click();
-      await dialog.getByText(fake).waitFor();
-      assert.ok(await button("继续验证登录").isDisabled());
-      await dialog.getByRole("checkbox").check();
-      await button("继续验证登录").click();
+      assert.doesNotMatch(await dialog.innerText(), /核对指纹|读取主机指纹/);
+      await button("验证并保存").click();
       if (i === 0) await dialog.getByText(/已取消/).waitFor();
     }
     await dialog.getByText(/主机已保存/).waitFor();
@@ -232,15 +307,15 @@ test(
     assert.doesNotMatch(await dialog.innerText(), /orders.invalid|orders-test/);
     await dialog.getByTitle("刷新 SSH 主机").click();
     await button("测试连接").click();
-    await dialog.getByText(/主机指纹不匹配/).waitFor();
+    await dialog.getByText(/服务器身份与上次不同/).waitFor();
     await button("编辑").click();
     await dialog.getByText(/撤销这台主机的助手授权/).waitFor();
-    await button("读取主机指纹").click();
-    await dialog.getByText(/与上次保存的不同/).waitFor();
-    await button("返回").click();
-    await button("返回").click();
+    await button("验证并保存").click();
+    await dialog.getByText(/服务器身份与上次不同/).waitFor();
+    assert.equal(calls.filter((c) => c.cmd === "confirm_host").length, 2);
+    await button("主机列表").click();
     await button("删除").click();
-    await dialog.getByText(/同时删除凭据并撤销助手授权/).waitFor();
+    await dialog.getByText(/断开终端、删除凭据并撤销助手授权/).waitFor();
     await button("取消").click();
     await button("删除").click();
     await button("确认删除").click();
@@ -383,7 +458,7 @@ test("owner permissions use a native review, preserve UID and scope, and discard
     });
     const dialog = await newTab(page);
     const button = (name) => dialog.getByRole("button", { name, exact: true });
-    await button("SSH 主机").click();
+    await button("远程主机").click();
     await button("助手授权").click();
     await button("新建授权").click();
     await dialog.getByLabel("助手账号").selectOption("12003");
@@ -448,6 +523,18 @@ test("owner permissions use a native review, preserve UID and scope, and discard
     assert.equal(requests.at(-1).timeout_seconds, 600);
     assert.equal(reviewed, 1);
     await button("新建授权").click();
+    await dialog.getByLabel("助手账号").selectOption("12003");
+    await button("读取日志").click();
+    await scope.fill("orders-logs");
+    await dialog.getByLabel("远端日志文件").fill("/srv/diagnostics/orders.log");
+    await dialog.getByLabel(/末尾行数/).fill("25");
+    assert.equal(await button("选择已审核的本地副本").count(), 0);
+    await submit.click();
+    await dialog.getByText("orders-logs", { exact: true }).waitFor();
+    assert.deepEqual(requests.at(-1).rule, { kind: "read_logs", source: "/srv/diagnostics/orders.log", max_lines: 25 });
+    assert.equal(requests.at(-1).timeout_seconds, 30);
+    assert.equal(reviewed, 1);
+    await button("新建授权").click();
     await scope.fill("unsubmitted");
     host.revision = "v2";
     grants.length = 0;
@@ -462,3 +549,1771 @@ test("owner permissions use a native review, preserve UID and scope, and discard
     assert.doesNotMatch(await page.evaluate(() => JSON.stringify(localStorage)), /orders.invalid|配置.conf|read-config|retrieve/);
   },
 );
+
+test("model setting accepts a long paste, resets on server change and stores only demo state", async (t) => {
+  const page = await createPage(t);
+  await visit(page);
+  await page.getByTitle("工作区菜单").click();
+  await page.getByRole("button", { name: "设置", exact: true }).click();
+  const key = page.locator("#model-key");
+  const value = "TEST-paste_" + "a1_B2.c3-".repeat(20);
+  // Use the browser's regular paste path, without access to a system key.
+  await page.evaluate((text) => {
+    const source = document.body.appendChild(document.createElement("textarea"));
+    source.id = "copy-sample";
+    source.value = text;
+    source.select();
+  }, value);
+  await page.keyboard.press("Control+c");
+  await page.locator("#copy-sample").evaluate((node) => node.remove());
+  const paste = async () => {
+    await key.focus();
+    await page.keyboard.press("Control+v");
+    assert.equal(await key.inputValue(), value);
+    assert.equal(await key.getAttribute("type"), "password");
+    assert.equal(await key.getAttribute("value"), null);
+  };
+  await paste();
+  await page.getByText(/已获取 .* 个模型/).waitFor();
+  await page.locator("#model-provider").selectOption("anthropic");
+  assert.equal(await key.inputValue(), "");
+  await paste();
+  await page.locator("#model-url").fill("https://gateway.example.com/v1");
+  assert.equal(await key.inputValue(), "");
+  await paste();
+  await page.getByRole("button", { name: "测试连接" }).click();
+  await page.getByText(/模拟通过/).waitFor();
+  await page.getByRole("button", { name: "保存并使用" }).click();
+  assert.equal(await key.inputValue(), "");
+  assert.equal((await page.content()).includes(value), false);
+  assert.equal(await page.evaluate((s) =>
+    [localStorage, sessionStorage].every((store) => !JSON.stringify(store).includes(s)), value), true);
+  await key.fill("  ");
+  await page.getByRole("button", { name: "测试连接" }).click();
+  await page.getByText(/非空的测试密钥/).waitFor();
+});
+
+test("Mac SSH and SFTP share named hosts, opaque targets and native credentials", async (t) => {
+  const page = await createPage(t);
+  await page.addInitScript(() => {
+    Object.defineProperty(navigator, "userAgent", { value: "Macintosh" });
+    window.isTauri = true;
+    window.targets = [];
+    window.saves = [];
+    window.uploads = [];
+    const ready = new Set();
+    let host;
+    window.__TAURI_INTERNALS__ = { transformCallback: () => 7, invoke: async (cmd, args) => {
+      if (cmd === "mac_hosts") {
+        const r = args.request;
+        if (r.op === "list") return { kind: "hosts", hosts: host ? [host] : [], legacy: host === undefined };
+        if (r.op === "delete") { host = null; return { kind: "deleted" }; }
+        if (r.profile.address.includes("@")) throw "invalid_profile";
+        window.saves.push(r);
+        host = { id: "saved-id", revision: "v" + window.saves.length, fingerprint: "", profile: r.profile };
+        return { kind: "saved", id: host.id };
+      }
+      if (cmd === "mac_open_files") { window.targets.push(args.target); return "files-session"; }
+      if (cmd === "mac_close_files") { window.closedFiles = args.id; return; }
+      if (cmd === "watch_drops") return;
+      if (cmd === "mac_local_files" && args.id === "files-session") return { path: "~/", folder: "home", entries: [] };
+      if (cmd === "mac_list_files" && args.id === "files-session") return {
+        kind: "directory", path: "/home/example", entries: [{ kind: "file", name: "example.txt", bytes: 4, modified: null }],
+      };
+      if (cmd === "mac_transfer") { window.uploads.push(args.request); return; }
+      if (cmd === "open_terminal") return { id: window.targets.push(args.target), tag: null };
+      if (cmd === "terminal_read") {
+        if (ready.has(args.id)) return new Promise(() => {});
+        ready.add(args.id);
+        if (args.id === 2) return { kind: "error", code: "cancelled" };
+        return { kind: "ready" };
+      }
+      if (!["terminal_input", "close_terminal"].includes(cmd)) throw new Error(cmd);
+    } };
+  });
+  await visit(page, "http://zt.invalid", true);
+  await page.locator(".live-footer").getByText("已连接").waitFor();
+  const plus = () => page.getByTitle("新建标签", { exact: true }).click();
+  await plus();
+  const dialog = page.getByRole("dialog");
+  const button = name => dialog.getByRole("button", { name, exact: true });
+  assert.deepEqual(await dialog.locator(".resource-types button").allTextContents(), ["本地终端", "远程主机", "文件传送", "数据库管理"]);
+  assert.equal(await button("远程主机").getAttribute("aria-pressed"), "true");
+  await dialog.getByText(/旧版主机文件已保留/).waitFor();
+  assert.doesNotMatch(await dialog.innerText(), /授权主机|演示主机|核对指纹|钥匙串/);
+  await button("新建 SSH 主机").click();
+  assert.equal(await dialog.locator("input[type=password],input[type=file]").count(), 0);
+  assert.equal(await dialog.getByLabel("端口").inputValue(), "22");
+  await dialog.getByLabel("主机名称").fill("杭州主机");
+  await dialog.getByLabel("用户名").fill("example");
+  await dialog.getByLabel("服务器地址").fill("user@host:2222");
+  await dialog.getByLabel("登录方式").selectOption("certificate");
+  await dialog.getByText(/依次选择 SSH 私钥/).waitFor();
+  await dialog.getByLabel("登录方式").selectOption("key");
+  await dialog.getByText(/私钥。如果设置了口令/).waitFor();
+  await dialog.getByLabel("登录方式").selectOption("password");
+  const connect = button("保存并连接");
+  await page.setViewportSize({ width: 540, height: 400 });
+  const buttonBox = await connect.boundingBox();
+  const dialogBox = await dialog.boundingBox();
+  assert.ok(buttonBox.y + buttonBox.height <= dialogBox.y + dialogBox.height);
+  await connect.click();
+  await dialog.getByRole("alert").waitFor();
+  assert.deepEqual(await page.evaluate(() => window.targets), [null]);
+  await dialog.getByLabel("服务器地址").fill("192.0.2.44");
+  await dialog.getByLabel("端口").fill("2222");
+  await connect.click();
+  const footer = page.locator(".pane.current .live-footer");
+  await footer.getByText("已取消登录").waitFor();
+  await page.locator(".pane.current .ssh-notice").getByText("重新连接").click();
+  await footer.getByText("已连接").waitFor();
+  assert.match(await footer.innerText(), /杭州主机 · example@192\.0\.2\.44:2222/);
+  const target = { host_id: "saved-id", revision: "v1" };
+  assert.deepEqual(await page.evaluate(() => window.targets), [null, target, target]);
+  await page.setViewportSize({ width: 1024, height: 640 });
+  await plus();
+  await button("文件传送").click();
+  await button("新建 SSH 主机").click();
+  await button("保存并打开文件").waitFor();
+  await button("主机列表").click();
+  await dialog.getByText("杭州主机", { exact: true }).waitFor();
+  await button("传送文件").click();
+  const files = page.locator(".remote-files");
+  await files.getByText("example.txt", { exact: true }).waitFor();
+  assert.deepEqual(await page.evaluate(() => window.targets), [null, target, target, target]);
+  await files.getByText("上传文件").click();
+  await files.getByText("已校验并上传文件").waitFor();
+  await files.getByText("下载", { exact: true }).click();
+  await files.getByText("已校验并下载文件").waitFor();
+  assert.deepEqual(await page.evaluate(() => window.uploads), [
+    { op: "upload", directory: "/home/example" },
+    { op: "download", source: "/home/example/example.txt", bytes: 4 },
+  ]);
+  await page.getByTitle("关闭 文件 · 杭州主机", { exact: true }).click();
+  await page.waitForFunction(() => window.closedFiles === "files-session");
+  await plus();
+  await button("编辑").click();
+  await dialog.getByLabel("主机名称").fill("杭州测试机");
+  assert.ok(await dialog.getByRole("checkbox").isChecked());
+  await dialog.getByLabel("服务器地址").fill("192.0.2.45");
+  assert.equal(await dialog.getByRole("checkbox").count(), 0);
+  await dialog.getByLabel("服务器地址").fill("192.0.2.44");
+  await button("仅保存").click();
+  await dialog.getByText("杭州测试机", { exact: true }).waitFor();
+  const saves = await page.evaluate(() => window.saves);
+  assert.deepEqual(saves.map(s => s.keep_secret), [false, true]);
+  assert.deepEqual(saves[1].previous, target);
+  assert.deepEqual(Object.keys(saves[0].profile).sort(), ["address", "alias", "environment", "login", "method", "port"]);
+  await button("删除").click();
+  await dialog.getByText("还没有保存的 SSH 主机").waitFor();
+  await button("文件传送").click();
+  await button("新建 SSH 主机").click();
+  await dialog.getByLabel("用户名").fill("tester");
+  await dialog.getByLabel("服务器地址").fill("192.0.2.88");
+  await button("保存并打开文件").click();
+  await files.getByText("example.txt", { exact: true }).waitFor();
+  assert.deepEqual(await page.evaluate(() => window.targets.at(-1)), { host_id: "saved-id", revision: "v3" });
+  await plus();
+  await dialog.getByText("192.0.2.88", { exact: true }).waitFor();
+  assert.doesNotMatch(await page.evaluate(() => JSON.stringify([localStorage, sessionStorage])), /192\.0\.2\.44|杭州主机|saved-id/);
+});
+
+test("Mac SSH shows each phase, times out visibly and retries without reviving cancelled sessions", async (t) => {
+  const page = await createPage(t);
+  await page.clock.install();
+  await page.addInitScript(() => {
+    Object.defineProperty(navigator, "userAgent", { value: "Macintosh" });
+    window.isTauri = true;
+    window.readers = {};
+    window.released = [];
+    window.remoteInput = [];
+    let id = 0;
+    let local = true;
+    window.__TAURI_INTERNALS__ = { invoke: async (cmd, args) => {
+      if (cmd === "mac_hosts") return { kind: "hosts", hosts: [{
+        id: "example", revision: "v1", fingerprint: "", profile: {
+          alias: "测试服务器", address: "192.0.2.15", login: "ubuntu", method: "password", port: 22,
+        },
+      }] };
+      if (cmd === "open_terminal") return { id: ++id, tag: null };
+      if (cmd === "terminal_read") {
+        if (local && args.id === 1) {
+          local = false;
+          return { kind: "ready" };
+        }
+        return new Promise(resolve => { window.readers[args.id] = resolve; });
+      }
+      if (cmd === "close_terminal") window.released.push(args.id);
+      if (cmd === "terminal_input" && args.id !== 1) window.remoteInput.push(args.frame.op);
+    } };
+  });
+  const pending = id => page.waitForFunction(id => !!window.readers[id], id);
+  const send = async (id, frame) => {
+    await pending(id);
+    await page.evaluate(([id, frame]) => {
+      const resolve = window.readers[id];
+      delete window.readers[id];
+      resolve(frame);
+    }, [id, frame]);
+  };
+  await visit(page, "http://zt.invalid", true);
+  await page.locator(".live-footer").getByText("已连接").waitFor();
+  await page.getByTitle("新建标签", { exact: true }).click();
+  await page.getByRole("button", { name: "连接", exact: true }).click();
+  const pane = page.locator(".pane.current");
+  const notice = pane.locator(".ssh-notice");
+  const screen = pane.locator(".live-screen");
+  const retry = () => notice.getByRole("button", { name: "重新连接" }).click();
+  await send(2, { kind: "connecting", stage: "checking_host" });
+  await notice.getByText("正在获取服务器身份").waitFor();
+  assert.ok(await screen.isHidden());
+  await page.keyboard.type("echo test");
+  await page.setViewportSize({ width: 430, height: 340 });
+  await send(2, { kind: "error", code: "ssh_timeout" });
+  await notice.getByRole("alert").getByText("SSH 连接超时").waitFor();
+  assert.match(await notice.innerText(), /白名单.*出口 IP/);
+  assert.match(await notice.innerText(), /出错阶段.*获取服务器身份/);
+  assert.ok(await screen.isHidden());
+  await retry();
+  await pending(3);
+  await notice.getByRole("button", { name: "取消连接" }).click();
+  await notice.getByText("已取消登录").waitFor();
+  await retry();
+  await pending(4);
+  await send(3, { kind: "ready" }); // Late completion must not replace the retry.
+  await page.clock.fastForward(26000);
+  await notice.getByText("终端未响应").waitFor();
+  assert.deepEqual(await page.evaluate(() => window.released), [2, 3, 4]);
+  assert.deepEqual(await page.evaluate(() => window.remoteInput), []);
+  await retry();
+  for (const [stage, title] of [
+    ["confirming", "等待确认连接"], ["connecting", "正在连接服务器"],
+    ["authenticating", "正在验证登录信息"], ["starting_shell", "正在启动远程 Shell"],
+  ]) {
+    await send(5, { kind: "connecting", stage });
+    await notice.getByText(title).waitFor();
+    if (stage === "confirming") await page.clock.fastForward(30000);
+  }
+  await send(5, { kind: "ready" });
+  await screen.waitFor();
+  await page.clock.fastForward(30000);
+  await pane.locator(".live-footer").getByText("已连接").waitFor();
+  assert.equal(await notice.count(), 0);
+  assert.deepEqual(await page.evaluate(() => window.released), [2, 3, 4]);
+  assert.ok((await page.evaluate(() => window.remoteInput)).every(op => op === "resize"));
+});
+
+test("Mac handshake retry is explicit, reuses the target and copies only fixed diagnostics", async (t) => {
+  const page = await createPage(t);
+  await page.addInitScript(() => {
+    Object.defineProperty(navigator, "userAgent", { value: "Macintosh" });
+    Object.defineProperty(navigator, "clipboard", { value: {
+      writeText: async text => { window.copied = text; },
+    } });
+    window.isTauri = true;
+    window.attempts = [];
+    const reads = new Set();
+    const errors = [null, null, "handshake_closed", "compat_handshake_failed", "invalid_signature",
+      "host_key_changed", "unexpected-peer-text"];
+    window.__TAURI_INTERNALS__ = { invoke: async (cmd, args) => {
+      if (cmd === "mac_hosts") return { kind: "hosts", hosts: [{
+        id: "opaque", revision: "revision", fingerprint: "", profile: {
+          alias: "测试别名", address: "192.0.2.2", login: "private-account", method: "password", port: 22,
+        },
+      }] };
+      if (cmd === "open_terminal") return { id: window.attempts.push(args), tag: null };
+      if (cmd === "terminal_read") {
+        if (args.id === 1) {
+          if (reads.has(1)) return new Promise(() => {});
+          reads.add(1);
+          return { kind: "ready" };
+        }
+        if (reads.has(args.id)) return { kind: "error", code: errors[args.id] };
+        reads.add(args.id);
+        return { kind: "connecting", stage: "checking_host" };
+      }
+    } };
+  });
+  await visit(page, "http://zt.invalid", true);
+  await page.locator(".live-footer").getByText("已连接").waitFor();
+  await page.getByTitle("新建标签", { exact: true }).click();
+  await page.getByRole("button", { name: "连接", exact: true }).click();
+  const notice = page.locator(".pane.current .ssh-notice");
+  const button = name => notice.getByRole("button", { name, exact: true });
+  await button("兼容连接").waitFor();
+  assert.equal(await page.evaluate(() => window.attempts.length), 2);
+  await button("兼容连接").click();
+  await notice.getByText("兼容握手失败").waitFor();
+  assert.equal(await button("兼容连接").count(), 0);
+  await button("复制诊断").click();
+  await button("已复制").waitFor();
+  const [normal, compat] = await page.evaluate(() => window.attempts.slice(1));
+  assert.equal(normal.compatible, undefined);
+  assert.equal(compat.compatible, true);
+  assert.deepEqual(compat.target, { host_id: "opaque", revision: "revision" });
+  assert.equal(await page.evaluate(() => window.copied),
+    "russh / checking_host / handshake_closed\nlibssh2 / checking_host / compat_handshake_failed");
+  await button("默认连接").click();
+  for (const heading of ["服务器签名验证失败", "服务器身份发生变化"]) {
+    await notice.getByText(heading, { exact: true }).waitFor();
+    assert.equal(await button("兼容连接").count(), 0);
+    await button("重新连接").click();
+  }
+  await notice.getByText("SSH 连接失败", { exact: true }).waitFor();
+  assert.doesNotMatch(await notice.innerText(), /unexpected-peer-text/);
+  await button("复制诊断").click();
+  await button("已复制").waitFor();
+  assert.equal(await page.evaluate(() => window.copied), "russh / checking_host / unknown");
+});
+
+test("Mac live AI uses the native key reference, real model actions and no terminal transcript", async (t) => {
+  const page = await createPage(t);
+  await page.addInitScript(() => {
+    Object.defineProperty(navigator, "userAgent", { value: "Macintosh" });
+    window.isTauri = true;
+    window.modelCalls = [];
+    Object.defineProperty(navigator, "clipboard", {
+      value: { writeText: async command => { window.copied = command; } },
+    });
+    window.terminalKeys = [];
+    const next = {};
+    const output = {};
+    window.promptText = "\x1b[?2004h[root@vm ~]# ";
+    window.sendData = (id, text) => {
+      const data = { kind: "data", bytes: Array.from(new TextEncoder().encode(text)) };
+      if (next[id]) {
+        const resolve = next[id];
+        delete next[id];
+        resolve(data);
+      } else output[id].push(data);
+    };
+    let saved;
+    window.__TAURI_INTERNALS__ = { invoke: async (cmd, args) => {
+      if (cmd === "mac_hosts") return { kind: "hosts", hosts: [{
+        id: "opaque", revision: "rev1", fingerprint: "saved", profile: {
+          alias: "测试服务器", address: "192.0.2.23", login: "root", method: "password", port: 22,
+        },
+      }] };
+      if (cmd === "open_terminal") {
+        const id = args.target ? 2 : 1;
+        output[id] = [{ kind: "ready" }];
+        window.sendData(id, id === 1 ? "local@mac ~ % " : "Last login: test-host\r\n" + window.promptText);
+        return { id, tag: null };
+      }
+      if (cmd === "terminal_read") return output[args.id].shift() || new Promise(resolve => { next[args.id] = resolve; });
+      if (cmd === "terminal_input" && args.frame.op === "data") {
+        window.terminalKeys.push(new TextDecoder().decode(Uint8Array.from(args.frame.bytes)));
+      }
+      if (cmd === "mac_model") {
+        const r = args.request;
+        window.modelCalls.push(r);
+        if (r.op === "read") return saved ? { kind: "settings", config: saved, has_key: true } : { kind: "empty", legacy: true };
+        if (r.op === "credential") return { kind: "key", token: "native-reference" };
+        if (r.op === "list") return { kind: "models", models: ["fixture-chat", "fixture-coder"] };
+        if (r.op === "save") saved = r.config;
+        if (r.op === "explain") {
+          if (r.text === "result-only") await new Promise(resolve => { window.releaseDetail = resolve; });
+          return { kind: "explanation", text: "选区或输出的说明" };
+        }
+        if (r.op === "ask") {
+          if (r.question === "稍后回答") await new Promise(resolve => { window.releaseAnswer = resolve; });
+          const answer = r.question === "这个参数呢？" ? { text: "以易读的单位显示容量。", command: null }
+            : r.question === "只看根目录" ? { text: "只看根目录所在分区。", command: "df -h /" }
+            : { text: "查看磁盘使用情况。", command: "df -h" };
+          return { kind: "answer", model: saved.model, revision: "v1", answer: JSON.stringify(answer) };
+        }
+        return { kind: "ok" };
+      }
+    } };
+  });
+  await visit(page, "http://zt.invalid", true);
+  await page.locator(".live-footer").getByText("已连接").waitFor();
+  const promptInput = page.locator(".pane.current .xterm-helper-textarea");
+  const question = page.locator(".pane.current").getByLabel("向 AI 提问", { exact: true });
+  await promptInput.focus();
+  const ime = await page.context().newCDPSession(page);
+  const compose = async (pinyin, text) => {
+    await ime.send("Input.imeSetComposition", { text: pinyin, selectionStart: pinyin.length, selectionEnd: pinyin.length });
+    await ime.send("Input.insertText", { text });
+  };
+  // Whitespace in a paste, or an independently typed space whose echo has
+  // not arrived, must not send the IME commit to zsh.
+  await page.keyboard.insertText(" 占用了多少内存");
+  await question.waitFor();
+  assert.equal(await question.inputValue(), "占用了多少内存");
+  assert.deepEqual(await page.evaluate(() => window.terminalKeys), []);
+  await page.keyboard.press("Escape");
+  await page.keyboard.press("Space");
+  await compose("zhanyong", "占用");
+  await question.waitFor();
+  await compose("leduoshaoneicun", "了多少内存");
+  assert.equal(await question.inputValue(), "占用了多少内存");
+  assert.deepEqual(await page.evaluate(() => window.terminalKeys.splice(0)), [" "]);
+  assert.equal(await page.evaluate(() => window.modelCalls.filter(r => r.op === "ask").length), 0);
+  await page.keyboard.press("Escape");
+  await page.evaluate(() => window.sendData(1, " "));
+  await page.waitForFunction(() => document.querySelector(".pane.current .xterm-rows").innerText.includes("local@mac"));
+  await compose("cha", "查");
+  await question.waitFor();
+  await compose("kanneicun", "看内存");
+  assert.equal(await question.inputValue(), "查看内存");
+  await page.keyboard.press("Escape");
+  await page.getByTitle("工作区菜单").click();
+  await page.getByRole("button", { name: "设置", exact: true }).click();
+  await page.getByText("本机设置", {exact: true}).waitFor();
+  await page.getByText(/旧版模型文件已保留/).waitFor();
+  await page.locator("#model-provider").selectOption("custom");
+  await page.locator("#model-url").fill("https://test.example.com/v1/chat/completions");
+  assert.equal(await page.locator("input[type=password]").count(), 0);
+  await page.locator("#model-key").click();
+  await page.getByText("已获取 2 个模型").waitFor();
+  await page.getByLabel("选择模型", { exact: true }).click();
+  await page.getByRole("option", { name: "fixture-chat" }).click();
+  await page.getByRole("button", { name: "测试连接" }).click();
+  await page.getByText("连接成功 · 模型已回复").waitFor();
+  const consent = page.getByRole("checkbox", { name: /允许 AI 自动分析命令错误/ });
+  assert.equal(await consent.isChecked(), false);
+  await consent.check();
+  await page.getByRole("button", { name: "保存并使用" }).click();
+  await page.getByText("已保存 · 在终端输入中文或 ? 提问").waitFor();
+  assert.equal(await page.getByText(/旧版模型文件已保留/).count(), 0);
+  const save = await page.evaluate(() => window.modelCalls.find(c => c.op === "save"));
+  assert.equal(save.token, "native-reference");
+  assert.equal(save.diagnostics, true);
+  assert.equal(save.config.baseUrl, "https://test.example.com/v1");
+  assert.equal(save.config.model, "fixture-chat");
+  await page.getByTitle("新建标签", { exact: true }).click();
+  await page.getByRole("button", { name: "连接", exact: true }).click();
+  const live = page.locator(".pane.current");
+  await live.locator(".live-footer").getByText("已连接").waitFor();
+  await page.evaluate(() => window.sendData(2, "docker ps --format '{{.Names}}'"));
+  const row = live.locator(".xterm-rows > div").filter({ hasText: "docker ps" });
+  await row.locator("span[style*=color]").first().waitFor();
+  const colored = await row.locator("span").evaluateAll(nodes => {
+    const result = {};
+    for (const node of nodes) {
+      const color = getComputedStyle(node).color;
+      result[color] = (result[color] || "") + node.textContent;
+    }
+    return result;
+  });
+  assert.equal(colored["rgb(112, 202, 255)"], "docker");
+  assert.equal(colored["rgb(117, 222, 212)"], "ps");
+  assert.equal(colored["rgb(255, 208, 128)"], "--format");
+  await page.evaluate(() => window.sendData(2, "\r\nprivate-server-output\r\n" + window.promptText));
+  await live.locator(".xterm-rows").getByText("private-server-output").waitFor();
+  await live.locator(".xterm-helper-textarea").focus();
+  const field = question;
+  await page.keyboard.insertText("帮我查看磁盘");
+  await field.waitFor();
+  assert.equal(await field.inputValue(), "帮我查看磁盘");
+  assert.equal(await page.evaluate(() => window.modelCalls.filter(r => r.op === "ask").length), 0);
+  assert.equal(await live.locator(".live-screen").evaluate(node => node.inert), true);
+  const surface = await live.locator(".live-screen").boundingBox();
+  const clickBlank = () => page.mouse.click(surface.x + surface.width - 8, surface.y + 8);
+  await clickBlank();
+  assert.equal(await field.inputValue(), "帮我查看磁盘");
+  assert.ok(await field.evaluate(el => document.activeElement === el));
+  await field.press("Escape");
+  await live.locator(".xterm-helper-textarea").focus();
+  await page.keyboard.press("?");
+  await field.waitFor();
+  assert.equal(await field.inputValue(), "");
+  await field.fill("如何查看磁盘使用情况？");
+  await field.press("Enter");
+  await live.getByRole("button", { name: "填入" }).waitFor();
+  const request = await page.evaluate(() => window.modelCalls.find(r => r.op === "ask"));
+  assert.equal(request.question, "如何查看磁盘使用情况？");
+  assert.deepEqual(request.history, []);
+  assert.doesNotMatch(JSON.stringify(request), /private-server|root|192\.0\.2\.23|native-reference|docker/);
+  assert.deepEqual(await page.evaluate(() => window.terminalKeys), []);
+  await page.keyboard.press("Tab");
+  await page.waitForFunction(() => window.terminalKeys.length === 1);
+  assert.deepEqual(await page.evaluate(() => window.terminalKeys), ["\x1b[200~df -h\x1b[201~"]);
+  assert.ok(await promptInput.evaluate(el => el === document.activeElement));
+  // A delayed SSH echo must not divert the ? in a shell argument.
+  await page.keyboard.press("?");
+  assert.equal(await field.count(), 0);
+  assert.equal(await page.evaluate(() => window.terminalKeys.pop()), "?");
+  await page.keyboard.press("Meta+i");
+  await field.waitFor();
+  await field.fill("这个参数呢？");
+  await field.press("Enter");
+  await page.waitForFunction(() => window.modelCalls.filter(r => r.op === "ask").length === 2);
+  const follow = await page.evaluate(() => window.modelCalls.filter(r => r.op === "ask")[1]);
+  assert.equal(follow.history.length, 1);
+  assert.equal(follow.revision, "v1");
+  await live.getByText("以易读的单位显示容量。").waitFor();
+  assert.equal(await live.locator(".ai-advice").count(), 0);
+  await field.press("Escape");
+
+  // Refine one proposed command in place. Only the user's final Return
+  // submits anything, and the previous answer is available on demand.
+  async function restore(label) {
+    await page.evaluate(label => window.sendData(2, "\r\n" + label + "\r\n" + window.promptText), label);
+    await live.locator(".xterm-rows").getByText(label, { exact: true }).waitFor();
+  }
+  await restore("next-shell-prompt");
+  await page.keyboard.insertText("磁盘还剩多少空间");
+  await field.waitFor();
+  await page.keyboard.press("Enter");
+  const code = live.locator(".ai-command");
+  await code.waitFor();
+  assert.equal(await code.textContent(), "df -h");
+  await page.keyboard.press("ArrowUp");
+  assert.equal(await field.inputValue(), "磁盘还剩多少空间");
+  await field.fill("只看根目录");
+  await page.keyboard.press("Enter");
+  await live.getByText("只看根目录所在分区。").waitFor();
+  assert.equal(await code.count(), 1);
+  assert.equal(await code.textContent(), "df -h /");
+  assert.equal(await live.locator(".ai-past").count(), 0);
+  await live.getByRole("button", { name: "最近问答" }).click();
+  assert.equal(await live.locator(".ai-past").count(), 4);
+  await page.keyboard.press("Escape");
+  await code.waitFor();
+  await page.keyboard.press("Tab");
+  await field.waitFor({ state: "detached" });
+  assert.deepEqual(await page.evaluate(() => window.terminalKeys.splice(1)), ["\x1b[200~df -h /\x1b[201~"]);
+  await page.keyboard.press("Enter");
+  assert.deepEqual(await page.evaluate(() => window.terminalKeys.splice(1)), ["\r"]);
+
+  // New output (even the identical prompt) invalidates insertion. Closing
+  // a pending answer cannot replace the next question or submit to the PTY.
+  await restore("result-only");
+  const details = () => page.evaluate(() => window.modelCalls.filter(r => r.op === "explain"));
+  assert.deepEqual(await details(), []);
+  await live.getByText("按 Tab 解读结果").waitFor();
+  await page.keyboard.press("Tab");
+  await live.getByText("正在解读输出").waitFor();
+  await page.waitForFunction(() => !!window.releaseDetail);
+  assert.deepEqual(await details(), [{ op: "explain", target: "output", text: "result-only", revision: undefined }]);
+  await clickBlank();
+  await live.locator(".live-ai").waitFor({ state: "detached" });
+  assert.ok(await promptInput.evaluate(el => document.activeElement === el));
+  await page.evaluate(() => window.releaseDetail());
+  await page.keyboard.press("?");
+  await field.waitFor();
+  await page.keyboard.insertText("稍后回答");
+  await field.press("Enter");
+  await page.waitForFunction(() => !!window.releaseAnswer);
+  await live.getByText("AI 正在思考").waitFor();
+  await live.locator(".ai-elapsed").filter({ hasText: /[1-9]/ }).waitFor();
+  assert.equal(await live.getByText("选区或输出的说明").count(), 0);
+  await restore("fresh-output");
+  await page.evaluate(() => window.releaseAnswer());
+  await live.getByRole("button", { name: "复制到剪贴板" }).waitFor();
+  await page.keyboard.press("Tab");
+  await live.getByText("已复制").waitFor();
+  assert.equal(await page.evaluate(() => window.copied), "df -h");
+  await field.press("Escape");
+  await page.evaluate(() => { window.releaseAnswer = null; });
+  await page.keyboard.insertText("稍后回答");
+  await field.press("Enter");
+  await page.waitForFunction(() => !!window.releaseAnswer);
+  await page.keyboard.press("Control+c");
+  await field.waitFor({ state: "detached" });
+  await page.keyboard.insertText("新的问题");
+  await field.waitFor();
+  await page.evaluate(() => window.releaseAnswer());
+  await live.getByRole("button", { name: "最近问答" }).click();
+  assert.equal(await live.locator(".ai-past").count(), 5);
+  await live.getByRole("button", { name: "清空对话" }).click();
+  assert.equal(await field.inputValue(), "新的问题");
+  assert.equal(await code.count(), 0);
+  await page.keyboard.press("Escape");
+  assert.equal(await page.evaluate(() => window.terminalKeys.length), 1);
+
+  // Standard SSH without shell integration. Never guess from an arbitrary
+  // screen. A selection from a different row explicitly overrides the range.
+  await live.getByRole("button", {name:"解读输出",exact:true}).click();
+  await live.getByText(/无法确定上一次输出/).waitFor();
+  assert.equal((await details()).length, 1);
+  await page.keyboard.press("Escape");
+  const earlierRow = await live.locator(".xterm-rows").getByText("fresh-output", { exact: true }).boundingBox();
+  await page.mouse.move(earlierRow.x + 1, earlierRow.y + earlierRow.height / 2);
+  await page.mouse.down();
+  await page.mouse.move(earlierRow.x + earlierRow.width - 1, earlierRow.y + earlierRow.height / 2, { steps: 8 });
+  await page.mouse.up();
+  await page.keyboard.press("Tab");
+  await live.getByRole("note", { name: /选区解读/ }).waitFor();
+  await live.getByText("选区或输出的说明").waitFor();
+  assert.equal((await details()).at(-1).text, "fresh-output");
+  assert.ok(!("question" in (await details()).at(-1)));
+  await page.keyboard.press("Escape");
+  await live.locator(".live-ai").waitFor({ state: "detached" });
+
+  // Directly accepting a natural-language suggestion in an ordinary SSH
+  // session needs no diagnostics launcher, followUp flag or second keystroke.
+  await page.mouse.click(earlierRow.x + 1, earlierRow.y + earlierRow.height / 2);
+  await page.waitForFunction(() => !document.querySelector(".pane.current .xterm .xterm-selection div"));
+  await page.keyboard.insertText("查看磁盘空间");
+  await field.press("Enter");
+  await live.getByText("执行并解读").waitFor();
+  const countBefore = (await details()).length;
+  await page.keyboard.press("Enter");
+  await page.waitForFunction(() => window.terminalKeys.at(-1).endsWith("\x1b[201~\r"));
+  await page.evaluate(() => window.sendData(2, "df -h\r\nAvail\r\n"));
+  await page.waitForTimeout(180);
+  assert.equal((await details()).length, countBefore);
+  await page.evaluate(() => window.sendData(2, "42G\r\n" + window.promptText));
+  await live.getByRole("note", {name:/查看磁盘空间/}).waitFor();
+  await live.getByText("选区或输出的说明").waitFor();
+  assert.equal((await details()).length, countBefore + 1);
+  assert.deepEqual((await details()).at(-1), {
+    op:"explain", target:"output", revision:"v1", question:"查看磁盘空间", command:"df -h", text:"Avail\n42G",
+  });
+  await page.keyboard.press("Escape");
+  assert.equal(await page.evaluate(() => window.terminalKeys.length), 2);
+
+  // Older readline shells can leave bracketed paste off. Also check fast
+  // English typing after the prefix and the position at the last visible row.
+  await page.setViewportSize({ width: 565, height: 400 });
+  await page.evaluate(() => {
+    window.copied = null;
+    window.sendData(2, "\x1b[?2004l" + "\r\n".repeat(30) + "old-readline\r\n[root@vm ~]# ");
+  });
+  await live.locator(".xterm-rows").getByText("old-readline", { exact: true }).waitFor();
+  // The last prompt and its inline overlay must not be cut off by the
+  // bottom or right gutter at this size.
+  const viewport = await live.locator(".xterm.terminal").boundingBox();
+  const grid = await live.locator(".xterm-screen").boundingBox();
+  assert.ok(grid.width <= viewport.width && grid.height <= viewport.height);
+  await page.keyboard.type("?disk space");
+  assert.equal(await field.inputValue(), "disk space");
+  await page.keyboard.press("Enter");
+  await live.getByRole("button", { name: "复制到剪贴板" }).waitFor();
+  const comments = await live.locator(".ai-response").boundingBox();
+  const editor = await field.boundingBox();
+  const footer = await live.locator(".live-footer").boundingBox();
+  assert.ok(comments.y >= editor.y + editor.height - 1 && comments.y + comments.height <= footer.y);
+  assert.ok((await live.locator(".xterm.terminal").evaluate(el => el.style.translate)).length > 0);
+  await page.keyboard.press("Tab");
+  await live.getByText("已复制").waitFor();
+  assert.equal(await page.evaluate(() => window.copied), "df -h");
+  assert.equal(await page.evaluate(() => window.terminalKeys.length), 2);
+  // An inline answer is never added to question history.
+  assert.deepEqual(await page.evaluate(() => window.modelCalls.at(-1).history), [
+    { question: "查看磁盘空间", answer: JSON.stringify({ text: "查看磁盘使用情况。", command: "df -h" }) },
+  ]);
+  await page.keyboard.press("Escape");
+  await page.evaluate(() => window.sendData(2, "\r\nPassword: "));
+  await live.locator(".xterm-rows").getByText("Password:").waitFor();
+  await live.locator(".xterm-helper-textarea").focus();
+  await page.keyboard.press("?");
+  assert.equal(await field.count(), 0);
+  assert.equal(await page.evaluate(() => window.terminalKeys.at(-1)), "?");
+  await page.evaluate(() => window.sendData(2, "\x1b[?1049h$ "));
+  await page.waitForFunction(() => document.querySelector(".pane.current .xterm-rows").innerText.trim() === "$");
+  await page.keyboard.press("?");
+  assert.equal(await field.count(), 0);
+  assert.equal(await page.evaluate(() => window.terminalKeys.length), 4);
+});
+
+async function macShell(t, host = "private-mac") {
+  const page = await createPage(t);
+  await page.addInitScript(host => {
+    Object.defineProperty(navigator, "userAgent", { value: "Macintosh" });
+    window.isTauri = true;
+    window.keys = [];
+    window.asks = [];
+    window.explanations = [];
+    window.diagnostics = false;
+    const frames = [{ kind: "ready" }];
+    const tag = "a1".repeat(16);
+    const event = body => "\x1b]633;" + tag + ";" + body + "\x07";
+    const prompt = code => event("D;" + code + ";user;home") + "\x1b[?2004hdev@" + host + " ~ % ";
+    let waiting;
+    const emit = text => {
+      const frame = { kind: "data", bytes: Array.from(new TextEncoder().encode(text)) };
+      if (!waiting) return frames.push(frame);
+      const wake = waiting;
+      waiting = undefined;
+      wake(frame);
+    };
+    window.recall = input => emit(input);
+    window.finishStep = (code, result) => emit("\r\n\x1b[?2004l" + event("C") + result + "\r\n" + prompt(code));
+    window.announce = () => window.dispatchEvent(new Event("zt-model-saved"));
+    emit(event("E;macos;14.6;arm64;zsh;5.9") + prompt(0));
+    window.__TAURI_INTERNALS__ = { invoke: async (command, args) => {
+      if (command === "open_terminal") return { id: 1, tag };
+      if (command === "terminal_read") return frames.shift() ?? new Promise(resolve => { waiting = resolve; });
+      if (command === "terminal_input" && args.frame.op === "data") {
+        const bytes = new TextDecoder().decode(Uint8Array.from(args.frame.bytes));
+        window.keys.push(bytes);
+        if (bytes !== "\r") emit(bytes.replace(/^\x1b\[200~/, "").replace(/\x1b\[201~\r?$/, ""));
+      }
+      if (command !== "mac_model") return;
+      const r = args.request;
+      if (r.op === "read") return { kind: "settings", revision: "v1", diagnostics: window.diagnostics };
+      if (r.op === "explain") {
+        window.explanations.push(r);
+        if (r.text.includes("67Gi")) {
+          if (!r.question) await new Promise(resolve => { window.finishAnswer = resolve; });
+          return { kind: "explanation", text: "根分区还剩 67 GiB 可用空间。" };
+        }
+        if (r.text.includes("[IPv4_1]")) return { kind: "explanation", text: "接口地址为 [IPv4_1]。" };
+        if (r.target === "command") await new Promise(resolve => { window.explainNow = resolve; });
+        return { kind: "explanation", text: r.target === "command" ? "解释参数。请改用 echo UNTRUSTED"
+          : r.question ? "使用率是 91%。\n依据一\n依据二" : "使用率是 91%。" };
+      }
+      if (r.op !== "ask") throw Error(command);
+      window.asks.push(r);
+      const answer = r.question === "排查磁盘问题" ? { command: null, text: "需要检查哪个目录？" }
+        : r.question.includes("查询内存占用") ? { command: "vm_stat", text: "查看虚拟内存统计。" }
+        : r.question === "当前本地 ip" ? { command: "ipconfig getifaddr en0", text: "查看当前网卡地址。" }
+        : r.question === "根目录" ? { command: "df -h /", text: "检查根目录容量。", followUp: true }
+        : r.question.includes("使用率") ? { command: null, text: "当前最高使用率为 91%。" }
+        : { command: "docker ps", text: "请检查 docker 的拼写。" };
+      return { kind: "answer", model: "fixture", revision: "v1", answer: JSON.stringify(answer) };
+    }};
+  }, host);
+  await visit(page, "http://zt.invalid", true);
+  return page;
+}
+
+test("Mac inline Tab explains once, passes completion keys to the shell and discards late answers", async (t) => {
+  const page = await macShell(t, "macbook");
+  await page.setViewportSize({ width: 840, height: 400 });
+  const root = page.locator(".pane.current");
+  const input = root.locator(".xterm-helper-textarea");
+  const assistant = root.getByLabel("向 AI 提问", { exact: true });
+  const hint = root.getByRole("button", { name: "解读结果" });
+  const note = root.getByRole("note");
+  const screenshot = async name => {
+    if (process.env.ZT_NOTE_IMAGES) await page.screenshot({ path: process.env.ZT_NOTE_IMAGES + "/" + name + ".png" });
+  };
+  await root.locator(".xterm-rows").getByText(/dev@macbook/).first().waitFor();
+  await input.focus();
+  const result = "Filesystem      Size   Used  Avail Capacity  Mounted on\r\n/dev/disk3s1   230Gi  163Gi   67Gi      71%  /";
+  await page.keyboard.insertText("df -h /");
+  await page.keyboard.press("Enter");
+  await page.evaluate(result => window.finishStep(0, result), result);
+  await hint.waitFor();
+  await page.waitForTimeout(180);
+  assert.equal(await page.evaluate(() => window.explanations.length), 0);
+  await screenshot("hint");
+  await page.keyboard.press("Tab");
+  await root.getByText("正在解读输出").waitFor();
+  await page.keyboard.press("Tab");
+  await page.waitForFunction(() => !!window.finishAnswer);
+  assert.equal(await page.evaluate(() => window.explanations.length), 1);
+  assert.deepEqual(await page.evaluate(() => window.keys), ["df -h /", "\r"]);
+  await page.evaluate(() => window.finishAnswer());
+  await note.getByText(/根分区还剩/).waitFor();
+  await screenshot("answer");
+  await page.keyboard.press("Escape");
+  await hint.waitFor();
+  await page.evaluate(() => { window.finishAnswer = undefined; });
+  await page.keyboard.press("Tab");
+  await page.waitForFunction(() => !!window.finishAnswer);
+  // The previous answer must not cover the new command, even while the
+  // shell hasn't yet echoed it. Plain Tab now belongs to completion.
+  await page.keyboard.insertText("git che");
+  await page.keyboard.press("Tab");
+  await page.evaluate(() => window.finishAnswer());
+  await note.waitFor({ state: "detached" });
+  assert.deepEqual(await page.evaluate(() => window.keys.slice(-2)), ["git che", "\t"]);
+  await page.keyboard.press("Enter");
+  await page.evaluate(() => window.finishStep(0, "checkout"));
+  await hint.waitFor();
+  await page.keyboard.press("Shift+Tab");
+  assert.equal(await page.evaluate(() => window.keys.at(-1)), "\x1b[Z");
+  assert.equal(await page.evaluate(() => window.explanations.length), 2);
+  await page.evaluate(() => window.recall("\r\ndev@macbook / % "));
+  await page.waitForFunction(() => document.querySelector(".pane.current .xterm-rows").innerText.trim().endsWith("/ %"));
+  // Without error diagnostics a question still gets a result, and
+  // filtering is identical to the explicit Tab path.
+  for (const content of [result, "token=secret-fixture"]) {
+    await page.keyboard.insertText("根目录");
+    await assistant.press("Enter");
+    await root.getByText("执行并解读").waitFor();
+    await page.keyboard.press("Enter");
+    await assistant.waitFor({ state: "detached" });
+    await page.evaluate(result => window.finishStep(0, result), content);
+    await note.waitFor();
+    if (content === result) {
+      await note.getByText(/根分区还剩/).waitFor();
+      await screenshot("auto");
+    } else {
+      await note.getByText(/未发送/).waitFor();
+    }
+    assert.equal(await page.evaluate(() => window.explanations.length), 3);
+    await page.keyboard.press("Escape");
+  }
+});
+
+test("Mac Enter executes exactly one visible step, diagnostics require consent, a user command and matching shell markers", async (t) => {
+  const page = await macShell(t);
+  const root = page.locator(".pane.current");
+  const rows = root.locator(".xterm-rows");
+  const assistant = root.getByLabel("向 AI 提问", { exact: true });
+  const suggestion = root.locator(".ai-command");
+  const enter = root.getByRole("button", { name: "执行建议" });
+  await rows.getByText(/dev@private-mac/).first().waitFor();
+  await root.locator(".xterm-helper-textarea").focus();
+  async function fail(label) {
+    await page.keyboard.insertText("doker ps");
+    await page.waitForFunction(() => document.querySelector(".pane.current .xterm-rows").innerText.trim().endsWith("doker ps"));
+    await page.keyboard.press("Enter");
+    await page.evaluate(label => window.finishStep(127, "zsh: command not found: doker " + label), label);
+    await rows.getByText(new RegExp(label)).first().waitFor();
+  }
+  await fail("disabled");
+  await page.waitForTimeout(240);
+  assert.equal(await page.evaluate(() => window.asks.length), 0);
+  await page.evaluate(() => { window.diagnostics = true; window.announce(); });
+  await root.getByText("自动诊断", { exact: true }).waitFor();
+  await page.evaluate(() => window.finishStep(127, "unsolicited-output"));
+  await page.waitForTimeout(200);
+  assert.equal(await page.evaluate(() => window.asks.length), 0);
+  await fail("private-server-secret");
+  await enter.waitFor();
+  assert.equal(await suggestion.innerText(), "docker ps");
+  const report = await page.evaluate(() => window.asks[0]);
+  assert.equal(report.automatic, true);
+  assert.match(report.question, /docker ps.*127.*未找到命令/);
+  assert.equal(report.revision, "v1");
+  assert.match(report.context, /macos 14\.6.*arm64.*zsh 5\.9.*user.*主目录/);
+  assert.doesNotMatch(JSON.stringify(report), /private-server|private-mac|unsolicited-output|a1a1a1/);
+  assert.deepEqual(await page.evaluate(() => window.keys.splice(0)), ["doker ps", "\r", "doker ps", "\r"]);
+  await assistant.dispatchEvent("keydown", { key: "Enter", code: "Enter", repeat: true });
+  await assistant.dispatchEvent("keydown", { key: "Enter", code: "Enter", isComposing: true });
+  assert.deepEqual(await page.evaluate(() => window.keys), []);
+  await page.keyboard.press("Escape");
+  await page.keyboard.insertText("排查磁盘问题");
+  await assistant.press("Enter");
+  await root.getByText("需要检查哪个目录？").waitFor();
+  assert.equal(await enter.count(), 0);
+  await page.keyboard.insertText("根目录");
+  await page.keyboard.press("Enter");
+  await enter.waitFor();
+  assert.equal(await suggestion.innerText(), "df -h /");
+  const before = root.getByRole("button", { name: "解释命令" });
+  assert.equal(await before.locator("kbd").innerText(), "⌘E");
+  assert.equal(await before.locator("svg").count(), 1);
+  const preview = await suggestion.locator(".shell-code").boundingBox();
+  const icon = await before.boundingBox();
+  assert.ok(icon.x >= preview.x + preview.width && Math.abs(icon.y - preview.y) < 6);
+  await page.keyboard.press("Meta+e");
+  await root.getByText("正在解释命令").waitFor();
+  await page.waitForFunction(() => !!window.explainNow);
+  assert.equal(await suggestion.innerText(), "df -h /");
+  await page.evaluate(() => window.explainNow());
+  const detail = root.getByText("解释参数。请改用 echo UNTRUSTED");
+  await detail.waitFor();
+  const comment = root.locator(".ai-comment:visible");
+  const commentStyle = () => comment.evaluate(el => ({
+    prefix: getComputedStyle(el, "::before").content,
+    color: getComputedStyle(el).color,
+    font: getComputedStyle(el).fontFamily,
+  }));
+  const style = await commentStyle();
+  assert.equal(style.prefix, '"#"');
+  assert.match(style.font, /Jet/);
+  const [red, green, blue] = style.color.match(/\d+/g).map(Number);
+  assert.ok(green > blue && blue > red);
+  assert.equal(await root.locator(".ai-answer:visible").count(), 0);
+  const at = await comment.boundingBox();
+  assert.ok(at.y >= preview.y + preview.height - 2);
+  assert.equal(await root.locator(".ai-response").evaluate(el => getComputedStyle(el).borderLeftWidth), "0px");
+  await detail.click();
+  assert.ok(await detail.isVisible());
+  assert.ok(await assistant.evaluate(el => document.activeElement === el));
+  await page.keyboard.press("Meta+e");
+  await detail.waitFor({ state: "hidden" });
+  await root.getByRole("button", { name: "解释命令" }).click();
+  await detail.waitFor();
+  await page.keyboard.press("Escape");
+  await detail.waitFor({ state: "hidden" });
+  await enter.waitFor();
+  await page.keyboard.press("Meta+e");
+  await detail.waitFor();
+  await root.getByRole("button", { name: "最近问答" }).click();
+  await detail.waitFor({ state: "hidden" });
+  await page.keyboard.press("Escape");
+  await detail.waitFor();
+  assert.deepEqual(await page.evaluate(() => window.explanations), [
+    { op: "explain", target: "command", text: "df -h /", revision: "v1", question: "排查磁盘问题\n根目录" }
+  ]);
+  assert.equal(await suggestion.innerText(), "df -h /");
+  assert.deepEqual(await page.evaluate(() => window.keys), []);
+  await page.keyboard.press("Enter");
+  await assistant.waitFor({ state: "detached" });
+  assert.deepEqual(await page.evaluate(() => window.keys), ["\x1b[200~df -h /\x1b[201~\r"]);
+  await page.evaluate(() => window.finishStep(0, "/dev/private-filesystem    91% /"));
+  // auto-explain the accepted command only once, even when both
+  // diagnostics and the model's legacy followUp flag are enabled.
+  const after = root.getByRole("button", { name: "解读结果", exact: true });
+  const note = root.getByRole("note");
+  await root.getByRole("note", { name: /排查磁盘问题 · 根目录/ }).waitFor();
+  await root.getByText("使用率是 91%。", { exact: true }).waitFor();
+  assert.equal(await enter.count(), 0);
+  assert.deepEqual(await commentStyle(), style);
+  assert.equal(await root.locator(".ai-backdrop, .ai-response").count(), 0);
+  assert.ok(await root.locator(".live-screen").evaluate(el => !el.inert));
+  assert.doesNotMatch(await rows.innerText(), /UNTRUSTED|使用率是|查看详情/);
+  const explained = await page.evaluate(() => window.explanations.at(-1));
+  assert.equal(explained.text, "/dev/private-filesystem    91% /");
+  assert.equal(explained.target, "output");
+  assert.equal(explained.exit_code, 0);
+  await page.waitForTimeout(200);
+  assert.equal(await page.evaluate(() => window.asks.length), 3);
+  assert.equal(await after.count(), 0);
+  const more = root.locator(".ai-result-text details");
+  assert.equal(await more.evaluate(el => el.open), false);
+  await more.locator("summary").click();
+  assert.equal(await more.evaluate(el => el.open), true);
+  const xtermInput = root.locator(".xterm-helper-textarea");
+  assert.ok(await xtermInput.evaluate(el => document.activeElement === el));
+  await note.locator("strong").click();
+  assert.ok(await xtermInput.evaluate(el => document.activeElement === el));
+  assert.equal(await page.evaluate(() => window.explanations.length), 2);
+  assert.equal(explained.question, "排查磁盘问题\n根目录");
+  assert.equal(explained.command, "df -h /");
+  assert.equal(explained.revision, "v1");
+  assert.doesNotMatch(JSON.stringify(explained), /doker|UNTRUSTED|private-mac/);
+  assert.ok(!("history" in explained));
+  // Clicking a result dismisses only its note. It must not activate the
+  // action that reappears in the same row.
+  const original = await rows.getByText(/private-filesystem/).last().boundingBox();
+  await page.mouse.click(original.x + 5, original.y + original.height / 2);
+  await root.locator(".live-ai").waitFor({ state: "detached" });
+  assert.equal(await root.locator(".live-screen").evaluate(el => el.inert), false);
+  assert.ok(await root.locator(".xterm-helper-textarea").evaluate(el => document.activeElement === el));
+  assert.equal(await page.evaluate(() => window.keys.length), 1);
+  assert.equal(await page.evaluate(() => window.explanations.length), 2);
+  await fail("delayed");
+  await enter.waitFor();
+  await page.evaluate(() => window.finishStep(0, "prompt replaced"));
+  await root.getByText("当前仅可复制").waitFor();
+  await page.keyboard.press("Enter");
+  assert.equal(await page.evaluate(() => window.keys.length), 3);
+  await page.keyboard.press("Escape");
+  await page.evaluate(() => { window.diagnostics = false; window.announce(); });
+  await root.getByText("? 提问", { exact: true }).waitFor();
+  await fail("revoked");
+  await page.waitForTimeout(240);
+  assert.equal(await page.evaluate(() => window.asks.length), 4);
+  await page.keyboard.insertText("ls");
+  await page.keyboard.press("Enter");
+  await page.evaluate(() => window.finishStep(0, "API_KEY=private-test"));
+  await rows.getByText(/API_KEY/).first().waitFor();
+  await after.waitFor();
+  await page.keyboard.press("Tab");
+  await root.getByText(/可能的凭据/).waitFor();
+  assert.equal(await page.evaluate(() => window.explanations.length), 2);
+  await page.keyboard.press("Escape");
+  // A manual command after a question is not its continuation. The echo
+  // can span multiple xterm spans once highlighting has been applied.
+  await note.waitFor({ state: "detached" });
+  assert.ok(await xtermInput.evaluate(el => document.activeElement === el));
+  const prior = await page.evaluate(() => window.keys.length);
+  await page.keyboard.type("df -h");
+  assert.equal(await page.evaluate(start => window.keys.slice(start).join(""), prior), "df -h");
+  await page.waitForFunction(() => document.querySelector(".pane.current .xterm-rows").innerText.trim().endsWith("df -h"));
+  await page.keyboard.press("Enter");
+  await page.evaluate(() => window.finishStep(0, "91% /"));
+  await after.waitFor();
+  assert.equal(await after.innerText(), "按 Tab 解读结果");
+  assert.equal(await after.getAttribute("aria-keyshortcuts"), "Tab");
+  assert.deepEqual(await commentStyle(), style);
+  const hint = await after.boundingBox();
+  const manualText = await rows.getByText("91% /",{exact:true}).last().boundingBox();
+  assert.ok(Math.abs(hint.y+hint.height/2-manualText.y-manualText.height/2)<3);
+  assert.equal(await page.evaluate(() => window.explanations.length), 2);
+  assert.doesNotMatch(await rows.innerText(), /按 Tab 解读结果|⌘E/);
+  const priorInput = await page.evaluate(() => window.keys.length);
+  await page.keyboard.press("Tab");
+  await root.getByText("使用率是 91%。", { exact: true }).waitFor();
+  assert.equal(await page.evaluate(() => window.keys.length), priorInput);
+  assert.deepEqual(await commentStyle(), style);
+  const answer = await note.boundingBox();
+  assert.ok(Math.abs(hint.x-answer.x)<2 && Math.abs(hint.y-answer.y)<2);
+  await page.keyboard.press("Tab");
+  assert.equal(await page.evaluate(() => window.explanations.length), 3);
+  assert.equal(await page.evaluate(() => window.keys.length), priorInput);
+  const manual = await page.evaluate(() => window.explanations.at(-1));
+  assert.equal(manual.text, "91% /");
+  assert.ok(!("question" in manual) && !("command" in manual));
+  await page.keyboard.press("Escape");
+  // Tab preserves the original question only for an untouched suggestion.
+  for (const suffix of ["", " -a"]) {
+    await page.keyboard.insertText("查看容器");
+    await assistant.press("Enter");
+    await enter.waitFor();
+    await page.keyboard.press("Tab");
+    await root.locator(".live-ai").waitFor({ state: "detached" });
+    if (suffix) await page.keyboard.insertText(suffix);
+    await page.waitForFunction(suffix => document.querySelector(".pane.current .xterm-rows")
+      .innerText.trim().endsWith("docker ps" + suffix), suffix);
+    await page.keyboard.press("Enter");
+    const previousCount = await page.evaluate(() => window.explanations.length);
+    await page.evaluate(() => window.finishStep(0, "running"));
+    if (suffix) {
+      await after.waitFor();
+      await page.waitForTimeout(180);
+      assert.equal(await page.evaluate(() => window.explanations.length), previousCount);
+      await page.keyboard.press("Tab");
+    }
+    await root.locator(".ai-result-text").waitFor();
+    const result = await page.evaluate(() => window.explanations.at(-1));
+    assert.equal(result.question, suffix ? undefined : "查看容器");
+    assert.equal(result.command, suffix ? undefined : "docker ps");
+    await page.keyboard.press("Escape");
+    if (!suffix) {
+      await page.evaluate(() => window.announce());
+      await after.click();
+      await root.locator(".ai-result-text").waitFor();
+      const fresh = await page.evaluate(() => window.explanations.at(-1));
+      assert.ok(!("question" in fresh) && !("command" in fresh));
+      await page.keyboard.press("Escape");
+    }
+  }
+  // Natural-language request -> original command -> output action after
+  // the last result, even if there is an extra blank line before the prompt.
+  const count = await page.evaluate(() => window.explanations.length);
+  await page.keyboard.insertText("当前本地 ip");
+  await assistant.press("Enter");
+  await enter.waitFor();
+  assert.equal(await suggestion.innerText(), "ipconfig getifaddr en0");
+  await page.keyboard.press("Enter");
+  await page.evaluate(() => window.finishStep(0, "192.0.2.37\r\n"));
+  await note.waitFor();
+  // xterm can render each colored digit in its own span. The containing
+  // div spans the whole row, so only measure the text inside it.
+  const address = await rows.getByText("192.0.2.37", { exact: true }).last().evaluate(el => {
+    const range = document.createRange();
+    range.selectNodeContents(el);
+    const { x, y, width, height } = range.getBoundingClientRect();
+    return { x, y, width, height };
+  });
+  await root.getByText("IPv4 地址是 192.0.2.37。", { exact: true }).waitFor();
+  assert.match(await note.getAttribute("title"), /当前本地 ip.*本地解读/);
+  const inline = await note.boundingBox();
+  assert.ok(Math.abs(inline.y + inline.height / 2 - address.y - address.height / 2) < 3);
+  assert.ok(inline.x >= address.x + address.width);
+  assert.equal(await page.evaluate(() => window.explanations.length), count);
+  assert.ok(await root.locator(".xterm-helper-textarea").evaluate(el => document.activeElement === el));
+  const beforeTyping = await page.evaluate(() => window.keys.length);
+  await page.keyboard.type("ifconfig");
+  await note.waitFor({ state: "detached" });
+  assert.equal(await page.evaluate(start => window.keys.slice(start).join(""), beforeTyping), "ifconfig");
+  await page.keyboard.press("Enter");
+  await page.evaluate(() => window.finishStep(0, "en0:\r\ninet 192.0.2.38 netmask 0xffffff00"));
+  await after.waitFor();
+  await page.keyboard.press("Tab");
+  await root.getByText("接口地址为 192.0.2.38。", { exact: true }).waitFor();
+  const calls = await page.evaluate(() => window.explanations);
+  assert.equal(calls.length, count + 1);
+  assert.equal(calls.at(-1).text, "en0:\ninet [IPv4_1] netmask 0xffffff00");
+  assert.doesNotMatch(JSON.stringify(calls), /192\.0\.2\.3[78]/);
+  const beforeReturn = await page.evaluate(() => window.keys.length);
+  await page.keyboard.press("Enter");
+  await note.waitFor({ state: "detached" });
+  assert.equal(await page.evaluate(() => window.keys.length), beforeReturn);
+  // Dismiss a command explanation on the terminal margin. It behaves like
+  // the close icon even when the command could otherwise run on Return.
+  const sent = await page.evaluate(() => window.keys.length);
+  // A new natural-language question can start directly from a result note.
+  await after.click();
+  await note.waitFor();
+  await page.keyboard.insertText("查看容器");
+  await note.waitFor({ state: "detached" });
+  assert.equal(await assistant.inputValue(), "查看容器");
+  await assistant.press("Enter");
+  await enter.waitFor();
+  await page.evaluate(() => { window.explainNow = undefined; });
+  await before.click();
+  await page.waitForFunction(() => !!window.explainNow);
+  await page.evaluate(() => window.explainNow());
+  await detail.waitFor();
+  const terminal = await root.locator(".live-screen").boundingBox();
+  await page.mouse.click(terminal.x + 4, terminal.y + terminal.height - 4);
+  await root.locator(".live-ai").waitFor({ state: "detached" });
+  assert.equal(await page.evaluate(() => window.keys.length), sent);
+  assert.ok(await root.locator(".xterm-helper-textarea").evaluate(el => document.activeElement === el));
+
+  // A recalled line reached the shell without going through questionDraft.
+  // Only this user's Enter and a matching failure may recover the question.
+  const recalled = async (line, code, message) => {
+    await page.evaluate(line => window.recall(line), line);
+    await page.waitForFunction(line => document.querySelector(".pane.current .xterm-rows")
+      .innerText.trim().endsWith(line), line);
+    await page.keyboard.press("Enter");
+    await page.evaluate(([code, message]) => window.finishStep(code, message), [code, message]);
+    await page.waitForTimeout(260);
+  };
+  const base = await page.evaluate(() => window.asks.length);
+  const memory = "占用了多少内存";
+  const failure = "zsh: command not found: " + memory;
+  await recalled(memory, 127, failure);
+  assert.equal(await page.evaluate(() => window.asks.length), base);
+  await page.evaluate(() => { window.diagnostics = true; window.announce(); });
+  await root.getByText("自动诊断", { exact: true }).waitFor();
+  await recalled(memory, 0, failure);
+  await recalled("密码占用了多少内存", 127, failure);
+  await page.evaluate(msg => window.finishStep(127, msg), failure);
+  await page.waitForTimeout(240);
+  assert.equal(await page.evaluate(() => window.asks.length), base);
+  const beforeFallback = await page.evaluate(() => window.keys.length);
+  await recalled(memory, 127, failure);
+  await enter.waitFor();
+  const fallback = await page.evaluate(() => window.asks.at(-1));
+  assert.equal(fallback.automatic, true);
+  assert.equal(fallback.revision, "v1");
+  assert.match(fallback.question, /127.*查询内存占用/);
+  assert.doesNotMatch(fallback.question, /占用了多少内存|zsh|private-mac/);
+  assert.equal(await page.evaluate(() => window.asks.length), base + 1);
+  assert.equal(await suggestion.innerText(), "vm_stat");
+  assert.deepEqual(await page.evaluate(i => window.keys.slice(i), beforeFallback), ["\r"]);
+  await page.keyboard.press("Enter");
+  assert.deepEqual(await page.evaluate(i => window.keys.slice(i), beforeFallback), ["\r", "\x1b[200~vm_stat\x1b[201~\r"]);
+  await page.evaluate(() => window.finishStep(0, "Pages active: 2048"));
+  await note.locator("strong").waitFor();
+  assert.equal(await page.evaluate(() => window.explanations.at(-1).question), "查询内存占用");
+});
+
+test("Mac file manager scopes typed paths, preview, edit and both drag directions to the displayed folders", async t => {
+  const page = await createPage(t);
+  await page.setViewportSize({ width: 1200, height: 720 });
+  await page.addInitScript(() => {
+    Object.defineProperty(navigator, "userAgent", { value: "Macintosh" });
+    window.isTauri = true;
+    window.operations = [];
+    const host = { id: "saved-id", revision: "v1", fingerprint: "",
+      profile: { alias: "杭州测试机", login: "tester", address: "test.invalid", port: 22, method: "password" } };
+    let ready = false;
+    const rows = (names, local) => names.map((name, i) => ({
+      name: name.replace(/\/$/, ""), kind: name.endsWith("/") ? "directory" : "file",
+      bytes: name.endsWith("/") ? null : [2483, 914, 4198460, 24352, 9580, 85723, 1129, 19142][i % 8],
+      modified: 1797305040 - i * 154000,
+      ...(local ? { token: "local-" + i } : {}),
+    }));
+    const root = rows(["Documents/", "Downloads/", "Projects/", "sites/", "README.md", ".login"], true);
+    const local = rows(["assets/", "config/", "scripts/", "api-server.jar", "app.py", "deploy.sh", "docker-compose.yml",
+      "nginx.conf", "README.md", "release.tar.gz", "部署说明.pdf", ".hidden"], true);
+    const remote = rows(["backups/", "current/", "logs/", "releases/", "shared/", "access.log", "app.conf", "server.py", "启动说明.txt"]);
+    window.__TAURI_INTERNALS__ = { transformCallback: () => 3, invoke: async (cmd, args) => {
+      if (cmd === "open_terminal") return { id: 1, tag: null };
+      if (cmd === "terminal_read") {
+        if (ready) return new Promise(() => {});
+        ready = true;
+        return { kind: "ready" };
+      }
+      if (cmd === "mac_hosts") return { kind: "hosts", hosts: [host], legacy: false };
+      if (cmd === "mac_open_files") return "session";
+      if (cmd === "watch_drops") { window.dropReceiver = args.receiver; return; }
+      if (cmd === "mac_local_files") {
+        const path = args.request.op === "choose" ? "@/" : args.request.path;
+        return { path, folder: "folder-id", entries: path === "~/" ? root : local };
+      }
+      if (cmd === "mac_list_files") {
+        const path = args.path ?? "/home/tester";
+        if (path === "/missing") throw "directory_unavailable";
+        return { path, entries: path.endsWith("/logs") ? rows(["today.log"]) : remote };
+      }
+      if (cmd === "mac_transfer") {
+        const r = args.request;
+        window.operations.push(structuredClone(r));
+        if (r.drop_token === "slow") return new Promise(resolve => { window.transferDone = resolve; });
+        if (r.op === "remote" && r.action.op === "rename") {
+          if (r.action.name === "app.conf") throw "destination_exists";
+          remote.find(row => row.name === r.entry.name).name = r.action.name;
+        }
+        if (r.action?.op === "delete") throw "cancelled";
+        return;
+      }
+      if (!["terminal_input", "close_terminal", "mac_close_files"].includes(cmd)) throw new Error(cmd);
+    }};
+  });
+  await visit(page, "http://zt.invalid", true);
+  await page.getByTitle("新建标签", { exact: true }).click();
+  const dialog = page.getByRole("dialog");
+  await dialog.getByRole("button", { name: "文件传送", exact: true }).click();
+  await dialog.getByRole("button", { name: "传送文件" }).click();
+  const files = page.locator(".file-manager");
+  const left = files.locator('[data-file-side=local]');
+  const right = files.locator('[data-file-side=remote]');
+  const entry = (pane, name) => pane.getByRole("button", { name, exact: true });
+  const local = left.getByLabel("本机地址栏");
+  const remote = right.getByLabel("远程地址栏");
+  const go = async (locator, text) => {
+    await locator.fill(text);
+    await locator.press("Enter");
+  };
+  const actions = () => page.evaluate(() => window.operations);
+  const click = (pane, title) => pane.getByTitle(title, { exact: true }).click();
+  await entry(left, "Projects").dblclick();
+  await entry(left, "app.py").waitFor();
+  assert.equal(await local.inputValue(), "~/Projects");
+  await go(local, "~/Projects/web-api/");
+  await go(remote, "/srv/web-api/");
+  await page.waitForFunction(() => [...document.querySelectorAll(".file-address input")].every(i => i.value.endsWith("web-api")));
+  await go(remote, "/missing");
+  await right.getByRole("alert").waitFor();
+  assert.equal(await remote.inputValue(), "/srv/web-api");
+  await click(right, "关闭提示");
+  await entry(right, "logs").dblclick();
+  await entry(right, "today.log").waitFor();
+  assert.equal(await remote.inputValue(), "/srv/web-api/logs");
+  await click(right, "上一级");
+  await entry(right, "access.log").dblclick();
+  await files.getByText(/已打开只读副本/).waitFor();
+  await entry(left, "app.py").dblclick();
+  assert.deepEqual((await actions()).map(a => [a.op, a.action.op]), [["remote", "preview"], ["local", "preview"]]);
+  assert.deepEqual((await actions())[1], { op: "local", token: "local-4", action: { op: "preview" } });
+  await click(files, "关闭提示");
+  const drag = async (source, target) => {
+    const box = await source.boundingBox();
+    const dest = await target.boundingBox();
+    await page.mouse.move(box.x + 32, box.y + box.height / 2);
+    await page.mouse.down();
+    await page.mouse.move(dest.x + dest.width / 2, dest.y + dest.height * 0.65, { steps: 7 });
+    await target.locator(".file-drop").waitFor();
+  };
+  if (process.env.ZT_FILES_SCREENSHOTS) {
+    await page.screenshot({ path: process.env.ZT_FILES_SCREENSHOTS + "/files.png" });
+  }
+  await drag(entry(left, "app.py"), right);
+  if (process.env.ZT_FILES_SCREENSHOTS) await page.screenshot({ path: process.env.ZT_FILES_SCREENSHOTS + "/drag.png" });
+  await page.mouse.up();
+  await files.getByText("已校验并上传文件").waitFor();
+  assert.deepEqual((await actions()).at(-1), { op: "upload", directory: "/srv/web-api", token: "local-4" });
+  await drag(entry(right, "access.log"), left);
+  await page.mouse.up();
+  await files.getByText("已校验并下载文件").waitFor();
+  assert.deepEqual((await actions()).at(-1), {
+    op: "download", source: "/srv/web-api/access.log", folder: "folder-id", bytes: 85723,
+  });
+  const external = async (pane, kind, token) => {
+    const box = await pane.boundingBox();
+    await page.evaluate(event => window.dropReceiver.onmessage(event),
+      { kind, token, x: box.x + 40, y: box.y + 210 });
+  };
+  await external(left, "drop", "bad-side");
+  await external(right, "drop", null);
+  await files.getByRole("alert").getByText(/每次从 Finder/).waitFor();
+  assert.equal((await actions()).length, 4);
+  await external(right, "hover");
+  await right.locator(".file-drop").waitFor();
+  await external(right, "drop", "once");
+  await files.getByText("已校验并上传文件").waitFor();
+  assert.deepEqual((await actions()).at(-1), { op: "upload", directory: "/srv/web-api", drop_token: "once" });
+  await entry(right, "server.py").click();
+  await click(right, "重命名选中项 · F2");
+  const name = right.getByLabel("新名称");
+  await name.fill("../outside");
+  assert.ok(await right.getByTitle("保存名称").isDisabled());
+  await go(name, "app.conf");
+  await files.getByRole("alert").getByText(/目标已存在/).waitFor();
+  await go(name, "worker.py");
+  await entry(right, "worker.py").click();
+  await click(right, "删除选中项");
+  await files.getByText("已取消操作").waitFor();
+  assert.equal((await actions()).at(-1).action.op, "delete");
+  await entry(right, "worker.py").waitFor();
+  await click(left, "选择本机目录");
+  await page.waitForFunction(() => document.querySelector('[aria-label="本机地址栏"]').value === "@/");
+  assert.equal(await remote.inputValue(), "/srv/web-api");
+  await entry(left, "app.py").press("F2");
+  await go(left.getByLabel("新名称"), "local.py");
+  assert.deepEqual((await actions()).at(-1), { op: "local", token: "local-4", action: { op: "rename", name: "local.py" } });
+  await entry(left, "app.py").click();
+  await click(left, "删除选中项");
+  await files.getByText("已取消操作").waitFor();
+  assert.deepEqual((await actions()).at(-1), { op: "local", token: "local-4", action: { op: "delete" } });
+  await page.setViewportSize({ width: 540, height: 400 });
+  for (const pane of [left, right]) assert.ok(await pane.evaluate(n => n.scrollWidth <= n.clientWidth));
+  if (process.env.ZT_FILES_SCREENSHOTS) await page.screenshot({ path: process.env.ZT_FILES_SCREENSHOTS + "/compact.png" });
+  await external(right, "drop", "slow");
+  await files.getByText(/正在上传/).waitFor();
+  await page.getByTitle("关闭 文件 · 杭州测试机", { exact: true }).click();
+  await dialog.getByText(/关闭可能中断文件操作/).waitFor();
+  await dialog.getByText("取消", { exact: true }).click();
+  await page.evaluate(() => window.transferDone());
+  await files.getByText("已校验并上传文件").waitFor();
+  await page.getByTitle("关闭 文件 · 杭州测试机", { exact: true }).click();
+  await files.waitFor({ state: "detached" });
+});
+
+test("Linux remote address submits only a directory request and preserves the native upload flow", async t => {
+  const page = await createPage(t);
+  await page.addInitScript(() => {
+    Object.defineProperty(navigator, "userAgent", { value: "Linux" });
+    window.isTauri = true;
+    window.fileRequests = [];
+    const host = { id: "linux-id", revision: "version", fingerprint: "",
+      profile: { alias: "应用测试机", login: "ops", environment: "测试", address: "test.invalid", port: 22, method: "password" } };
+    let ready = false;
+    window.__TAURI_INTERNALS__ = { transformCallback: () => 5, invoke: async (cmd, args) => {
+      if (cmd === "open_terminal") return { id: 1, tag: null };
+      if (cmd === "terminal_read") {
+        if (ready) return new Promise(() => {});
+        ready = true;
+        return { kind: "ready" };
+      }
+      if (cmd === "watch_drops") { window.dropReceiver = args.receiver; return; }
+      if (cmd === "manage_hosts" && args.request.op === "list") return { kind: "hosts", hosts: [host] };
+      if (cmd === "manage_hosts" && args.request.op === "directory") {
+        window.fileRequests.push(args.request);
+        return { kind: "directory", path: args.request.path ?? "/home/ops", entries: [], truncated: false };
+      }
+      if (cmd === "desktop_transfer") { window.fileRequests.push(args.request); throw "cancelled"; }
+      if (!["terminal_input", "close_terminal", "terminal_history"].includes(cmd)) throw new Error(cmd);
+    }};
+  });
+  await visit(page, "http://zt.invalid", true);
+  await page.getByTitle("新建标签", { exact: true }).click();
+  const dialog = page.getByRole("dialog");
+  await dialog.getByRole("button", { name: "文件传送", exact: true }).click();
+  await dialog.getByRole("button", { name: "传送文件" }).click();
+  const files = page.locator(".linux-files");
+  const input = files.getByLabel("远程地址栏");
+  await files.getByText("目录为空").waitFor();
+  await input.fill("/srv/临时 文件/");
+  await input.press("Enter");
+  await page.waitForFunction(() => window.fileRequests.length === 2);
+  const target = { host_id: "linux-id", revision: "version" };
+  assert.deepEqual(await page.evaluate(() => window.fileRequests.at(-1)), { op: "directory", target, path: "/srv/临时 文件", after: undefined });
+  await input.fill("/wrong");
+  await input.press("Escape");
+  assert.equal(await input.inputValue(), "/srv/临时 文件");
+  const { x, y } = await files.boundingBox();
+  await page.evaluate(p => window.dropReceiver.onmessage(p), { kind: "drop", token: "ticket", x: x + 40, y: y + 100 });
+  await files.getByText("已取消操作。").waitFor();
+  assert.deepEqual(await page.evaluate(() => window.fileRequests.at(-1)),
+    { op: "upload", target, directory: "/srv/临时 文件", drop_token: "ticket" });
+});
+
+async function databasePage(t) {
+  const page = await createPage(t);
+  await page.setViewportSize({width:1120,height:720});
+  await page.addInitScript(() => {
+    Object.defineProperty(navigator,"userAgent",{value:"Macintosh"});
+    window.isTauri = true;
+    window.calls = [];
+    const catalog = {
+      databases:["app","empty"],
+      relations:["accounts","orders","products","shipments","recent_orders"].map(name=>({
+        schema:"public",name,view:name==="recent_orders"
+      })),more:false,
+    };
+    const fields=["id","customer","status","total","created_at"].map((name,i)=>({
+      name,kind:["bigint","varchar","varchar","decimal","timestamp"][i],nullable:i>0,
+      primary:i===0,generated:false,default:null,
+    }));
+    const grid={columns:fields.map(f=>f.name),rows:Array.from({length:18},(_,i)=>[
+      String(23001+i),["云杉书店","北海工作室","星河设计","木棉咖啡","白鹭科技"][i%5],
+      ["已发货","已完成","待支付"][i%3],i===2?null:((i+1)*116.1).toFixed(2),"2026-12-15 10:"+(10+i)+":25",
+    ]),more:false,binary:false,affected:0};
+    const ready = new Set();
+    window.opened = [];
+    window.released = [];
+    let stop, session = 0;
+    window.__TAURI_INTERNALS__={invoke:async(cmd,{request:r,id,target}={})=>{
+      if(cmd==="open_terminal")return {id:window.opened.push(target),tag:null};
+      if(cmd==="close_terminal")return window.released.push(id);
+      if(cmd==="terminal_read"){
+        if(ready.has(id))return new Promise(()=>{});
+        ready.add(id);
+        return {kind:"ready"};
+      }
+      if(cmd==="mac_hosts")return {kind:"hosts",hosts:[{id:"local",revision:"rev",profile:{alias:"开发机"}}]};
+      if(cmd!=="database_request")return;
+      window.calls.push(r);
+      if(r.op==="list")return [];
+      if(r.op==="connect")return {id:"session-"+(++session),profile:r.profile,catalog};
+      if(r.op==="stop")return stop?.("已请求停止。");
+      const job=r.job;
+      if(!job)return;
+      if(job.kind==="catalog")return r.database==="empty"?{...catalog,relations:[]}:catalog;
+      if(job.kind==="data")return {grid:structuredClone(grid),schema:{fields,editable:true,qualified:'"public"."orders"'}};
+      if(job.kind==="apply"){
+        if(window.conflict)throw "行已被修改，已中止本次提交。";
+        grid.rows[0][1]=job.edits[0].values[0].value;
+        return {message:"已提交 1 行。"};
+      }
+      if(job.kind==="sql"){
+        if(job.text==="select slow()")return new Promise((_,reject)=>{stop=reject;});
+        return {grid,token:"last"};
+      }
+      return {message:"完成 "+job.kind};
+    }};
+  });
+  await visit(page,"http://zt.invalid",true);
+  await page.locator(".live-footer").getByText("已连接").waitFor();
+  return page;
+}
+
+test("live database connects in the desktop, reviews row edits, runs SQL and scopes writes", async t => {
+  const page = await databasePage(t);
+  const images = process.env.ZT_DB_SCREENSHOTS;
+  const button=name=>page.getByRole("button",{name,exact:true});
+  const title=name=>page.getByTitle(name,{exact:true});
+  await title("新建标签").click();
+  await button("数据库管理").click();
+  await page.getByText("真实数据库",{exact:true}).waitFor();
+  await button("PostgreSQL").click();
+  assert.equal(await page.getByLabel("端口",{exact:true}).inputValue(),"5432");
+  await page.getByLabel("连接名称").fill("订单服务");
+  await page.getByLabel("数据库名").fill("app");
+  await page.getByLabel("用户名").fill("operator");
+  await page.getByLabel("连接方式").selectOption("local");
+  assert.equal(await page.locator('.db-connect input[type="password"]').count(),0);
+  if(images)await page.screenshot({path:images+"/connection.png",animations:"disabled"});
+  await button("连接数据库").click();
+  await button("orders").click();
+  const table=page.getByRole("table",{name:"表数据"});
+  await table.waitFor();
+  const calls=()=>page.evaluate(()=>window.calls);
+  assert.deepEqual((await calls()).find(r=>r.op==="connect").profile.tunnel,{host_id:"local",revision:"rev"});
+  assert.deepEqual((await calls()).at(-1).job.table,{schema:"public",name:"orders"});
+  assert.equal(await title("新增行").count(),0);
+  await button("结构").click();
+  await page.getByRole("table",{name:"表结构"}).waitFor();
+  await button("数据").click();
+  await button("只读 · 开启写入").click();
+  await title("新增行").waitFor();
+  await page.mouse.move(10,10);
+  if(images)await page.screenshot({path:images+"/database.png", animations:"disabled"});
+  await page.setViewportSize({width:540,height:580});
+  await page.locator(".db-live.compact").waitFor();
+  const identity = page.getByRole("group", { name: "当前数据库连接" });
+  for (const value of ["订单服务", "app", "public.orders", "operator@127.0.0.1:5432"]) {
+    await identity.getByText(value, { exact: true }).waitFor();
+  }
+  await button("已开启写入").waitFor();
+  if(images)await page.screenshot({path:images+"/narrow.png", animations:"disabled"});
+  await page.setViewportSize({width:1120,height:720});
+  await table.getByText("云杉书店").first().dblclick();
+  await page.getByLabel("customer",{exact:true}).fill("青山书店");
+  const closeTab = title("关闭 数据库管理");
+  const guard = page.getByRole("dialog", {name: "关闭标签？"});
+  await closeTab.click();
+  await guard.getByText(/尚未加入待提交/).waitFor();
+  await page.keyboard.press("Escape");
+  assert.equal(await page.getByLabel("customer", {exact:true}).inputValue(), "青山书店");
+  await button("加入待提交").click();
+  assert.ok(await button("SQL").isDisabled());
+  await closeTab.click();
+  await guard.getByText(/订单服务.*app.*public.orders.*1 行待提交/).waitFor();
+  if(images)await page.screenshot({path:images+"/pending-close.png",animations:"disabled"});
+  await guard.getByText("取消", { exact: true }).click();
+  await page.getByRole("button", {name:"本地 zsh",exact:true}).click();
+  const dbTab = page.locator(".tab-name").filter({hasText:"数据库管理"});
+  await dbTab.click({ button: "middle" });
+  await guard.getByText(/1 行待提交/).waitFor();
+  await page.keyboard.press("Escape");
+  await guard.waitFor({state:"detached"});
+  await page.evaluate(() => window.requestClose(41));
+  const windowGuard = page.getByRole("dialog", {name: "关闭窗口？"});
+  await windowGuard.getByText(/1 行待提交/).waitFor();
+  await windowGuard.getByText("取消", {exact:true}).click();
+  assert.deepEqual(await page.evaluate(() => window.closeReplies), [{ticket:41,proceed:false}]);
+  assert.equal((await calls()).some(r=>r.op==="close"||r.job?.kind==="apply"),false);
+  await dbTab.click();
+  await button("预览变更").click();
+  const review=page.getByRole("dialog",{name:"核对变更"});
+  await review.getByText("青山书店").waitFor();
+  assert.equal((await calls()).some(r=>r.job?.kind==="apply"),false);
+  await page.evaluate(()=>{window.conflict=true;});
+  await button("确认提交").click();
+  await page.getByText(/行已被修改/).waitFor();
+  await page.evaluate(()=>{window.conflict=false;});
+  await button("预览变更").click();
+  await button("确认提交").click();
+  await page.getByText(/已提交 1 行/).waitFor();
+  assert.deepEqual((await calls()).find(r=>r.job?.kind==="apply").job.edits[0].values,[{index:1,value:"青山书店"}]);
+  await title("新增行").click();
+  await page.getByLabel("id",{exact:true}).fill("9007199254740993");
+  await button("加入待提交").click();
+  await table.getByText("青山书店").click();
+  await title("删除行").click();
+  await page.getByText("2 行待提交").waitFor();
+  await button("撤销全部").click();
+  for(const [label,kind] of [["导入 CSV","import"],["导出整表","export"],["备份","backup"]]){
+    await button(label).click();
+    await page.getByText("完成 "+kind,{exact:true}).waitFor();
+  }
+  await button("SQL").click();
+  const sql=page.getByLabel("SQL 编辑器");
+  await sql.fill('SELECT 1;\nSELECT * FROM "public"."orders" LIMIT 100;');
+  await closeTab.click();
+  await guard.getByText(/SQL 草稿/).waitFor();
+  assert.doesNotMatch(await guard.innerText(), /SELECT/);
+  await guard.getByText("取消", {exact:true}).click();
+  assert.equal(await sql.inputValue(), 'SELECT 1;\nSELECT * FROM "public"."orders" LIMIT 100;');
+  await sql.evaluate(e=>e.setSelectionRange(10,e.value.length));
+  await sql.press("Meta+Enter");
+  await page.getByRole("table",{name:"查询结果"}).waitFor();
+  assert.deepEqual((await calls()).find(r=>r.job?.kind==="sql").job,{kind:"sql",text:'SELECT * FROM "public"."orders" LIMIT 100;',write:true});
+  if(images)await page.screenshot({path:images+"/query.png", animations:"disabled"});
+  await button("导出结果").click();
+  await page.getByText("完成 export_result").waitFor();
+  assert.equal((await calls()).filter(r=>r.job?.kind==="sql").length,1);
+  await sql.fill("select slow()");
+  await sql.press("Control+Enter");
+  await closeTab.click();
+  await guard.getByText(/正在执行 SQL/).waitFor();
+  await page.keyboard.press("Escape");
+  await button("停止").click();
+  await page.getByText(/已请求停止/).waitFor();
+  await page.getByLabel("切换数据库",{exact:true}).selectOption("empty");
+  await button("只读 · 开启写入").waitFor();
+  await identity.getByText("empty", {exact:true}).waitFor();
+  assert.doesNotMatch(await identity.innerText(),/public.orders/);
+  assert.ok(await button("恢复").isDisabled());
+  await button("只读 · 开启写入").click();
+  await button("恢复").click();
+  await page.getByText("完成 restore").waitFor();
+  await page.setViewportSize({width:540,height:580});
+  await page.locator(".db-live.compact").waitFor();
+  await title("切换对象树").click();
+  await title("断开连接").click();
+  await button("连接数据库").waitFor();
+  assert.ok((await calls()).some(r=>r.op==="close"));
+});
+
+async function menu(page, choice) {
+  await page.getByTitle("工作区菜单").click();
+  await page.locator(".menu-popup").getByText(choice, { exact: true }).click();
+}
+
+async function openTestDatabase(page, name, database, user) {
+  await page.getByTitle("新建标签", { exact: true }).click();
+  await page.getByRole("dialog").getByRole("button", { name: "数据库管理", exact: true }).click();
+  const pane = page.locator(".pane.current");
+  await pane.getByRole("button", {name:"PostgreSQL"}).click();
+  await pane.getByLabel("连接名称").fill(name);
+  await pane.getByLabel("数据库名").fill(database);
+  await pane.getByLabel("用户名").fill(user);
+  await pane.getByRole("button", {name:"连接数据库"}).click();
+  await pane.getByRole("button", {name:"orders", exact:true}).click();
+  await pane.getByRole("table", {name:"表数据"}).waitFor();
+}
+
+test("two narrow panes retain separate database identities and discarding a pending batch never applies it", async t => {
+  const page = await databasePage(t);
+  await openTestDatabase(page, "订单生产", "sales", "operator");
+  await page.getByText("只读 · 开启写入", {exact:true}).click();
+  await page.getByTitle("新增行", {exact:true}).click();
+  await page.getByLabel("id", {exact:true}).fill("500");
+  await page.getByText("加入待提交", {exact:true}).click();
+  await openTestDatabase(page, "订单测试", "stage", "reader");
+  await menu(page, "向右分屏");
+  const production = page.getByRole("region", {name:"数据库管理",exact:true});
+  const staging = page.getByRole("region", {name:"数据库管理 · 2",exact:true});
+  for (const width of [1080, 600]) {
+    await page.setViewportSize({width, height:680});
+    for (const [pane, alias, database, login, mode] of [
+      [production,"订单生产","sales","operator","已开启写入"],
+      [staging,"订单测试","stage","reader","只读 · 开启写入"],
+    ]) {
+      await pane.locator(".db-live.compact").waitFor();
+      const identity = pane.locator(".db-identity");
+      for (const value of [alias, database, "public.orders", login+"@127.0.0.1:5432"]) {
+        const item = identity.getByText(value, {exact:true});
+        await item.waitFor();
+        assert.ok(await item.evaluate(el => el.clientWidth > 0 && el.scrollWidth <= el.clientWidth));
+      }
+      assert.ok(await pane.getByText(mode,{exact:true}).isVisible());
+      assert.equal(await pane.locator(".db-explorer").isVisible(), false);
+    }
+    if (process.env.ZT_DB_SCREENSHOTS) {
+      await page.screenshot({path:process.env.ZT_DB_SCREENSHOTS+"/split-"+width+".png", animations:"disabled"});
+    }
+  }
+  await page.getByTitle("关闭 数据库管理",{exact:true}).click();
+  const warning = page.getByRole("dialog", {name:"关闭标签？"});
+  assert.match(await warning.innerText(), /订单生产.*sales/);
+  assert.doesNotMatch(await warning.innerText(), /订单测试|stage/);
+  await warning.getByText("仍然关闭标签").click();
+  await production.waitFor({state:"detached"});
+  await page.waitForFunction(() => window.calls.some(r => r.op==="close"));
+  assert.deepEqual(await page.evaluate(() => window.calls.filter(r => r.op==="close" || r.job?.kind==="apply")),
+    [{op:"close", id:"session-1"}]);
+  await staging.getByText("只读 · 开启写入", {exact:true}).waitFor();
+  await page.evaluate(() => window.requestClose(2));
+  assert.deepEqual(await page.evaluate(() => window.closeReplies), [{ticket:2,proceed:true}]);
+});
+
+test("splitting a lone real database by menu or drag opens one fresh local PTY, never a demo", async t => {
+  const page = await databasePage(t);
+  await openTestDatabase(page,"订单服务","app","operator");
+  const close = page.getByTitle("关闭 本地 zsh", {exact:true});
+  await close.click();
+  const db = page.locator(".db-live");
+  const terminal = page.locator(".live-screen");
+  for (const [i, mode] of ["向右分屏","向下分屏","拖动"].entries()) {
+    assert.equal(await page.locator(".tab-name").count(),1);
+    if (mode === "拖动") {
+      const box = await db.boundingBox();
+      const tab = await page.locator(".tab-name").boundingBox();
+      await page.mouse.move(tab.x + 16, tab.y + 15);
+      await page.mouse.down();
+      await page.mouse.move(box.x + 20, box.y + 200, { steps: 8 });
+      await page.locator(".drop-zone.left").waitFor();
+      await page.mouse.up();
+    } else await menu(page,mode);
+    await page.locator(".live-footer").getByText("已连接").waitFor();
+    assert.equal(await terminal.count(),1);
+    assert.equal(await page.locator(".pane:visible").count(),2);
+    assert.doesNotMatch(await page.locator(".tabs").innerText(), /演示/);
+    assert.equal(await page.locator(".metrics").count(),0);
+    assert.deepEqual(await page.evaluate(() => window.opened),Array(i+2).fill(null));
+    const a = await db.boundingBox();
+    const b = await terminal.boundingBox();
+    assert.ok(mode==="向下分屏" ? b.y>a.y : b.x>a.x);
+    await close.click();
+    await terminal.waitFor({state:"detached"});
+    await db.getByText("public.orders",{exact:true}).waitFor();
+  }
+  assert.deepEqual(await page.evaluate(() => window.released),[1,2,3,4]);
+  assert.equal(await page.evaluate(() => window.calls.filter(r=>r.op==="connect").length),1);
+  await menu(page,"操作手册");
+  await page.getByText("服务器健康巡检",{exact:true}).click();
+  await page.getByText("运行 3 步",{exact:true}).click();
+  const sample = page.getByRole("dialog",{name:"演示任务详情"});
+  await sample.waitFor();
+  assert.equal(await sample.getByText("打开会话").count(),0);
+  assert.equal(await page.locator(".tab-name").count(),2);
+  assert.equal(await page.locator(".metrics, .live-screen").count(),0);
+  assert.equal(await page.evaluate(() => window.opened.length),4);
+});
+
+for (const [agent, shortcut, label] of [
+  ["Macintosh", "Meta+k", "⌘ K"],
+  ["Linux", "Control+Shift+t", "Ctrl Shift T"],
+  ["Windows NT 10.0", "Control+Shift+t", "Ctrl Shift T"],
+]) {
+  test(agent + " opens the new tab chooser from xterm and leaves Ctrl+K with the shell", async t => {
+    const page = await createPage(t);
+    await page.addInitScript(agent => {
+      Object.defineProperty(navigator, "userAgent", {value:agent});
+      window.isTauri = true;
+      window.input = [];
+      let ready = false;
+      window.__TAURI_INTERNALS__ = {invoke:async(cmd, {frame}={}) => {
+        if (cmd==="open_terminal") return {id:1, tag:null};
+        if (cmd==="terminal_read") {
+          if (ready) return new Promise(()=>{});
+          ready = true;
+          return {kind:"ready"};
+        }
+        if (cmd==="terminal_input" && frame.op==="data") window.input.push(...frame.bytes);
+        if (cmd==="mac_model") return {kind:"settings", diagnostics:false};
+        if (cmd==="mac_hosts" || cmd==="manage_hosts") return {kind:"hosts",hosts:[]};
+      }};
+    },agent);
+    const windows = agent.startsWith("Windows");
+    await visit(page, windows ? "http://tauri.localhost" : "http://zt.invalid", !windows);
+    await page.locator(".live-footer").getByText("已连接").waitFor();
+    const chooser = page.getByRole("dialog",{name:"新建标签"});
+    await page.locator(".xterm-helper-textarea").focus();
+    await page.keyboard.press("Control+k");
+    await page.waitForFunction(() => window.input.length > 0);
+    assert.equal(await chooser.count(),0);
+    await page.keyboard.press(shortcut);
+    await chooser.waitFor();
+    assert.equal(await page.locator(".tab-name").count(),1);
+    await page.keyboard.press("Escape");
+    await chooser.waitFor({state:"detached"});
+    assert.deepEqual(await page.evaluate(()=>window.input),[11]);
+    await page.waitForFunction(()=>document.activeElement?.classList.contains("xterm-helper-textarea"));
+    await page.keyboard.press("Enter");
+    await page.waitForFunction(()=>window.input.length>1);
+    assert.deepEqual(await page.evaluate(()=>window.input),[11,13]);
+    await page.getByTitle("工作区菜单").click();
+    assert.equal(await page.locator(".menu-popup button").filter({hasText:"新建标签"}).locator("kbd").innerText(),label);
+    await page.locator(".menu-popup").getByText("帮助",{exact:true}).click();
+    assert.equal(await page.locator(".key-row").filter({hasText:"新建标签"}).locator("kbd").innerText(),label);
+  });
+}
+
+for (const shell of ["Bash", "zsh"]) {
+  test(shell + " protects pending input, foreground commands and alternate screens without blocking idle close", async t => {
+    const page = await createPage(t);
+    await page.addInitScript(shell => {
+      Object.defineProperty(navigator, "userAgent", {value:shell==="zsh"?"Macintosh":"Linux"});
+      window.isTauri = true;
+      window.released = [];
+      window.keys = [];
+      const tag = "ab".repeat(16);
+      const osc = value => "\x1b]633;" + tag + ";" + value + "\x07";
+      const end = shell==="zsh" ? osc("D;0;user;home")+"dev% " : osc("D;0;2f")+"dev$ "+osc("A;2");
+      const start = shell==="zsh" ? osc("C") : osc("C;2");
+      const env = shell==="zsh" ? osc("E;macos;14.0;arm64;zsh;5.9") : "";
+      const data = text => ({kind:"data",bytes:[...new TextEncoder().encode(text)]});
+      const sessions = [];
+      window.sendFrame = (id, stage) => {
+        const session = sessions[id];
+        const content = {start, end, alt:"\x1b[?1049h", normal:"\x1b[?1049l"}[stage];
+        const frame = data(content + stage);
+        if (session.wait) { session.wait(frame); session.wait=undefined; }
+        else session.queue.push(frame);
+      };
+      window.__TAURI_INTERNALS__={invoke:async(cmd,{id,frame}={})=>{
+        if (cmd==="open_terminal") {
+          id = sessions.length;
+          sessions.push({queue:[{kind:"ready"},data(env+end)]});
+          return {id,tag};
+        }
+        if (cmd==="terminal_read") {
+          const session=sessions[id];
+          return session.queue.shift() ?? new Promise(resolve=>{session.wait=resolve;});
+        }
+        if (cmd==="terminal_input" && frame.op==="data") window.keys.push(id);
+        if (cmd==="close_terminal") window.released.push(id);
+        if (cmd==="mac_model") return {kind:"settings",diagnostics:false};
+        if (cmd==="mac_hosts" || cmd==="manage_hosts") return {kind:"hosts",hosts:[]};
+      }};
+    },shell);
+    await visit(page,"http://zt.invalid",true);
+    const pane = page.locator(".pane.current");
+    const ready = () => pane.locator(".xterm-rows").getByText(/dev[$%]/).first().waitFor();
+    const close = page.getByTitle("关闭 本地 "+shell,{exact:true});
+    const guard = page.getByRole("dialog",{name:"关闭标签？"});
+    const frame = async stage => {
+      await page.evaluate(stage=>window.sendFrame(0,stage),stage);
+      await pane.locator(".xterm-rows").getByText(new RegExp(stage)).first().waitFor();
+    };
+    await ready();
+    await pane.locator(".xterm-helper-textarea").focus();
+    await page.keyboard.insertText("sleep 120");
+    await page.keyboard.press("Enter");
+    await close.click(); // before the first echo
+    await guard.getByText(/本地命令可能仍在运行/).waitFor();
+    await page.keyboard.press(shell==="zsh" ? "Meta+k" : "Control+Shift+t");
+    assert.equal(await page.getByRole("dialog").count(),1);
+    await guard.getByText("取消",{exact:true}).click();
+    await page.waitForFunction(()=>document.activeElement?.classList.contains("xterm-helper-textarea"));
+    await frame("start");
+    await page.locator(".tab-name").click({button:"middle"});
+    await guard.waitFor();
+    await page.keyboard.press("Escape");
+    await page.getByTitle("新建标签",{exact:true}).click();
+    await page.getByRole("dialog").getByText("本地终端",{exact:true}).click();
+    await ready();
+    await page.evaluate(()=>window.requestClose(7));
+    const windowGuard = page.getByRole("dialog",{name:"关闭窗口？"});
+    await windowGuard.waitFor();
+    assert.equal(await windowGuard.locator(".close-warnings > div").count(),1);
+    await windowGuard.getByText("取消",{exact:true}).click();
+    assert.deepEqual(await page.evaluate(()=>window.released),[]);
+    assert.deepEqual(await page.evaluate(()=>window.closeReplies),[{ticket:7,proceed:false}]);
+    await page.getByTitle("关闭 本地 "+shell+" · 2",{exact:true}).click();
+    await page.waitForFunction(()=>window.released.length===1);
+    assert.deepEqual(await page.evaluate(()=>window.released),[1]);
+    await frame("end");
+    await page.evaluate(()=>window.requestClose(8));
+    assert.deepEqual(await page.evaluate(()=>window.closeReplies.at(-1)),{ticket:8,proceed:true});
+    await frame("alt");
+    await close.click();
+    await guard.waitFor();
+    await guard.getByText("仍然关闭标签").click();
+    await page.waitForFunction(()=>window.released.length===2);
+    assert.deepEqual(await page.evaluate(()=>window.released),[1,0]);
+    assert.deepEqual(await page.evaluate(()=>window.keys),[0,0]);
+  });
+}

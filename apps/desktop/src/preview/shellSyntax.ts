@@ -10,6 +10,11 @@ type Kind =
   | "number"
   | "path"
   | "comment"
+  | "address"
+  | "port"
+  | "pattern"
+  | "value"
+  | "unit"
   | "plain";
 export type ShellToken = { kind: Kind; text: string };
 
@@ -50,21 +55,33 @@ const groups = new Set([
   "apt",
   "brew",
   "ip",
-  "podman",
+  "podman", "docker-compose", "podman-compose", "apt-get", "dnf", "yum",
+  "pip3", "helm", "go", "rustup", "svn", "gh", "service", "firewall-cmd",
+  "launchctl", "pm2", "tmux", "conda", "aws", "gcloud", "ufw", "diskutil", "nvm",
 ]);
 const optionWithValue = new Map([
   ["sudo", new Set(["-u", "-g", "--user", "--group"])],
   ["env", new Set(["-u", "--unset", "-C", "--chdir"])],
   ["git", new Set(["-C", "-c", "--git-dir", "--work-tree"])],
-  ["docker", new Set(["-H", "--host", "--context", "--config"])],
+  ["docker", new Set(["-H", "-f", "--file", "-p", "--project-name", "--host", "--context", "--config"])],
   ["kubectl", new Set(["-n", "--namespace", "--context", "--kubeconfig"])],
+  ["ssh", new Set(["-p", "-i", "-F", "-o", "-J"])],
+  ["curl", new Set(["-o", "-H", "--header", "-X", "--request"])],
+  ["journalctl", new Set(["-u", "--unit", "-n", "--lines"])],
 ]);
 const operators = new Set(["&&", "||", "|&", "|", ";", "&", "(", ")", "$("]);
 
+const nested = new Set(["docker", "podman", "git", "kubectl", "ip", "brew", "aws", "cargo"]);
+const namespaces = new Set(["compose", "container", "image", "network", "volume", "system", "builder",
+  "remote", "stash", "config", "service", "context", "stack", "buildx", "cluster", "rollout", "worktree", "addr", "link"]);
+
 function valueKind(word: string): Kind {
   if (/^\d+(?:\.\d+)?$/.test(word)) return "number";
-  if (/^(?:~|\.{1,2})$/.test(word) || word.includes("/")) return "path";
-  return "plain";
+  if (/^\d+(?:\.\d+)?(?:ms|[smhd]|[KMGT]i?B?|%)$/i.test(word)) return "unit";
+  if (/^(?:[a-z]+:\/\/|[^@\s/]+@[^@/]+|\d{1,3}(?:\.\d{1,3}){3}\b|\[[\da-f:]+\])|^[\w.-]+:\d+$/i.test(word)) return "address";
+  if (/[*?]|\[[^\]]+\]/.test(word)) return "pattern";
+  if (/^(?:~|\.{1,2})$|^[^=\s]*\.[a-z][\w.-]*$/i.test(word) || word.includes("/")) return "path";
+  return "value";
 }
 
 export function shellTokens(line: string): ShellToken[] {
@@ -73,6 +90,15 @@ export function shellTokens(line: string): ShellToken[] {
   const result: ShellToken[] = [];
   function emit(kind: Kind, text: string) {
     if (text) result.push({ kind, text });
+  }
+  function value(word: string) {
+    const port = /^((?:[\w.@-]+|\[[\da-f:]+\])):(\d{1,5})(\/.*)?$/i.exec(word);
+    if (port) {
+      emit(/^\d+$/.test(port[1]) ? "port" : "address", port[1]);
+      emit("operator", ":");
+      emit("port", port[2]);
+      if (port[3]) emit("path", port[3]);
+    } else emit(valueKind(word), word);
   }
   let expectCommand = true,
     newWord = true,
@@ -124,7 +150,7 @@ export function shellTokens(line: string): ShellToken[] {
       continue;
     }
     if (target || !first) {
-      emit(valueKind(word), word);
+      value(word);
       continue;
     }
     const assignment = word.match(/^([A-Za-z_]\w*)=/);
@@ -132,14 +158,14 @@ export function shellTokens(line: string): ShellToken[] {
       emit("variable", assignment[1]);
       emit("operator", "=");
       word = word.slice(assignment[0].length);
-      emit(valueKind(word), word);
+      value(word);
     } else if (options && /^--?\w/.test(word)) {
       const eq = word.indexOf("=");
       if (eq < 0) emit("option", word);
       else {
         emit("option", word.slice(0, eq));
         emit("operator", "=");
-        emit(valueKind(word.slice(eq + 1)), word.slice(eq + 1));
+        value(word.slice(eq + 1));
       }
       expectValue = optionWithValue.get(group)?.has(word) ?? false;
       if (!wrappers.has(group)) expectCommand = false;
@@ -162,9 +188,9 @@ export function shellTokens(line: string): ShellToken[] {
       options = true;
     } else if (groups.has(group)) {
       emit("subcommand", word);
-      if (!(group === "docker" && ["compose", "container", "image", "network", "volume"].includes(word)))
-        group = "";
-    } else emit(group === "cd" ? "path" : valueKind(word), word);
+      if (!(nested.has(group) && namespaces.has(word))) group = "";
+    } else if (group === "cd") emit("path", word);
+    else value(word);
   }
   return result;
 }

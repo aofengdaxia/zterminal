@@ -4,13 +4,13 @@ export const apiFormats = {
   messages: { name: "Anthropic Messages", path: "/messages" },
 };
 export type ApiFormat = keyof typeof apiFormats;
-// The preview stores one global model. Only the demo code state can enter this object.
+// The preview stores one global model. "demo" means a nonblank test value was supplied.
 export type ModelSettings = {
   provider: string;
   format: ApiFormat;
   baseUrl: string;
   model: string;
-  keyRef: "demo" | "none" | "pending";
+  keyRef: "demo" | "none" | "pending" | "configured";
 };
 
 function preset(
@@ -114,7 +114,7 @@ export function checkModel(profile: ModelSettings) {
   if ("error" in endpoint) errors.baseUrl = endpoint.error;
   const local = "local" in endpoint && endpoint.local;
   if (profile.keyRef === "pending" || (!local && profile.keyRef === "none"))
-    errors.keyRef = "请手动输入演示码 demo。";
+    errors.keyRef = "请输入或粘贴非空的测试密钥。";
   if (!profile.model.trim() || /\s/.test(profile.model.trim()))
     errors.model = "请填写不含空格的模型 ID。";
   return {

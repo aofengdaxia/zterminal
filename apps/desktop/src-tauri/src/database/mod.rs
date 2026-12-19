@@ -1,0 +1,463 @@
+//! Native database sessions are scoped to the packaged window, separate from the AI.
+mod driver;
+mod files;
+mod native;
+mod profiles;
+mod tables;
+#[cfg(test)]
+mod tests;
+
+use driver::Db;
+use profiles::{Profile, Record, Saved, Store};
+use serde::{Deserialize, Serialize};
+type Error = String;
+type Result<T> = std::result::Result<T, Error>;
+
+#[derive(Clone, Copy, Serialize, Deserialize, PartialEq, Debug)]
+#[serde(rename_all = "lowercase")]
+pub enum Engine {
+    Postgres,
+    Mysql,
+}
+
+use serde_json::{Value, json};
+use std::{
+    collections::HashMap,
+    sync::{
+        Arc, Mutex,
+        atomic::{AtomicU64, Ordering},
+    },
+    time::Duration,
+};
+use tables::{Edit, Page, Table};
+use tauri::{Manager, State, WebviewWindow};
+use tokio::{sync::oneshot, time::timeout};
+
+#[derive(Deserialize)]
+#[serde(tag = "op", rename_all = "snake_case", deny_unknown_fields)]
+pub enum Request {
+    List {},
+    Connect {
+        profile: Profile,
+        save: bool,
+    },
+    Open {
+        key: String,
+    },
+    Forget {
+        key: String,
+    },
+    Write {
+        id: String,
+        database: String,
+        enable: bool,
+    },
+    Run {
+        id: String,
+        database: String,
+        job: Job,
+    },
+    Stop {
+        id: String,
+    },
+    Close {
+        id: String,
+    },
+}
+#[derive(Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
+pub enum Job {
+    Catalog {},
+    Data {
+        table: Table,
+        page: Page,
+    },
+    Sql {
+        text: String,
+        write: bool,
+    },
+    Apply {
+        table: Table,
+        fields: Vec<String>,
+        edits: Vec<Edit>,
+    },
+    ExportResult {
+        token: String,
+    },
+    Export {
+        table: Table,
+    },
+    Import {
+        table: Table,
+    },
+    Backup {},
+    Restore {},
+}
+impl Job {
+    fn writes(&self) -> bool {
+        matches!(
+            self,
+            Self::Apply { .. }
+                | Self::Sql { write: true, .. }
+                | Self::Import { .. }
+                | Self::Restore {}
+        )
+    }
+}
+
+struct QueryResult {
+    database: String,
+    token: String,
+    grid: driver::Grid,
+}
+struct Session {
+    result: Mutex<Option<Arc<QueryResult>>>,
+    record: Record,
+    endpoint: Profile,
+    tunnel: Option<tokio::task::JoinHandle<()>>,
+    writable: Mutex<Option<String>>,
+    stop: Mutex<Option<oneshot::Sender<()>>>,
+    busy: tokio::sync::Mutex<()>,
+}
+impl Drop for Session {
+    fn drop(&mut self) {
+        if let Some(task) = &self.tunnel {
+            task.abort();
+        }
+    }
+}
+impl Session {
+    fn stop(&self) {
+        if let Ok(mut slot) = self.stop.lock()
+            && let Some(tx) = slot.take()
+        {
+            let _ = tx.send(());
+        }
+    }
+    fn check(&self, w: &WebviewWindow) -> Result<()> {
+        crate::packaged(w)?;
+        #[cfg(target_os = "macos")]
+        if let Some(ref ssh) = self.endpoint.tunnel {
+            crate::terminal::quick::bridge::database_target_current(
+                w,
+                &zterminal_protocol::terminal::Target {
+                    host_id: ssh.host_id.clone(),
+                    revision: ssh.revision.clone(),
+                },
+            )
+            .map_err(|_| "SSH 主机已变更，请重新连接。")?;
+        }
+        Ok(())
+    }
+    fn display(&self, database: &str) -> String {
+        let mut p = self.record.saved.profile.clone();
+        p.database = database.to_owned();
+        p.display()
+    }
+    async fn new(window: &WebviewWindow, record: Record) -> Result<(Self, tables::Catalog)> {
+        record.saved.profile.validate()?;
+        #[allow(unused_mut)]
+        let mut session = Self {
+            result: Mutex::default(),
+            endpoint: record.saved.profile.clone(),
+            record,
+            tunnel: None,
+            writable: Mutex::default(),
+            stop: Mutex::default(),
+            busy: tokio::sync::Mutex::new(()),
+        };
+        #[cfg(target_os = "macos")]
+        if let Some(ssh) = &session.endpoint.tunnel {
+            let (port, task) = crate::terminal::quick::bridge::database_tunnel(
+                window,
+                &zterminal_protocol::terminal::Target {
+                    host_id: ssh.host_id.clone(),
+                    revision: ssh.revision.clone(),
+                },
+                session.endpoint.host.clone(),
+                session.endpoint.port,
+            )
+            .await
+            .map_err(|_| "SSH 隧道连接失败，请检查主机身份、登录及端口转发权限。")?;
+            session.endpoint.host = "127.0.0.1".into();
+            session.endpoint.port = port;
+            session.tunnel = Some(task);
+        }
+        session.check(window)?;
+        let mut db = Db::open(&session.endpoint, &session.record.password).await?;
+        let data = timeout(Duration::from_secs(20), tables::catalog(&mut db))
+            .await
+            .map_err(|_| "读取数据库列表超时。")??;
+        Ok((session, data))
+    }
+    async fn run(
+        &self,
+        window: &WebviewWindow,
+        database: String,
+        job: Job,
+        stop: oneshot::Receiver<()>,
+    ) -> Result<Value> {
+        self.check(window)?;
+        let mut profile = self.endpoint.clone();
+        profile.database = database.clone();
+        profile.validate()?;
+        if job.writes() && self.writable.lock().map_err(|_| CLOSED)?.as_deref() != Some(&database) {
+            return Err("请先为当前数据库开启写入。".into());
+        }
+        let details = self.display(&database);
+        if let Job::Sql {
+            write: true,
+            ref text,
+        } = job
+        {
+            driver::statement(text, true)?;
+            native::confirm(
+                window,
+                "在写入模式下执行 SQL？",
+                format!(
+                    "{details}\n将立即执行选中的单条 SQL，结构变更可能无法撤销。\n{}{}",
+                    text.chars().take(600).collect::<String>(),
+                    if text.chars().nth(600).is_some() {
+                        "…\n仅展示前 600 个字符，请先在编辑器核对全文。"
+                    } else {
+                        ""
+                    }
+                ),
+                "执行 SQL",
+            )
+            .await?;
+        }
+        self.check(window)?;
+        let seconds = if matches!(job, Job::Data { .. } | Job::Sql { .. } | Job::Catalog {}) {
+            90
+        } else {
+            3600
+        };
+        let running = AtomicU64::new(0);
+        let op = async {
+            if let Job::ExportResult { token } = &job {
+                let result = self
+                    .result
+                    .lock()
+                    .map_err(|_| CLOSED)?
+                    .clone()
+                    .filter(|r| r.database == database && &r.token == token)
+                    .ok_or("结果已过期，请重新运行查询。")?;
+                return files::export_result(window, &result.grid).await;
+            }
+            if matches!(job, Job::Backup {} | Job::Restore {}) {
+                return files::archive(
+                    window,
+                    &profile,
+                    &self.record.password,
+                    &details,
+                    matches!(job, Job::Restore {}),
+                )
+                .await;
+            }
+            let mut db = Db::open(&profile, &self.record.password).await?;
+            if matches!(job, Job::Sql { .. } | Job::Data { .. } | Job::Export { .. }) {
+                running.store(db.server_id().await?, Ordering::Relaxed);
+            }
+            match job {
+                Job::Catalog {} => {
+                    let catalog = tables::catalog(&mut db).await?;
+                    let mut writable = self.writable.lock().map_err(|_| CLOSED)?;
+                    if writable.as_deref() != Some(&database) {
+                        *writable = None;
+                    }
+                    let mut result = self.result.lock().map_err(|_| CLOSED)?;
+                    if result.as_ref().is_some_and(|r| r.database != database) {
+                        *result = None;
+                    }
+                    Ok(json!(catalog))
+                }
+                Job::Data { table, page } => {
+                    db.read_only().await?;
+                    let schema = tables::describe(&mut db, &table).await?;
+                    let grid = db
+                        .rows(&schema.page(profile.engine, &page)?, page.limit.into())
+                        .await?;
+                    Ok(json!({"schema":schema,"grid":grid}))
+                }
+                Job::Sql { text, write } => {
+                    let grid = db.console(&text, write).await?;
+                    let token = profiles::id()?;
+                    let reply = json!({"grid":grid,"token":token});
+                    *self.result.lock().map_err(|_| CLOSED)? = Some(Arc::new(QueryResult {
+                        database,
+                        token,
+                        grid,
+                    }));
+                    Ok(reply)
+                }
+                Job::Apply {
+                    table,
+                    fields,
+                    edits,
+                } => {
+                    let total = tables::edit(&mut db, &table, &fields, &edits).await?;
+                    Ok(json!({"message":format!("已提交 {total} 行。")}))
+                }
+                Job::Export { table } => files::export(window, &mut db, &table).await,
+                Job::Import { table } => files::import(window, &mut db, &table, &details).await,
+                _ => unreachable!(),
+            }
+        };
+        // Keep the original connection alive while requesting cancellation on
+        // a second connection. Never accept a server session ID from the UI.
+        tokio::pin!(op);
+        let reason = tokio::select! {
+            result = &mut op => return result,
+            _ = tokio::time::sleep(Duration::from_secs(seconds)) => "操作超时",
+            _ = stop => "已请求停止",
+        };
+        let pid = running.load(Ordering::Relaxed);
+        if pid != 0 {
+            let _ = timeout(
+                Duration::from_secs(4),
+                driver::cancel(&profile, &self.record.password, pid),
+            )
+            .await;
+        }
+        Err(format!(
+            "{reason}。若执行了写入或恢复，请先刷新核对服务器上的结果。"
+        ))
+    }
+}
+const CLOSED: &str = "会话已关闭，请重新连接。";
+const BUSY: &str = "请等待当前数据库操作完成。";
+#[derive(Default)]
+pub struct Sessions(Mutex<HashMap<String, Arc<Session>>>);
+impl Sessions {
+    pub fn clear(&self) {
+        if let Ok(mut map) = self.0.lock() {
+            for (_, session) in map.drain() {
+                session.stop();
+            }
+        }
+    }
+    fn get(&self, id: &str) -> Result<Arc<Session>> {
+        self.0
+            .lock()
+            .map_err(|_| CLOSED)?
+            .get(id)
+            .cloned()
+            .ok_or_else(|| CLOSED.into())
+    }
+}
+
+#[tauri::command]
+pub async fn database_request(
+    window: WebviewWindow,
+    state: State<'_, Sessions>,
+    request: Request,
+) -> Result<Value> {
+    crate::packaged(&window)?;
+    let load = || {
+        let base = window
+            .path()
+            .app_data_dir()
+            .map_err(|_| "无法访问连接目录。")?;
+        Store::load(&base.join("database"))
+    };
+    let mut remember = false;
+    let record = match request {
+        Request::List {} => {
+            return Ok(json!(
+                load()?.records.iter().map(|r| &r.saved).collect::<Vec<_>>()
+            ));
+        }
+        Request::Connect { profile, save } => {
+            profile.validate()?;
+            remember = save;
+            let password = native::password(&window, &profile, save).await?;
+            Record {
+                saved: Saved {
+                    id: profiles::id()?,
+                    profile,
+                },
+                password,
+            }
+        }
+        Request::Open { key } => load()?
+            .records
+            .into_iter()
+            .find(|r| r.saved.id == key)
+            .ok_or("已保存的连接不存在。")?,
+        Request::Forget { key } => {
+            let detail = load()?.get(&key)?.saved.profile.display();
+            native::confirm(
+                &window,
+                "移除本机保存的连接？",
+                format!("{detail}\n只会移除本机登录信息，数据库内容保持不变。"),
+                "移除",
+            )
+            .await?;
+            let mut store = load()?;
+            store.records.retain(|r| r.saved.id != key);
+            store.persist()?;
+            return Ok(Value::Null);
+        }
+        Request::Close { id } => {
+            if let Some(session) = state.0.lock().map_err(|_| CLOSED)?.remove(&id) {
+                session.stop();
+            }
+            return Ok(Value::Null);
+        }
+        Request::Stop { id } => {
+            state.get(&id)?.stop();
+            return Ok(Value::Null);
+        }
+        Request::Write {
+            id,
+            database,
+            enable,
+        } => {
+            let session = state.get(&id)?;
+            let _guard = session.busy.try_lock().map_err(|_| BUSY)?;
+            if !profiles::valid_label(&database) {
+                return Err("库名无效。".into());
+            }
+            if enable {
+                let msg = format!(
+                    "{}\n此标签将允许写入，切换数据库或断开后恢复只读。手写 SQL 和恢复脚本能修改该账号有权访问的其他对象，请核对权限。",
+                    session.display(&database)
+                );
+                native::confirm(&window, "为此数据库开启写入？", msg, "开启写入").await?;
+            }
+            session.check(&window)?;
+            *session.writable.lock().map_err(|_| CLOSED)? = enable.then_some(database);
+            return Ok(Value::Null);
+        }
+        Request::Run { id, database, job } => {
+            let session = state.get(&id)?;
+            let _guard = session.busy.try_lock().map_err(|_| BUSY)?;
+            let (tx, rx) = oneshot::channel();
+            *session.stop.lock().map_err(|_| CLOSED)? = Some(tx);
+            state.get(&id)?;
+            let result = session.run(&window, database, job, rx).await;
+            session.stop.lock().map_err(|_| CLOSED)?.take();
+            return result;
+        }
+    };
+    let (session, catalog) = Session::new(&window, record).await?;
+    crate::packaged(&window)?;
+    if remember {
+        let mut store = load()?;
+        let r = &session.record;
+        store.records.push(Record {
+            saved: r.saved.clone(),
+            password: r.password.clone(),
+        });
+        store.persist()?;
+    }
+    let id = profiles::id()?;
+    let reply = json!({"id":id,"profile":session.record.saved.profile,"catalog":catalog});
+    let mut sessions = state.0.lock().map_err(|_| CLOSED)?;
+    if sessions.len() >= 16 {
+        return Err("最多同时打开 16 个数据库连接。".into());
+    }
+    sessions.insert(id, Arc::new(session));
+    Ok(reply)
+}

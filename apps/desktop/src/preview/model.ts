@@ -168,6 +168,7 @@ export type Task = {
 };
 export type Draft = { session: string; host: string; steps: Step[] };
 export type CommandRecord = {
+  code?: number;
   session?: string;
   time: number;
   cwd: string;
@@ -381,9 +382,9 @@ export function initial(host: Host, seedExamples = true): Session {
   }
   return session;
 }
-export const startDemo = (commandLog: CommandLog = {}): Demo => ({
+export const startDemo = (commandLog: CommandLog = {}, seedSessions = true): Demo => ({
   commandLog,
-  sessions: Object.fromEntries(hosts.map((host) => [host.id, initial(host)])),
+  sessions: seedSessions ? Object.fromEntries(hosts.map((host) => [host.id, initial(host)])) : {},
   files: {},
   tasks: [],
   drafts: {},

@@ -1,3 +1,5 @@
+import { liveDatabases } from "../database/client";
+import { newTabShortcut } from "../newTabShortcut";
 import { useEffect, useRef, useState } from "react";
 import {
   ArrowUpRight,
@@ -20,22 +22,23 @@ import {
   Plus,
   Rows2,
   Search,
+  Server,
   Settings,
   Signal,
   SquareTerminal,
   X,
 } from "lucide-react";
 import icon from "../../icon.svg";
-import { desktopAvailable } from "../service";
-import { AuthorizedHosts } from "../AuthorizedHosts";
 import { OwnerHosts } from "../OwnerHosts";
-import { ownerSupported } from "../owner";
+import { ownerSupported, localShell, localTerminalSupported, macHostsSupported, type SavedHost } from "../owner";
 import type { Host } from "./model";
 import type { Tab, ResourceKind, ToolKind, TabKind, Edge } from "./layout";
 import { Distro, Metric } from "./Visuals";
 import { DropPreview, type BeginDrag } from "./Docking";
 
 export const kindNames: Record<TabKind, string> = {
+  shell: "真实终端",
+  sftp: "文件传送",
   terminal: "终端",
   files: "文件",
   database: "数据库",
@@ -45,6 +48,8 @@ export const kindNames: Record<TabKind, string> = {
   help: "帮助",
 };
 const icons = {
+  shell: SquareTerminal,
+  sftp: FolderClosed,
   terminal: SquareTerminal,
   files: FolderClosed,
   database: Database,
@@ -53,14 +58,14 @@ const icons = {
   settings: Settings,
   help: CircleHelp,
 };
-const kinds: ResourceKind[] = ["terminal", "files", "database"];
 const tools: ToolKind[] = ["books", "tasks", "settings", "help"];
 
 export function tabTitle(tab: Tab, host: Host) {
-  const name =
+  const name = tab.kind === "sftp" ? "文件 · " + tab.target.profile.alias :
+    tab.kind === "shell" ? (tab.target ? tab.target.profile.alias : "本地 " + localShell()) :
     tab.kind === "terminal"
-      ? host.name
-      : tab.kind === "files" || tab.kind === "database"
+      ? (localTerminalSupported() ? "演示 · " : "") + host.name
+      : tab.kind === "database" ? (liveDatabases() ? "数据库管理" : "数据库管理 · 示例库") : tab.kind === "files"
         ? kindNames[tab.kind] + " · " + host.name
         : kindNames[tab.kind];
   return name + (tab.number > 1 ? " · " + tab.number : "");
@@ -172,6 +177,7 @@ export function TabStrip({
           const host = get(t.host),
             label = tabTitle(t, host),
             Icon = icons[t.kind];
+          const closable = tabs.length > 1 || "target" in t || (t.kind === "database" && liveDatabases());
           return (
             <div
               key={t.id}
@@ -188,13 +194,13 @@ export function TabStrip({
                 onDoubleClick={hasSplit ? toggleZoom : undefined}
                 onPointerDown={(e) => begin(e, t.id)}
                 onAuxClick={(e) => {
-                  if (e.button === 1 && tabs.length > 1) remove(t.id);
+                  if (e.button === 1 && closable) remove(t.id);
                 }}
               >
                 {t.kind === "terminal" ? <Distro host={host} size={16} /> : <Icon />}
                 <span>{label}</span>
               </button>
-              {tabs.length > 1 && (
+              {closable && (
                 <button className="icon-btn tab-x" title={"关闭 " + label} onClick={() => remove(t.id)}>
                   <X />
                 </button>
@@ -211,13 +217,25 @@ export function TabStrip({
       <button
         className="icon-btn open-tab"
         title="新建标签"
-        aria-keyshortcuts="Control+k Meta+k"
+        aria-keyshortcuts={newTabShortcut.aria}
         onClick={add}
       >
         <Plus />
       </button>
       <div className="spacer" />
-      {liveTasks ? (
+      {"target" in active ? (
+        <div className="demo-sign live-sign" title="操作会影响真实主机">
+          <Signal /><span>{kindNames[active.kind]}</span>
+        </div>
+      ) : active.kind === "database" && liveDatabases() ? (
+        <div className="demo-sign live-sign" title="连接后将操作真实数据库">
+          <Database /><span>真实数据库</span>
+        </div>
+      ) : active.kind === "settings" && macHostsSupported() ? (
+        <div className="demo-sign live-sign" title="模型列表和测试将访问配置的服务">
+          <Settings /><span>本机设置</span>
+        </div>
+      ) : liveTasks ? (
         <div className="demo-sign live-sign" title="操作会影响真实后台任务">
           <Signal />
           <span>真实任务</span>
@@ -243,7 +261,7 @@ export function TabStrip({
           <div className="menu-popup" onClick={() => setMenu(false)}>
             <button onClick={add}>
               <Plus />
-              新建标签<kbd>Ctrl K</kbd>
+              新建标签<kbd>{newTabShortcut.label}</kbd>
             </button>
             {tools.slice(0, 2).map((kind) => (
               <ToolButton key={kind} kind={kind} open={openTool} />
@@ -310,72 +328,48 @@ function ToolButton({ kind, open }: { kind: ToolKind; open: (k: ToolKind) => voi
   );
 }
 export function NewTab({
-  kind,
-  change,
-  hosts,
-  tabs,
-  connect,
-  add,
-  openTool,
+  kind, change, hosts, tabs, connect, openShell, openFiles, add,
 }: {
   kind: ResourceKind;
   change: (k: ResourceKind) => void;
   hosts: Host[];
   tabs: Tab[];
-  connect: (host: Host) => void;
+  connect: (host: Host, kind: ResourceKind) => void;
+  openShell: (host: SavedHost | null) => void;
+  openFiles: (host: SavedHost) => void;
   add: () => void;
-  openTool: (k: ToolKind) => void;
 }) {
-  const [source, show] = useState<"authorized" | "owner" | "demo">(() =>
-    desktopAvailable() ? "authorized" : "demo",
-  );
+  const local = hosts.find((h) => h.id === "local")!;
+  const live = localTerminalSupported();
   return (
     <>
-      {desktopAvailable() && (
-        <div className="resource-types">
-          <button aria-pressed={source === "authorized"} onClick={() => show("authorized")}>
-            授权主机
-          </button>
-          {ownerSupported() && (
-            <button aria-pressed={source === "owner"} onClick={() => show("owner")}>
-              SSH 主机
-            </button>
-          )}
-          <button aria-pressed={source === "demo"} onClick={() => show("demo")}>
-            演示主机
-          </button>
-        </div>
-      )}
-      {source === "owner" ? (
-        <OwnerHosts />
-      ) : source === "authorized" ? (
-        <AuthorizedHosts />
-      ) : (
-        <>
-          <div className="resource-types">
-            {kinds.map((k) => {
-              const Icon = icons[k];
-              return (
-                <button key={k} aria-pressed={kind === k} onClick={() => change(k)}>
-                  <Icon />
-                  {kindNames[k]}
-                </button>
-              );
-            })}
-          </div>
-          <Connections
-            key={kind}
-            hosts={hosts}
-            openHosts={tabs.filter((t) => t.kind === kind).map((t) => t.host)}
-            connect={connect}
-            add={add}
-          />
-        </>
-      )}
-      <div className="extra-pages">
-        <ToolButton kind="settings" open={openTool} />
-        <ToolButton kind="help" open={openTool} />
+      <div className="resource-types" role="group" aria-label="新建标签类型">
+        <button onClick={() => live ? openShell(null) : connect(local, "terminal")}>
+          <SquareTerminal />本地终端
+        </button>
+        <button aria-pressed={kind === "terminal"} onClick={() => change("terminal")}>
+          <Server />远程主机
+        </button>
+        <button aria-pressed={kind === "files"} onClick={() => change("files")}>
+          <FolderClosed />文件传送
+        </button>
+        <button title={liveDatabases() ? "连接 MySQL 或 PostgreSQL" : "打开离线示例库"} onClick={() => connect(local, "database")}>
+          <Database />数据库管理
+        </button>
       </div>
+      {macHostsSupported() || ownerSupported() ? (
+        <OwnerHosts files={kind === "files"} openShell={openShell} openFiles={openFiles} />
+      ) : live ? (
+        <p>当前 Windows 版本仅支持本地终端，尚未接入 SSH 和文件传送。</p>
+      ) : (
+        <Connections
+          key={kind}
+          hosts={hosts.filter((h) => h.id !== "local")}
+          openHosts={tabs.filter((t) => t.kind === kind).map((t) => t.host)}
+          connect={(h) => connect(h, kind)}
+          add={add}
+        />
+      )}
     </>
   );
 }
@@ -475,7 +469,7 @@ function Connections({
       </div>
       <button className="create-host secondary" onClick={add}>
         <Plus />
-        添加模拟主机
+        新建主机
       </button>
     </>
   );

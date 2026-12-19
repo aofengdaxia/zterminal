@@ -208,6 +208,21 @@ dialog::backdrop {
   flex-wrap: wrap;
   margin-top: 22px;
 }
+.close-warnings {
+  display: grid;
+  gap: 12px;
+  max-height: 52vh;
+  overflow: auto;
+  overflow-wrap: anywhere;
+}
+.close-warnings strong {
+  display: block;
+  margin-bottom: 4px;
+}
+.modal-actions .close-anyway {
+  color: #ffadb3;
+  background: #42252d;
+}
 .dialog-body label {
   margin: 15px 0;
   display: block;

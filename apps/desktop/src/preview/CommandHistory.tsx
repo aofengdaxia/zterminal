@@ -36,10 +36,11 @@ export type HistoryContext = {
   hostName: string;
   records: CommandRecord[];
   persistent: boolean;
-  clear: () => boolean;
+  clear: () => boolean | Promise<boolean>;
 };
 type Props = HistoryContext & {
   shell: string[];
+  live?: { entries: { command: string; index: number }[]; notice: string; enable?: () => void };
   hasDraft: boolean;
   onFill: (command: string) => void;
   onClose: () => void;
@@ -52,6 +53,7 @@ export function CommandHistory({
   clear,
   hostName,
   shell,
+  live,
   hasDraft,
   onFill,
   onClose,
@@ -69,7 +71,7 @@ export function CommandHistory({
     ? records
         .filter((r) => scope === "host" || r.session === sessionId)
         .map((record) => ({ record, command: record.command }))
-    : shell.map((command, i) => ({ command: safeCommand(command), index: i + 1 })).reverse();
+    : live?.entries ?? shell.map((command, i) => ({ command: safeCommand(command), index: i + 1 })).reverse();
   const needle = query.trim().toLowerCase();
   const matches = rows.filter(({ command, record }) =>
     [command, record?.cwd, record && sources[record.source]].join(" ").toLowerCase().includes(needle),
@@ -201,7 +203,8 @@ export function CommandHistory({
                                 : "其他会话"}
                           </span>
                         )}
-                        {record.failed && <span className="error">失败</span>}
+                        {record.code !== undefined ? <span className={record.failed ? "error" : ""}>退出码 {record.code}</span>
+                          : record.failed && <span className="error">失败</span>}
                       </>
                     )}
                     {masked && <span>已隐藏敏感或未知内容</span>}
@@ -278,7 +281,7 @@ export function CommandHistory({
               onClick={() => {
                 if (confirm.type === "replace") onFill(confirm.command);
                 else {
-                  report(!clear());
+                  void Promise.resolve(clear()).then((ok) => report(!ok));
                   request(undefined);
                   search("");
                 }
@@ -293,13 +296,17 @@ export function CommandHistory({
           {local ? <HardDrive /> : <Terminal />}
           <span>
             {failure
-              ? "无法清除本机存储，请检查浏览器设置"
+              ? "无法清除本机存储，请检查存储权限"
+              : live?.notice ? live.notice
               : !local
-                ? "模拟 Shell 的 history，未导入本机记录"
+                ? live ? "本次 Bash 新增的已筛选记录，未读取旧历史文件" : "模拟 Shell 的 history，未导入本机记录"
                 : persistent
                   ? "本机记录 · 每台主机保留 " + historyLimit + " 条"
                   : "仅本次打开期间保留"}
           </span>
+          {scope === "session" && live?.enable && (
+            <button onClick={live.enable}>启用本次历史</button>
+          )}
           {scope === "host" && records.length > 0 && (
             <button title="清空这台主机的本机记录" onClick={() => request({ type: "clear" })}>
               <Trash2 />

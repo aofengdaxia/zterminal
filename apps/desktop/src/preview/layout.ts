@@ -1,8 +1,12 @@
+import type { SavedHost } from "../owner";
+
 // A leaf is the ID of a tab. Moving a view never restarts its session.
 export type ResourceKind = "terminal" | "files" | "database";
 export type ToolKind = "books" | "tasks" | "settings" | "help";
-export type TabKind = ResourceKind | ToolKind;
-export type Tab = { id: string; host: string; kind: TabKind; number: number };
+type View = { kind: ResourceKind | ToolKind } | { kind: "shell"; target: SavedHost | null }
+  | { kind: "sftp"; target: SavedHost };
+export type TabKind = View["kind"];
+export type Tab = { id: string; host: string; number: number } & View;
 export type Axis = "x" | "y";
 export type Edge = "left" | "right" | "top" | "bottom";
 export type Zone = Edge | "center";
@@ -11,7 +15,11 @@ export type Workspace = { tabs: Tab[]; active: string; tree: Tree; next: number;
 export type Box = { left: number; top: number; width: number; height: number };
 export type Divider = { axis: Axis; ratio: number; bounds: Box; path: string };
 
-export function workspace(): Workspace {
+export function workspace(local = false): Workspace {
+  if (local) {
+    const tab: Tab = { id: "tab-1", host: "pty:local", kind: "shell", target: null, number: 1 };
+    return { tabs: [tab], active: tab.id, tree: tab.id, next: 2 };
+  }
   const tabs = ["web", "api", "local"].map((host): Tab => ({
     id: host,
     host,
@@ -73,10 +81,20 @@ export function activate(ws: Workspace, id: string): Workspace {
   if (contains(ws.tree, id)) return { ...ws, active: id };
   return { ...ws, active: id, lastHidden: ws.active, tree: replace(ws.tree, ws.active, id) };
 }
-export function connect(ws: Workspace, host: string, kind: TabKind = "terminal"): Workspace {
+export function connect(ws: Workspace, host: string, kind: ResourceKind | ToolKind = "terminal"): Workspace {
+  return attach(ws, host, { kind });
+}
+export function connectFiles(ws: Workspace, target: SavedHost): Workspace {
+  return attach(ws, "ssh:" + target.id, { kind: "sftp", target });
+}
+export function connectShell(ws: Workspace, target: SavedHost | null): Workspace {
+  return attach(ws, target ? "ssh:" + target.id : "pty:local", { kind: "shell", target });
+}
+function attach(ws: Workspace, host: string, view: View): Workspace {
+  const { kind } = view;
   const number =
     1 + ws.tabs.reduce((n, t) => (t.host === host && t.kind === kind ? Math.max(n, t.number) : n), 0);
-  const tab = { id: "tab-" + ws.next, host, kind, number };
+  const tab = { id: "tab-" + ws.next, host, ...view, number };
   return activate({ ...ws, tabs: [...ws.tabs, tab], next: ws.next + 1 }, tab.id);
 }
 export function closeTab(ws: Workspace, id: string): Workspace {

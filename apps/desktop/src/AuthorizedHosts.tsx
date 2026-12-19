@@ -81,7 +81,7 @@ export function AuthorizedHosts() {
           ))
         )}
       </div>
-      <p className="discovery-note">仅展示当前授权，暂未开放连接与执行。</p>
+      <p className="discovery-note">这里只显示当前助手身份可用的权限。要自己登录，请从「＋」选择远程主机。</p>
     </section>
   );
 }

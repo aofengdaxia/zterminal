@@ -5,7 +5,7 @@ dialog:has(.access-panel) {
 }
 /* The approval flow has its own title and back button. Keep the dialog's
    close button available without nesting two sets of navigation. */
-.dialog-body:has(> .access-panel) > :is(.resource-types, .extra-pages),
+.dialog-body:has(> .access-panel) > .resource-types,
 .dialog-body:has(> .access-panel) > .modal-head h2 {
   display: none;
 }
@@ -132,7 +132,7 @@ dialog:has(.access-panel) {
 }
 .grant-kinds {
   display: grid;
-  grid-template-columns: repeat(3, 1fr);
+  grid-template-columns: repeat(4, 1fr);
   padding: 3px;
   border-radius: 8px;
   background: var(--page);

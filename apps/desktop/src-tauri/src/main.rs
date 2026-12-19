@@ -1,7 +1,28 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
+mod close;
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+mod database;
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+mod file_drop;
 #[cfg(target_os = "linux")]
 mod owner;
+mod terminal;
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+mod vault;
+
+fn packaged(window: &tauri::WebviewWindow) -> Result<(), &'static str> {
+    let url = window.url().map_err(|_| "owner_disabled")?;
+    let internal = if cfg!(windows) {
+        url.scheme() == "http" && url.host_str() == Some("tauri.localhost")
+    } else {
+        url.scheme() == "tauri" && url.host_str() == Some("localhost")
+    };
+    if tauri::is_dev() || !internal || url.port().is_some() || window.label() != "main" {
+        return Err("owner_disabled");
+    }
+    Ok(())
+}
 
 #[tauri::command]
 async fn service_status() -> Result<String, String> {
@@ -21,23 +42,127 @@ async fn list_hosts(
 fn main() {
     let client = zterminal_ipc::HostClient::from_launcher()
         .expect("unable to initialize host discovery channel");
-    let builder = tauri::Builder::default().manage(client);
+    let builder = tauri::Builder::default()
+        .manage(client)
+        .manage(close::CloseGuard::default())
+        .manage(terminal::Sessions::default())
+        .on_page_load(|window, payload| {
+            use tauri::Manager;
+            if matches!(payload.event(), tauri::webview::PageLoadEvent::Started) {
+                window.state::<close::CloseGuard>().clear();
+            }
+            #[cfg(any(target_os = "linux", target_os = "macos"))]
+            window.state::<file_drop::Drops>().clear();
+            #[cfg(any(target_os = "linux", target_os = "macos"))]
+            window.state::<database::Sessions>().clear();
+            window.state::<terminal::Sessions>().close_all();
+            #[cfg(target_os = "macos")]
+            {
+                window.state::<terminal::quick::bridge::Files>().clear();
+                window.state::<terminal::quick::model::Pending>().clear();
+            }
+        })
+        .on_window_event(|window, event| {
+            use tauri::Manager;
+            if let tauri::WindowEvent::CloseRequested { api, .. } = event
+                && window.label() == "main"
+                && window.state::<close::CloseGuard>().intercept()
+            {
+                api.prevent_close();
+            }
+            #[cfg(any(target_os = "linux", target_os = "macos"))]
+            if let tauri::WindowEvent::DragDrop(event) = event
+                && window.label() == "main"
+            {
+                window.state::<file_drop::Drops>().handle(event);
+            }
+            if matches!(event, tauri::WindowEvent::Destroyed) {
+                window.state::<close::CloseGuard>().clear();
+                #[cfg(any(target_os = "linux", target_os = "macos"))]
+                window.state::<file_drop::Drops>().clear();
+                #[cfg(any(target_os = "linux", target_os = "macos"))]
+                window.state::<database::Sessions>().clear();
+                window.state::<terminal::Sessions>().close_all();
+                #[cfg(target_os = "macos")]
+                {
+                    window.state::<terminal::quick::bridge::Files>().clear();
+                    window.state::<terminal::quick::model::Pending>().clear();
+                }
+            }
+        });
     #[cfg(target_os = "linux")]
     let builder = builder
         .manage(owner::Pending::default())
+        .manage(file_drop::Drops::default())
+        .manage(database::Sessions::default())
         .manage(owner::access::Reviewed::default())
         .invoke_handler(tauri::generate_handler![
+            close::watch_window_close,
+            close::resolve_window_close,
             service_status,
             list_hosts,
+            terminal::open_terminal,
+            terminal::terminal_input,
+            terminal::terminal_read,
+            terminal::history::terminal_history,
+            terminal::close_terminal,
+            owner::files::desktop_transfer,
+            file_drop::watch_drops,
+            database::database_request,
             owner::manage_hosts,
             owner::confirm_host,
             owner::access::read_access,
             owner::access::review_local_file,
             owner::access::confirm_access
         ]);
-    #[cfg(not(target_os = "linux"))]
-    let builder = builder.invoke_handler(tauri::generate_handler![service_status, list_hosts]);
+    #[cfg(target_os = "macos")]
+    let builder = builder
+        .manage(file_drop::Drops::default())
+        .manage(database::Sessions::default())
+        .manage(terminal::quick::model::Pending::default())
+        .manage(terminal::quick::bridge::Files::default())
+        .invoke_handler(tauri::generate_handler![
+            close::watch_window_close,
+            close::resolve_window_close,
+            service_status,
+            list_hosts,
+            terminal::open_terminal,
+            terminal::terminal_input,
+            terminal::terminal_read,
+            terminal::close_terminal,
+            terminal::quick::model::bridge::mac_model,
+            terminal::quick::bridge::mac_hosts,
+            terminal::quick::bridge::mac_open_files,
+            terminal::quick::bridge::mac_close_files,
+            file_drop::watch_drops,
+            database::database_request,
+            terminal::quick::bridge::mac_local_files,
+            terminal::quick::bridge::mac_list_files,
+            terminal::quick::bridge::mac_transfer
+        ]);
+    #[cfg(not(any(target_os = "linux", target_os = "macos")))]
+    let builder = builder.invoke_handler(tauri::generate_handler![
+        close::watch_window_close,
+        close::resolve_window_close,
+        service_status,
+        list_hosts,
+        terminal::open_terminal,
+        terminal::terminal_input,
+        terminal::terminal_read,
+        terminal::close_terminal
+    ]);
     builder
-        .run(tauri::generate_context!())
-        .expect("failed to run zterminal desktop");
+        .build(tauri::generate_context!())
+        .expect("failed to build zterminal desktop")
+        .run(|app, event| {
+            use tauri::Manager;
+            // App-level quit (e.g. Command-Q) can bypass CloseRequested.
+            if let tauri::RunEvent::ExitRequested {
+                api, code: None, ..
+            } = event
+                && app.state::<close::CloseGuard>().intercept()
+            {
+                api.prevent_exit();
+            }
+        });
 }

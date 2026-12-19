@@ -1,8 +1,13 @@
+import { liveDatabases } from "../database/client";
 import { CommandText } from "./CommandText";
 import { Server, HelpCircle, Settings, Keyboard, FlaskConical, Monitor } from "lucide-react";
 import { historyLimit } from "./model";
 import { ModelPreferences } from "./ModelPreferences";
 import type { ModelSettings } from "./modelSettings";
+import { useState } from "react";
+import { AuthorizedHosts } from "../AuthorizedHosts";
+import { localShell, localTerminalSupported, macHostsSupported, ownerSupported } from "../owner";
+import { newTabShortcut } from "../newTabShortcut";
 
 export function Preferences({
   size,
@@ -17,6 +22,7 @@ export function Preferences({
   changeModel: (settings: ModelSettings) => void;
   diagnose: () => void;
 }) {
+  const [expanded, expand] = useState(false);
   return (
     <div className="subpage utility preferences">
       <div className="page-heading">
@@ -25,8 +31,7 @@ export function Preferences({
           设置
         </h2>
         <small>
-          <FlaskConical />
-          离线演示，刷新后重置
+          {macHostsSupported() ? "本机配置 · 所有终端共用" : <><FlaskConical />模型设置仅供演示，刷新后重置</>}
         </small>
       </div>
       <ModelPreferences settings={modelSettings} change={changeModel} />
@@ -53,25 +58,71 @@ export function Preferences({
           </button>
         </div>
       </div>
+      {ownerSupported() && <section className="access-preferences">
+        <button className="secondary" aria-expanded={expanded} onClick={() => expand(!expanded)}>
+          <Server />助手可访问的主机
+        </button>
+        {expanded && <AuthorizedHosts />}
+      </section>}
     </div>
   );
 }
 
 export function Help() {
+  const live = localTerminalSupported();
   return (
     <div className="subpage utility help">
       <h2>
         <HelpCircle />
         使用帮助
       </h2>
-      <p>
-        这是离线交互原型。主机、命令、文件、数据表与 AI 回答均为示例。请勿输入密码、私钥或其他敏感信息。
-      </p>
+      {live ? (
+        <>
+          <h3>本地终端</h3>
+          <p>
+            启动后直接进入本机 {localShell()}。点击「＋ → 本地终端」可再开一个独立会话。
+            「真实终端」中提交的命令会在对应主机执行。
+            {localShell() === "zsh" && <>试着输入 <code>ls -lah ./</code>，观察命令、选项和路径的颜色。</>}
+          </p>
+          {localShell() !== "PowerShell" && <>
+            <h3>连接远程主机</h3>
+            <p>从「＋ → 远程主机」或「＋ → 文件传送」新建主机。取一个容易记住的名称，
+              填写地址、端口和用户名，在系统窗口输入密码或选择私钥。两处共用已保存的主机。</p>
+            {localShell() === "zsh" && <p>名称留空时使用地址。「仅保存」可以稍后再连接。使用 SSH 用户证书时，
+              先选择私钥，再选择对应的 OpenSSH 证书。登录信息和模型密钥在应用数据目录中加密保存，重启后直接使用。请保护整个目录，能读取其中密钥和数据的程序也能解密凭据。</p>}
+            <p>初次连接会询问是否信任服务器。指纹是服务器的身份标识，可以向管理员确认。
+              以后会自动检查，身份变化时将停止登录。</p>
+            <h3>文件传送</h3>
+            <p>在「＋ → 文件传送」选择已保存的主机或新建主机。左侧是本机，右侧是远程。点击地址栏输入目录，按回车跳转。~/ 表示主目录。本机可点「选择目录」打开其他位置，@/ 表示选中的外部目录。</p>
+            <p>把单个普通文件从左栏或 Finder 拖到右栏上传，反向拖到左栏下载。请使用可信的专用目录。单文件最大 1 GiB，同名文件不会被覆盖。</p>
+            <p>双击打开文件夹或快速查看常见文件，预览副本只读，最大 64 MiB。选中后可重命名或删除。删除须在系统窗口确认，仅支持普通文件或空目录，无法撤销。</p>
+          </>}
+          {!macHostsSupported() && <p>下面的 AI 演示不会在真实终端运行，请勿输入真实凭据。</p>}
+        </>
+      ) : (
+        <p>这是离线交互原型。主机、命令、文件、数据表与 AI 回答均为示例。请勿输入密码、私钥或其他敏感信息。</p>
+      )}
+      {macHostsSupported() ? <>
+        <h3>在真实终端使用 AI</h3>
+        <p>打开齿轮菜单 → 设置，选择提供商，填写基础地址。点击输入 API Key，在系统窗口粘贴密钥。可选择模型或手动填 ID。「测试连接」会实际调用模型，可能产生费用。点击「保存并使用」。</p>
+        <p>在本机或 SSH 的常见空提示符输入「占用了多少内存」，即使前面有空格也能提问。看到 ✦ 提问后按回车。英文或以命令名开头的问题可用 ? 开头。自定义提示符或已有命令时按 ⌘ I，或点底部 AI。</p>
+        <p>需要澄清时直接回答。看到命令和注释后，请核对目标和内容。按回车执行这一条建议，或按 Tab 填入后先编辑。直接打字可追问，按 ↑ 修改上一问，Esc 返回终端。提示符变化或 Shell 未开启括号粘贴时，只能复制。</p>
+        <h3>解释命令与解读输出</h3>
+        <p>等待时会显示当前动作和已用时间。点击建议旁的「解释命令 ⌘E」查看它如何解决问题及可能的影响。再按可收起，回车仍执行原建议。</p>
+        <p>自己输入的命令结束后，结果旁会显示灰绿色的「# 按 Tab 解读结果」。按一下 Tab，提示就会换成同样颜色的解读。也可以先选中几行再按 Tab。开始输入下一条命令后，Tab 仍用于 Shell 补全。</p>
+        <p>用自然语言提问后，按回车采纳「执行并解读」会自动总结本次结果，先回答你的问题。经 Tab 填入后改过的命令按手动命令处理。继续打字、点击注释外或按 Esc 可以收起。注释不会写入 Shell 或问答历史。</p>
+        <p>两种解读都只取本次可见输出或你选中的文字，最多 80 行、6 KiB。自动解读还会带上原问题、补充条件和建议命令。仅有 IP 时在本地解读。其他内容经筛选后发送给当前模型，可能产生费用。敏感任务请手动输入命令。无法确定范围时，请选中文字再点底栏「解读」。</p>
+        <h3>自动诊断</h3>
+        <p>在模型设置勾选「允许 AI 自动分析命令错误」并保存。本机 zsh 随即生效，远端需新建 SSH 会话才能使用 Bash 集成。遇到 command not found 时，AI 可根据错误摘要建议修正。若识别出查询意图，会优先回应你的问题。诊断会调用模型，无法使用 Bash 的服务器请保持关闭。</p>
+        <p>提问可附带系统版本、架构、Shell、权限和目录类别。开启诊断后还会提交脱敏命令摘要、退出码和可识别的错误或检查结果。模型可继续建议下一步，每一步都需要你按回车。最近六轮问答只留在当前标签，可随时清空。不要在问题中粘贴凭据或敏感日志。</p>
+        <h3>命令和输出高亮</h3>
+        <p>账号、主机、命令、选项、路径、端口、错误和服务状态分别着色。远端按常见提示符后的单行回显显示。程序自带颜色优先。自定义或多行提示符、全屏程序、隐藏输入可能不着色。</p>
+      </> : <>
       <h3>配置 AI 模型</h3>
       <p>
         所有终端共用一个模型。从右上角齿轮进入“设置”，在“模型提供商”下拉框中选择预设或“自定义服务”，核对接口格式与服务器地址。API
-        Key 只需手动输入演示码 <code>demo</code>
-        ，本机回环地址可留空。模型列表会自动加载，也可以直接填写模型 ID。刷新列表时保留手填内容。
+        Key 可输入或粘贴测试值（例如 <code>demo</code>），本机回环地址可留空。演示不会发送或保存密钥。
+        模型列表会自动加载，也可以直接填写模型 ID。刷新列表时保留手填内容。
       </p>
       <p>
         “检查配置”校验格式，“测试连接”模拟当前模型能否回复。“保存并使用”会将选择应用到后续提问。所有操作均离线演示，刷新页面后重置。可用{" "}
@@ -112,18 +163,25 @@ export function Help() {
         允许本机存储时，每台预置主机保留最近 {historyLimit}{" "}
         条记录。只完整保存已知的示例命令，隐藏其他参数，不保存问答或输出。临时主机或存储不可用时，记录仅在本次打开期间保留。
       </p>
+      </>}
       <h3>浏览数据库与运行 SQL</h3>
+      {liveDatabases() ? <>
+        <p>点击「＋ → 数据库管理」，填写 MySQL 或 PostgreSQL 连接信息，在系统窗口输入密码。选择左侧的数据库和表，双击数据行查看详情。切换数据库会恢复只读。开启写入后可预览并提交行变更。</p>
+        <p>在 SQL 控制台选中一条语句，按 Ctrl / ⌘ Enter 执行。每次使用独立连接，修改表结构后可刷新对象树。只读模式仍应配合最小权限的数据库账号。</p>
+        <p>导出整表或查询结果为 UTF-8 CSV。导入会按首行字段名追加，\N 代表 NULL。整库备份和空库恢复需要安装官方命令行工具，请只恢复可信备份。</p>
+      </> : <>
       <p>
-        点击「＋」选择“数据库”和主机，展开左侧的库、表与视图。点击表名浏览数据，点击箭头查看字段，或切到“结构”。按列名排序，输入文字筛选行。窄窗格可从左上角打开对象树。
+        点击「＋ → 数据库管理」进入只读示例库，展开左侧的库、表与视图。点击表名浏览数据，点击箭头查看字段，或切到“结构”。按列名排序，输入文字筛选行。窄窗格可从左上角打开对象树。
       </p>
       <p>
         在“SQL 控制台”输入查询或选中一条 SQL，点击“运行”或按 Ctrl / ⌘
         Enter。每张表单独保留草稿和结果，关闭标签时清空。 示例库使用本地
         SQLite，只读且不连接主机。PostgreSQL 与 MySQL 用于演示对象层级，不支持各自的专有语法。
       </p>
+      </>}
       <h3>标签与分屏</h3>
       <p>
-        点击「＋」创建终端、文件或数据库标签。横划、滚轮或左右拖动标签栏可查看更早的标签。将标签拖到窗格边缘分屏，拖到中央切换或交换。拖动分隔线调整比例，双击均分。
+        点击「＋」选择本地终端、远程主机、文件传送或数据库管理。横划、滚轮或左右拖动标签栏可查看更早的标签。将标签拖到窗格边缘分屏，拖到中央切换或交换。拖动分隔线调整比例，双击均分。
       </p>
       <p>
         双击标签临时放大或还原。只剩一个终端时，把标签拖到边缘可新建同主机的独立会话。拖动终端底部手柄可移动窗格，拖回标签栏可收起。打开右上角齿轮菜单，选择“合并为标签”恢复单窗口。
@@ -133,8 +191,21 @@ export function Help() {
         快捷键
       </h3>
       <div className="keys">
-        {[
-          ["新建标签", "Ctrl / ⌘ K"],
+        {(macHostsSupported() ? [
+          ["新建标签", newTabShortcut.label],
+          ["在空提示符提问", "中文 / ?"],
+          ["随时打开提问", "⌘ I"],
+          ["执行可见建议", "Enter"],
+          ["解释待执行的命令", "⌘ E"],
+          ["空提示符下解读结果或选区", "Tab"],
+          ["编辑建议或复制", "Tab"],
+          ["修改上一问", "↑"],
+          ["收起助手，返回终端", "Esc"],
+        ] : live ? [
+          ["新建标签", newTabShortcut.label],
+          ["交给当前 Shell 处理", "Ctrl K"],
+        ] : [
+          ["新建标签", newTabShortcut.label],
           ["指定提问", "? 加空格"],
           ["切换 AI 模式", "Ctrl / ⌘ I"],
           ["按命令提交", "Ctrl / ⌘ Enter"],
@@ -143,7 +214,7 @@ export function Help() {
           ["搜索终端", "Ctrl / ⌘ F"],
           ["清屏", "Ctrl L"],
           ["收起回复或还原", "Esc"],
-        ].map(([text, key]) => (
+        ]).map(([text, key]) => (
           <div className="key-row" key={key}>
             <span>{text}</span>
             <kbd>{key}</kbd>

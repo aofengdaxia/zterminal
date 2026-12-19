@@ -35,3 +35,10 @@ test("reject ambiguous scripts, invalid UIDs, scopes, timeouts and transfer appr
     { path: "/srv/" + "文".repeat(86) }, { path: "/srv/a\u202eexe" },
   ]) assert.equal(typeof buildGrant(host, { ...file, kind: "upload", ...patch }), "string");
 });
+test("log grants fix a public diagnostic path and cap lines independently of file approval", () => {
+  const logs = { ...check, kind: "read_logs", path: "/srv/public/app.log" };
+  assert.deepEqual(buildGrant(host, logs).rule, { kind: "read_logs", source: logs.path, max_lines: 30 });
+  for (const patch of [{ lines: "0" }, { lines: "101" }, { path: "/srv/.hidden/log.log" },
+    { path: "/srv/conf" }, { path: "/srv/../app.log" }, { timeout: "301" }])
+    assert.equal(typeof buildGrant(host, { ...logs, ...patch }), "string");
+});

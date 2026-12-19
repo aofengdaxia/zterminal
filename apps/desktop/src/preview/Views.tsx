@@ -55,9 +55,15 @@ export function Modal({
   return (
     <dialog
       ref={ref}
+      aria-label={title}
       onCancel={(e) => {
         e.preventDefault();
-        close();
+        // WebKit can fire cancel before dispatching Escape. Keep the dialog
+        // modal through that key event so an underlying PTY never receives it.
+        const node = e.currentTarget;
+        window.setTimeout(() => {
+          if (node.open && ref.current === node) close();
+        }, 0);
       }}
       onClick={(e) => {
         if (e.target === e.currentTarget) close();
@@ -191,7 +197,7 @@ export function Books({
         <BookOpen />
         操作手册
       </h2>
-      <p>成功执行的 AI 建议会自动整理到对应会话的草稿里。也可以从任务记录选择步骤。</p>
+      <p>仅演示示例主机上的操作。草稿和试跑结果保存在本次演示中，不会读取或执行真实终端的命令。</p>
       {drafts.length > 0 && (
         <>
           <h3>AI 自动整理</h3>

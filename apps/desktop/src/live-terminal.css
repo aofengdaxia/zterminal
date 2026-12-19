@@ -1,0 +1,157 @@
+.live-screen {
+  /* FitAddon uses the parent's computed size. Exclude the gutters so the
+     last prompt and the rightmost cells fit even in a small split pane. */
+  box-sizing: content-box;
+  padding: 14px 8px 6px 16px;
+  min-height: 0;
+  flex: 1;
+  overflow: hidden;
+  background: var(--page);
+}
+.live-screen .xterm.terminal {
+  padding: 0;
+  height: 100%;
+  overflow: hidden;
+  overflow-wrap: normal;
+  cursor: text;
+}
+.live-screen .xterm .xterm-viewport {
+  background-color: var(--page);
+}
+.live-footer {
+  /* Keep footer controls above the assistant's click-away area. */
+  position: relative;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  flex: none;
+  min-height: 32px;
+  padding: 4px 12px;
+  background: var(--surface);
+  border-top: 1px solid var(--stroke);
+  font-size: 12px;
+  color: var(--sub);
+  cursor: grab;
+  user-select: none;
+}
+.live-footer svg {
+  width: 14px;
+  height: 14px;
+}
+.live-footer strong, .live-footer [role=status] {
+  color: var(--green);
+}
+.live-footer [data-ended=true] {
+  color: var(--sub);
+}
+.live-footer span {
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+.live-footer span:first-of-type {
+  font-family: var(--mono);
+  flex: 1 1 auto;
+}
+.live-footer small {
+  color: var(--mute);
+  font: 11px var(--mono);
+  white-space: nowrap;
+}
+.live-footer button {
+  color: var(--accent);
+  flex: none;
+}
+@container (max-width: 480px) {
+  .live-footer small, .live-footer > svg { display: none; }
+}
+.live-disconnect {
+  position: absolute;
+  z-index: 3;
+  right: 10px;
+  bottom: 38px;
+  width: min(450px, calc(100% - 20px));
+  border: 1px solid var(--stroke);
+  border-radius: 8px;
+  box-shadow: 0 8px 24px #0007;
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  padding: 12px 16px;
+  background: var(--surface);
+  font-size: 13px;
+}
+.live-disconnect span {
+  flex: 1;
+  overflow-wrap: anywhere;
+}
+.live-disconnect button { flex: none; color: var(--accent); }
+.live-disconnect button:last-child { color: #ff8e9b; }
+
+/* Keep xterm laid out for FitAddon while SSH is opening. No status text is
+   written into the remote screen, command history or input stream. */
+.live-screen[aria-hidden="true"] { visibility: hidden; }
+.live-footer [data-pending=true] { color: var(--accent); }
+.ssh-notice {
+  position: absolute;
+  inset: 0 0 32px;
+  display: flex;
+  padding: 20px 24px;
+  overflow: auto;
+  background: var(--page);
+}
+.ssh-details {
+  width: min(100%, 430px);
+  margin: auto;
+  overflow-wrap: anywhere;
+  min-width: 0;
+}
+.ssh-heading {
+  display: flex;
+  gap: 10px;
+  align-items: center;
+  font-size: 17px;
+}
+.ssh-heading .lucide {
+  color: var(--accent);
+  height: 20px;
+  width: 20px;
+}
+.ssh-notice[data-state=error] .ssh-heading .lucide { color: var(--red); }
+.ssh-notice[data-state=cancelled] .ssh-heading .lucide { color: var(--sub); }
+.ssh-heading span { font-size: 13px; font-variant-numeric: tabular-nums; color: var(--sub); }
+.ssh-details code {
+  display: block;
+  margin: 12px 0 0;
+  color: var(--sub);
+  font: 13px/1.65 var(--mono);
+  user-select: text;
+}
+.ssh-details p {
+  line-height: 1.8;
+  margin-top: 14px;
+  font-size: 14px;
+  color: #c6cbdb;
+  user-select: text;
+}
+.ssh-details small { display: block; color: var(--sub); margin-top: 10px; user-select: text; }
+.ssh-details .ssh-diagnostic {
+  white-space: pre-wrap;
+  font-size: 12px;
+  padding: 8px 10px;
+  background: var(--surface);
+  border-radius: 5px;
+  user-select: all;
+}
+.ssh-actions { display: flex; gap: 8px; flex-wrap: wrap; }
+.ssh-actions, .ssh-details > button { margin-top: 16px; }
+@keyframes ssh-rotate { to { transform: rotate(360deg); } }
+@media (prefers-reduced-motion: no-preference) {
+  .ssh-spinner { animation: ssh-rotate 1s linear infinite; }
+}
+@container (max-height: 300px) or (max-width: 420px) {
+  .ssh-notice { padding: 12px 16px; }
+  .ssh-heading { font-size: 15px; }
+  .ssh-details code, .ssh-details p { font-size: 12px; margin-top: 6px; }
+  .ssh-actions, .ssh-details > button { margin-top: 10px; }
+}

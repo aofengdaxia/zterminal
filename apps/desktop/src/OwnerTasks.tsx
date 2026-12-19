@@ -1,13 +1,10 @@
 import { useEffect, useRef, useState, type ReactNode } from "react";
-import { ArrowDownToLine, ArrowUpFromLine, ListChecks, RefreshCw, Search, SquareTerminal } from "lucide-react";
-import { actionNames, manage, message, ownerSupported, stateNames, type LogLine, type ManagedTask } from "./owner";
+import { ArrowDownToLine, ArrowUpFromLine, ListChecks, ScrollText, RefreshCw, Search, SquareTerminal } from "lucide-react";
+import { actionNames, phases, manage, message, ownerSupported, stateNames, type LogLine, type ManagedTask } from "./owner";
+import { DesktopActions } from "./RemoteFiles";
 import "./owner-tasks.css";
 
-const icons = { run_check: SquareTerminal, upload: ArrowUpFromLine, download: ArrowDownToLine };
-const phases: Record<string, string> = {
-  connecting: "正在连接", reading: "正在下载", comparing: "比对文件前缀", writing: "正在上传",
-  verifying: "校验内容", publishing: "正在发布", cleaning: "正在清理", complete: "已结束",
-};
+const icons = { run_check: SquareTerminal, read_logs: ScrollText, upload: ArrowUpFromLine, download: ArrowDownToLine };
 const active = (state: string) => state === "running" || state === "cancelling";
 const relevant = (state: string) => ["unknown", "failed", "interrupted"].includes(state);
 const formatDate = (date: number) => new Date(date * 1000).toLocaleString("zh-CN", { hour12: false });
@@ -93,7 +90,7 @@ function LiveTasks() {
               return (
                 <button key={row.id} aria-pressed={current.id === row.id} onClick={() => select(row.id)}>
                   <Icon />
-                  <b>{row.scope}</b>
+                  <b>{row.desktop ? "桌面" + actionNames[row.action] + " · " + row.id.slice(0, 6) : row.scope}</b>
                   <span data-state={row.state}>{stateNames[row.state]}</span>
                   <small>{hosts[row.host_id] || row.host_id} · UID {row.uid}</small>
                   <time>{new Date(row.created_at * 1000).toLocaleTimeString("zh-CN", { hour12: false })}</time>
@@ -144,22 +141,23 @@ function TaskDetails({ task, alias, refresh }: { task: ManagedTask; alias?: stri
       )}
       {task.error && <code className="job-error">{task.error}</code>}
       {task.state === "unknown" && <p>无法确认远程结果，请核实后再操作。</p>}
-      {task.state === "interrupted" && <p>{p?.phase === "cleaning" ? "清理未完成，请用原账号再次请求取消。" : "请用原账号通过 CLI 或 MCP 续传或取消。"}</p>}
-      {task.action === "download" && task.state === "succeeded" && <p>服务器文件已校验。原账号可在暂存有效期内领取一次。本状态不代表已保存到本地。</p>}
+      {!task.desktop && task.state === "interrupted" && <p>{p?.phase === "cleaning" ? "清理未完成，请用原账号再次请求取消。" : "请用原账号通过 CLI 或 MCP 续传或取消。"}</p>}
+      {!task.desktop && task.action === "download" && task.state === "succeeded" && <p>服务器文件已校验。原账号可在暂存有效期内领取一次。本状态不代表已保存到本地。</p>}
+      <DesktopActions task={task} refresh={refresh} />
       {task.state === "running" && p?.phase !== "publishing" && (
         asking ? <div className="job-confirm">
-          <p>{task.action === "run_check" ? "请求停止真实远程命令？已产生的变更仍会保留。" : "取消真实文件传输并放弃临时文件？"}</p>
+          <p>{task.action === "read_logs" ? "取消本次日志读取？" : task.action === "run_check" ? "请求停止真实远程命令？已产生的变更仍会保留。" : "取消真实文件传输并放弃临时文件？"}</p>
           <button disabled={busy} onClick={() => confirm(false)}>继续执行</button>
           <button className="stop-job" disabled={busy} onClick={() => void stop()}>确认取消</button>
         </div> : <button className="stop-job" onClick={() => confirm(true)}>取消任务</button>
       )}
       {notice && <p role="status">{notice}</p>}
-      {task.action === "run_check" && <CommandOutput id={task.id} />}
+      {(task.action === "run_check" || task.action === "read_logs") && <CommandOutput id={task.id} logs={task.action === "read_logs"} />}
     </article>
   );
 }
 
-function CommandOutput({ id }: { id: string }) {
+function CommandOutput({ id, logs }: { id: string; logs: boolean }) {
   const [lines, show] = useState<LogLine[]>([]);
   const [lost, mark] = useState(false);
   const [error, fail] = useState("");
@@ -194,7 +192,7 @@ function CommandOutput({ id }: { id: string }) {
   }, [lines]);
   return (
     <div className="job-output">
-      <h4>命令输出 <small>最近 128 行 · 已过滤</small></h4>
+      <h4>{logs ? "日志快照" : "命令输出"} <small>{logs ? "按授权截取 · 最多 8 KiB" : "最近 128 行"} · 已过滤</small></h4>
       {lost && <p>部分输出已超出保留范围。</p>}
       {error ? <p role="alert">{error} <button onClick={() => retry((v) => v + 1)}>重新读取</button></p> : (
         <pre ref={box} onScroll={(e) => {

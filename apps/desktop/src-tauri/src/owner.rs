@@ -1,6 +1,8 @@
 //! Owner administration runs only in the bundled Linux app. The WebView can
 //! request a native prompt, but never supplies a local path or observes secret bytes.
 pub mod access;
+pub mod files;
+use crate::packaged;
 use gtk::{Dialog, DialogFlags, ResponseType, prelude::*};
 use std::{fs::OpenOptions, io::Read, os::unix::fs::OpenOptionsExt, sync::Mutex};
 use tauri::{State, WebviewWindow};
@@ -11,11 +13,8 @@ use zterminal_protocol::owner::{MAX_SECRET, Method, OwnerReply, OwnerRequest, Sa
 #[derive(Default)]
 pub struct Pending(Mutex<Option<(String, SavedHost)>>);
 
-fn client(window: &WebviewWindow) -> Result<OwnerClient, &'static str> {
-    let url = window.url().map_err(|_| "owner_disabled")?;
-    if window.label() != "main" || url.scheme() != "tauri" || url.host_str() != Some("localhost") {
-        return Err("owner_disabled");
-    }
+pub(crate) fn client(window: &WebviewWindow) -> Result<OwnerClient, &'static str> {
+    packaged(window)?;
     OwnerClient::configured().map_err(|_| "owner_disabled")
 }
 
@@ -28,6 +27,7 @@ pub async fn manage_hosts(
     if !matches!(
         request,
         OwnerRequest::List
+            | OwnerRequest::Directory { .. }
             | OwnerRequest::Audit { .. }
             | OwnerRequest::Tasks {}
             | OwnerRequest::TaskOutput { .. }
@@ -52,12 +52,12 @@ pub async fn manage_hosts(
 type Secret = Zeroizing<Vec<u8>>;
 fn prompt(parent: &gtk::ApplicationWindow, host: &SavedHost) -> Result<Secret, &'static str> {
     let dialog = Dialog::with_buttons(
-        Some("确认 SSH 主机并登录"),
+        Some("信任这台服务器吗？"),
         Some(parent),
         DialogFlags::MODAL | DialogFlags::DESTROY_WITH_PARENT,
         &[
             ("取消", ResponseType::Cancel),
-            ("测试并保存", ResponseType::Accept),
+            ("信任并验证登录", ResponseType::Accept),
         ],
     );
     dialog.set_default_response(ResponseType::Cancel);
@@ -66,7 +66,7 @@ fn prompt(parent: &gtk::ApplicationWindow, host: &SavedHost) -> Result<Secret, &
     area.set_border_width(18);
     let p = &host.profile;
     let details = gtk::Label::new(Some(&format!(
-        "{}  ·  {}\n{}@{}  ·  端口 {}\n请从可信渠道核对下方指纹后再继续。\n{}",
+        "{}  ·  {}\n{}@{}  ·  端口 {}\n请向管理员确认下面的服务器指纹。信任后会记住这台服务器的身份，连接时自动检查。\n{}",
         p.alias, p.environment, p.login, p.address, p.port, host.fingerprint
     )));
     details.set_selectable(true);
@@ -149,7 +149,7 @@ pub async fn confirm_host(
         .map_err(|_| "owner_unavailable")
 }
 
-async fn native_dialog<T: Send + 'static>(
+pub(crate) async fn native_dialog<T: Send + 'static>(
     window: WebviewWindow,
     show: impl FnOnce(&gtk::ApplicationWindow) -> Result<T, &'static str> + Send + 'static,
 ) -> Result<T, &'static str> {

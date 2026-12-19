@@ -194,7 +194,7 @@ function Explorer({
       />
       <div className="db-tree">
         {databases.some(Boolean) ? (
-          branch("host", host.name, <Server className="db-server" />, databases)
+          branch("host", host.id === "local" ? "本地示例库" : host.name, <Server className="db-server" />, databases)
         ) : (
           <p className="db-empty">没有匹配的对象</p>
         )}

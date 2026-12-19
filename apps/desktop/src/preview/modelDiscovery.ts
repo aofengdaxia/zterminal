@@ -13,7 +13,7 @@ function serviceFixture({ modelsUrl, format, keyRef }: DemoService) {
   const host = new URL(modelsUrl).hostname;
   const preset = providers.find((p) => p.baseUrl + "/models" === modelsUrl);
 
-  if (keyRef === "pending") return { error: "请手动输入演示码 demo" };
+  if (keyRef === "pending") return { error: "测试密钥不能全为空格，可使用 demo" };
   if (host.endsWith(".invalid")) return { error: "连接超时，请检查地址" };
   if (host === "auth.example.com" || (keyRef === "none" && !isLocalService(host)))
     return { error: "401 · 密钥认证失败" };

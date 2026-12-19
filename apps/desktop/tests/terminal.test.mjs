@@ -1,0 +1,415 @@
+import assert from "node:assert/strict";
+import test from "node:test";
+import { inlineReply, singleLine } from "../src/inlineReply.ts";
+import { emptyPrompt, questionDraft } from "../src/echoPrompt.ts";
+import { describeCommand, summarize, platform } from "../src/terminalContext.ts";
+import { statusSpans } from "../src/outputColors.ts";
+import { shellTokens } from "../src/preview/shellSyntax.ts";
+import { excerpt, privateText, trackOutput, questionForExplanation, suggestionOrigin } from "../src/explainOutput.ts";
+import { candidate } from "../src/bashPrompt.ts";
+import { shellForAgent } from "../src/owner.ts";
+
+test("only single-line prompt candidates and conservative argument previews reach history", () => {
+  for (const text of ["", " pwd", "\tpwd", "ls\npwd", "echo\u001b[2J", "ls /\u202espoof"])
+    assert.equal(candidate(text), undefined);
+  for (const text of [
+    "echo private", "read -rs value", "curl --header X", "cat /tmp/.env",
+    "ls /tmp/credentials", "mysql -pvalue", "export A=abc", "sudo -S",
+    "cat /tmp/token", "ssh host", "ls /" + "a".repeat(512),
+  ]) assert.equal(candidate(text), text.split(" ")[0] + " …");
+  assert.equal(candidate("ls -lah ./项目"), "ls -lah ./项目");
+  assert.equal(candidate("pwd"), "pwd");
+});
+
+test("local shell labels reflect supported desktop WebViews", () => {
+  assert.equal(shellForAgent("Mozilla/5.0 (Windows NT 10.0; Win64; x64)"), "PowerShell");
+  assert.equal(shellForAgent("Mozilla/5.0 (Macintosh; Intel Mac OS X)"), "zsh");
+  assert.equal(shellForAgent("Mozilla/5.0 (X11; Linux x86_64)"), "Bash");
+  assert.equal(shellForAgent("other"), undefined);
+});
+
+test("inline AI starts locally at a visible empty prompt, including single Han commits and pasted questions", () => {
+  function prompt(row, overrides = {}) {
+    const line = { getCell: x => ({ getChars: () => row[x], getWidth: () => 1, isInvisible: () => false }) };
+    return { cols: 60, buffer: { active: {
+      type: "normal", baseY: 0, cursorY: 0, viewportY: 0, cursorX: row.length, getLine: () => line, ...overrides,
+    } } };
+  }
+  const mac = prompt("dev@mac ~ % ");
+  assert.equal(questionDraft(mac, "看"), "看");
+  assert.equal(questionDraft(mac, "？"), "");
+  assert.equal(questionDraft(mac, "? explain df -h"), "explain df -h");
+  assert.equal(questionDraft(prompt("root@vm:~# "), "\x1b[200~? 看\r\n磁盘\x1b[201~"), "看 磁盘");
+  const memory = "占用了多少内存";
+  for (const prefix of [" ", "   ", "\t", "\u3000", "\u00a0"]) {
+    assert.equal(questionDraft(mac, prefix + memory), memory);
+    assert.equal(questionDraft(mac, "\x1b[200~" + prefix + memory + "\x1b[201~"), memory);
+    assert.equal(questionDraft(mac, prefix + "cd 中文"), undefined);
+    assert.equal(questionDraft(mac, prefix + "./工具"), undefined);
+  }
+  assert.equal(questionDraft(prompt("dev@mac ~ %  "), "占"), "占");
+  assert.equal(questionDraft(prompt("dev@mac ~ %  "), "？"), "");
+  assert.equal(questionDraft(prompt("$   "), " " + memory), memory);
+  assert.ok(emptyPrompt(prompt("$   ")));
+  assert.ok(!emptyPrompt(prompt("$ ", { cursorX: 4 })));
+  assert.ok(!emptyPrompt(prompt("$ \u3000")));
+  for (const input of ["ls", " ", "q", "cd 中文", "./项目", "\x1b[A", "\r"])
+    assert.equal(questionDraft(mac, input), undefined);
+  for (const term of [prompt("$ echo "), prompt("$   echo "), prompt("$ ls", { cursorX: 2 }), prompt("Password: "),
+    prompt("密码 # "), prompt("$ ", { type: "alternate" }), prompt("$ ", { baseY: 1 })]) {
+    assert.equal(questionDraft(term, "?"), undefined);
+    assert.equal(questionDraft(term, "看"), undefined);
+  }
+});
+
+test("one editable suggestion or just an explanation, including compatible single fences", () => {
+  const result = { text: "展示挂载点。", command: "df -h | head" };
+  assert.deepEqual(inlineReply(JSON.stringify(result)), result);
+  assert.deepEqual(inlineReply("\x60\x60\x60json\n" + JSON.stringify(result) + "\n\x60\x60\x60"), result);
+  assert.deepEqual(inlineReply("展示挂载点。\n\x60\x60\x60sh\ndf -h | head\n\x60\x60\x60"), result);
+  assert.deepEqual(inlineReply('{"command":null,"text":"解释。"}'), { text: "解释。" });
+  assert.deepEqual(inlineReply("df -h"), { text: "df -h" });
+  assert.ok(singleLine("printf '%s; %s' 'x&&y' \"|\""));
+  assert.ok(singleLine("ls -al 2>&1 | head -n 5"));
+});
+
+test("ambiguous, multiline, hidden or chained model output has no fill action", () => {
+  for (const command of ["df -h\npwd", "df\x00", "ls\r", "echo a\u202e", "pwd\u2028id", "ls\x1b[201~",
+    "ls ; pwd", "ls && pwd", "ls || pwd", "ls &", "ls | ", "echo 'missing", "echo \\", "x".repeat(1025)]) {
+    assert.equal(singleLine(command), false);
+    assert.equal(inlineReply(JSON.stringify({ text: "示例", command })).command, undefined);
+  }
+  for (const bad of ['{"text":"示例","command":["a","b"]}', '{"text":"","command":"ls","steps":[]}', '{',
+    '[{"command":"df"},{"command":"ls"}]', "\x60\x60\x60sh\nls\npwd\n\x60\x60\x60",
+    "\x60\x60\x60sh\nls\n\x60\x60\x60\n\x60\x60\x60sh\npwd\n\x60\x60\x60"])
+    assert.deepEqual(inlineReply(bad), inlineReply("{"));
+});
+
+test("diagnostics use only coarse environment fields, known tools, option categories and numeric facts", () => {
+  assert.equal(platform(["ubuntu", "22.04", "aarch64", "bash", "5.1"]), "ubuntu 22.04 · aarch64 · bash 5.1");
+  assert.equal(platform(["private", "host", "private", "bash", "4.4"]), "Linux · bash 4.4");
+  assert.equal(platform(["macos", "14", "x86_64", "bad", "5.9"]), undefined);
+  assert.equal(platform(["linux", "0", "x86_64", "bash", "5.1", "bad"]), undefined);
+  assert.equal(describeCommand("systemctl status nginx"), "systemctl status nginx");
+  assert.equal(describeCommand("ssh demo@example.com -p 12345"), "ssh … -p …");
+  assert.equal(describeCommand("doker ps"), "疑似拼写有误，可能想用 docker ps");
+  assert.equal(describeCommand("ls /Users/somebody/projects"), "ls …");
+  const detail = summarize(describeCommand("ls ~/tmp/file.txt"), 1, "private-text: permission denied:/home/path", false);
+  assert.match(detail, /权限不足/);
+  assert.doesNotMatch(detail, /path|home|private|txt/);
+  assert.match(summarize("df -h", 0, "dev-private 10G 93% /private", true), /使用率 93%/);
+  assert.equal(summarize("df -h", 0, "", false), undefined);
+  assert.equal(summarize("grep …", 1, "", false), undefined);
+  assert.equal(summarize("docker ps", 130, "", true), undefined);
+  for (const secret of [" sudo docker ps", "env", "echo demo", "cat ~/.ssh/id_rsa", "ssh -i any.pem demo",
+    "ls .env", "curl -H 'Authorization: Bearer fixture'", "export TOKEN=example", "cat /etc/shadow", "ls ab\ncd"])
+    assert.equal(describeCommand(secret), undefined);
+});
+
+test("missing programs use a category and cannot inject arguments or terminal output", () => {
+  for (const input of ["fixture-tool2 --flag private-option", "占用了多少内存", "Q"]) {
+    const program = describeCommand(input);
+    assert.equal(program, "未识别的程序");
+    assert.equal(summarize(program, 0, "command not found", false), undefined);
+    assert.equal(summarize(program, 1, "command not found", false), undefined);
+    const summary = summarize(program, 127, "zsh: command not found: private-output", false);
+    assert.match(summary, /127.*未找到命令/);
+    assert.doesNotMatch(summary, /fixture|private|占用了多少内存/);
+  }
+  for (const secret of ["密码占用了多少内存", "demo --token secret", "密钥", "cat ~/.ssh/key"]) {
+    assert.equal(describeCommand(secret), undefined);
+  }
+});
+
+test("only an explicitly requested result can continue the current step", () => {
+  assert.deepEqual(inlineReply('{"text":"检查","command":"df -h","followUp":true}'),
+    { text: "检查", command: "df -h", followUp: true });
+  assert.deepEqual(inlineReply('{"text":"哪个服务？","command":null,"followUp":true}'), { text: "哪个服务？" });
+  for (const command of ["echo $(date)", "echo \x60date\x60", 'echo "$(date)"'])
+    assert.equal(singleLine(command), false);
+  assert.equal(singleLine("echo '$(date)'"), true);
+});
+
+test("highlight tokens cover nested commands, addresses, ports, globs, units and output without coloring a prompt as a log", () => {
+  const line = "docker compose -f ./config.yml ps --all; curl -m 20s localhost:8080 *.log";
+  const tokens = shellTokens(line);
+  assert.equal(tokens.map(t => t.text).join(""), line);
+  for (const [kind, text] of [["subcommand", "ps"], ["path", "./config.yml"], ["pattern", "*.log"],
+    ["address", "localhost"], ["port", "8080"], ["unit", "20s"]])
+    assert.ok(tokens.some(t => t.kind === kind && t.text === text), kind);
+  const text = "文件 09:00:00 ERROR 127.0.0.1:8080 已用 91%";
+  const found = statusSpans(text).map(s => text.slice(s.index, s.index + s.length));
+  assert.deepEqual(found.sort(), ["09:00:00", "127.0.0.1:8080", "91%", "ERROR"]);
+  assert.deepEqual(statusSpans("root@vm # echo ERROR"), []);
+  assert.deepEqual(statusSpans("Password: ERROR"), []);
+  assert.equal(statusSpans("OK ".repeat(100)).length, 12);
+});
+
+test("manual output explanation bounds the excerpt and masks identifiers", () => {
+  const selected = excerpt("目录 /Users/demo/data\r\nuser@machine 192.0.2.123:22", true);
+  assert.equal(selected.text, "目录 /Users/<用户>/data\n<账号> [IPv4_1]:22");
+  assert.match(selected.note, /所选 2 行.*隐去/);
+  assert.ok(excerpt("-".repeat(80) + "\nusage 91%", false).text);
+  assert.equal(excerpt("Usage: 91%\n", false, true).text, "Usage: 91%");
+  assert.equal(excerpt("ok\n".repeat(80), false).text.split("\n").length, 80);
+  for (const value of ["  ", "a\n".repeat(81), "大".repeat(2050)]) assert.equal(excerpt(value, false).text, undefined);
+});
+
+test("IP-only results and selections can be answered locally without guessing an interface", () => {
+  for (const ip of ["192.0.2.27", "2001:db8::1", "fe80::1%en0", "::ffff:192.0.2.4"]) {
+    const result = excerpt(ip + "\r\n", false);
+    assert.ok(result.localAnswer.includes(ip));
+    assert.match(result.note, /本地解读/);
+    assert.ok(!result.text.includes(ip));
+  }
+  const list = excerpt("192.0.2.9 192.0.2.10\n192.0.2.9", false);
+  assert.equal(list.localAnswer, "IP 地址是 192.0.2.9、192.0.2.10。");
+  assert.equal(excerpt("IP 地址： 192.0.2.3", true).localAnswer, "IPv4 地址是 192.0.2.3。");
+  assert.equal(excerpt("192.0.2.3\nAPI_KEY=fixture", false).localAnswer, undefined);
+  for (const value of ["999.0.0.1", "10:00:00", "std::io", "[IPv4_1]", "ERR 192.0.2.3"]) {
+    assert.equal(excerpt(value, false).localAnswer, undefined);
+  }
+});
+
+test("mixed terminal output keeps references distinct and resolves only this excerpt's addresses", () => {
+  const result = excerpt("std::io 09:12:11 192.0.2.8:22 -> [2001:db8::42]:80\nretry 192.0.2.8", true);
+  assert.equal(result.text, "std::io 09:12:11 [IPv4_2]:22 -> [[IPv6_1]]:80\nretry [IPv4_2]");
+  assert.doesNotMatch(JSON.stringify(result), /192\.0\.2\.8|2001:db8/);
+  assert.equal(result.restore("连接 [IPv4_2] 到 [IPv6_1]。"), "连接 192.0.2.8 到 2001:db8::42。");
+  const other = excerpt("literal [IPv4_1], gateway 192.0.2.2", false);
+  assert.equal(other.restore("[IPv4_1] [IPv4_2] [IPv6_1]"), "[IPv4_1] 192.0.2.2 [IPv6_1]");
+  assert.equal(questionForExplanation("", "查询 fe80::42%en0"), "查询 <地址>");
+});
+
+test("possible credentials, invisible controls and private keys stop explanation before IPC", () => {
+  for (const value of ["PASSWORD=fixture", "MYSQL_PWD=fixture", "API_KEY:example", "token = dummy", "Authorization: Bearer fixture",
+    '  "client_secret": "fixture"', "Cookie: a=b", "x https://u:pw@example.invalid",
+    "-----BEGIN OPENSSH PRIVATE KEY-----", "a".repeat(100), "test\u202ehidden", "\x1b[2J",
+    "/Users/project/.ssh/config", "连接密码：fixture", "program --password test", "API Key: fixture"]) {
+    assert.equal(privateText(value), true, value);
+    assert.equal(excerpt("line one\n" + value, true).text, undefined, value);
+  }
+});
+
+test("output bounds are per command, exclude prompt and command, and expire on resize or alternate screen", () => {
+  let parsed, reset, switched, selection, hidden = -1, wrapped = -1;
+  const rows = ["earlier", "dev@host ~ % test"];
+  const b = {
+    type: "normal", baseY: 0, viewportY: 0,
+    get cursorY() { return rows.length - 1; },
+    get cursorX() { return rows.at(-1).length; },
+    getLine: y => rows[y] === undefined ? undefined : ({
+      isWrapped: y === wrapped,
+      getCell: x => ({ isInvisible: () => hidden === y, getChars: () => rows[y][x], getWidth: () => 1 }),
+      translateToString: () => rows[y],
+    }),
+  };
+  const disposable = { dispose() {} };
+  const output = trackOutput({
+    cols: 80, buffer: { active: b, onBufferChange(fn) { switched = fn; return disposable; } },
+    registerMarker: () => ({ line: b.cursorY, dispose() { this.isDisposed = true; } }),
+    getSelectionPosition: () => selection,
+    getSelection: () => "fixture",
+    onWriteParsed(fn) { parsed = fn; return disposable; },
+    onResize(fn) { reset = fn; return disposable; },
+  });
+  output.begin();
+  rows.push("hidden continuation of command", "one", "two", "dev@host ~ % ");
+  wrapped = 2;
+  parsed();
+  assert.equal(output.read().text, "one\ntwo");
+  hidden = 3;
+  assert.equal(output.read().text, undefined);
+  hidden = -1;
+  reset();
+  assert.equal(output.read().text, undefined);
+  rows[5] += "df -h";
+  output.begin();
+  rows.push("new");
+  output.event("C");
+  rows.push("dev@host ~ % ");
+  output.event("D");
+  assert.equal(output.read().text, "new");
+  b.type = "alternate";
+  switched();
+  assert.equal(output.read().text, undefined);
+  b.type = "normal";
+  rows[7] += "printenv";
+  output.begin();
+  rows.push("unlabeled-secret", "dev@host ~ % ");
+  parsed();
+  assert.equal(output.read().text, undefined);
+  rows.push("MYSQL_PWD=", "fixture");
+  wrapped = rows.length - 1;
+  selection = { start: { y: wrapped, x: 0 }, end: { y: wrapped, x: 7 } };
+  assert.equal(output.read().text, undefined);
+  rows[wrapped - 1] = "some label: ";
+  assert.equal(output.read().text, "fixture");
+  output.dispose();
+});
+
+test("only a bounded, filtered question and a known suggestion are linked", () => {
+  const question = questionForExplanation("", "空间还剩多少？");
+  const refined = questionForExplanation(question, "只看根目录");
+  assert.equal(refined, "空间还剩多少？\n只看根目录");
+  assert.equal(questionForExplanation(refined, "只看根目录"), refined);
+  assert.equal(questionForExplanation(refined, "API_KEY=fixture"), "");
+  assert.equal(questionForExplanation("", "查一下 /Users/name/a 和 192.0.2.34"), "查一下 /Users/<用户>/a 和 <地址>");
+  assert.equal(questionForExplanation("", "大".repeat(350)), "");
+  assert.equal(suggestionOrigin(undefined, refined, "ls"), undefined);
+  assert.equal(suggestionOrigin("v1", refined, "echo token=fixture"), undefined);
+  assert.deepEqual(suggestionOrigin("v1", refined, "df -h /"), {
+    revision: "v1", question: refined, command: "df -h /",
+  });
+});
+
+function resultFixture(integrated = false) {
+  let parsed, selection;
+  const rows = ["older output", "$ "];
+  const buffer = {
+    type: "normal", baseY: 0, viewportY: 0,
+    get cursorY() { return rows.length - 1; },
+    get cursorX() { return rows.at(-1).length; },
+    getLine: y => rows[y] === undefined ? undefined : ({
+      getCell: x => ({ isInvisible: () => false, getChars: () => rows[y][x] ?? "", getWidth: () => 1 }),
+      translateToString: () => rows[y],
+    }),
+  };
+  const disposable = { dispose() {} };
+  const output = trackOutput({
+    cols: 80, buffer: { active: buffer, onBufferChange: () => disposable },
+    registerMarker: () => ({ line: buffer.cursorY, dispose() { this.isDisposed = true; } }),
+    hasSelection: () => !!selection,
+    getSelectionPosition: () => selection, getSelection: () => rows[selection.start.y],
+    onWriteParsed(fn) { parsed = fn; return disposable; }, onResize: () => disposable,
+  }, () => integrated);
+
+  return { buffer, rows, output, parsed, select(y) {
+    selection = y === undefined ? undefined : { start: { y, x: 0 }, end: { y, x: 3 } };
+  } };
+}
+
+test("the result action and question belong only to their submitted command and its rows", () => {
+  const { buffer, rows, output, parsed, select } = resultFixture();
+  const origin = { revision: "v1", question: "还剩多少空间？", command: "df -h" };
+  output.begin(origin);
+  assert.equal(output.actionPosition(), undefined);
+  rows[1] += "df -h";
+  rows.push("Avail", "42G", "$ ");
+  parsed();
+  assert.deepEqual(output.actionPosition().result, { row: 3, col: 3 });
+  assert.equal(output.read().origin, origin);
+  select(3);
+  assert.equal(output.actionPosition(), undefined);
+  assert.equal(output.read().origin, origin);
+  select(0);
+  assert.equal(output.read().origin, undefined);
+  select();
+  output.forget();
+  assert.equal(output.read().origin, undefined);
+  for (const [padding, command] of [["", "df -h"], ["", "df -i"], ["  ", "df -h"], ["  ", " df -h"]]) {
+    rows[rows.length - 1] += padding;
+    output.stage(origin);
+    rows[rows.length - 1] += command;
+    output.begin();
+    rows.push("result", "$ ");
+    parsed();
+    assert.equal(output.read().origin, command === origin.command ? origin : undefined);
+  }
+  output.begin();
+  rows.push("first", "last     ", "   ", "$ ");
+  parsed();
+  const last = rows.length - 3;
+  assert.deepEqual(output.actionPosition().result, { row: last, col: 4 });
+  // Scrollback can contain the command while the result is still visible.
+  buffer.baseY = buffer.viewportY = last - 1;
+  Object.defineProperty(buffer, "cursorY", { get: () => rows.length - 1 - buffer.baseY });
+  assert.deepEqual(output.actionPosition().result, { row: 1, col: 4 });
+  buffer.baseY = buffer.viewportY = 0;
+  output.begin();
+  rows.push("     ", "$ ");
+  parsed();
+  assert.equal(output.actionPosition(), undefined);
+  output.begin();
+  rows.push("$ ");
+  parsed();
+  assert.equal(output.actionPosition(), undefined);
+  assert.equal(output.read().origin, undefined);
+  output.dispose();
+});
+
+test("a summary is consumed once, after the real shell boundary and prompt, including silent failures", () => {
+  const { rows, output, parsed } = resultFixture(true);
+  const origin = { revision: "v1", question: "有日志吗？", command: "test -f app.log" };
+  assert.equal(output.begin(origin), true);
+  rows[1] += origin.command;
+  rows.push("$ ");
+  parsed();
+  assert.equal(output.takeSummary(), undefined);
+  rows[2] = "";
+  output.event("C");
+  parsed();
+  assert.equal(output.takeSummary(), undefined);
+  output.event("D", 1);
+  assert.equal(output.takeSummary(), undefined);
+  rows[2] = "$ ";
+  parsed();
+  assert.equal(output.hintPosition(), undefined);
+  const result = output.takeSummary();
+  assert.equal(result.origin, origin);
+  assert.equal(result.exitCode, 1);
+  assert.match(result.text, /没有可见/);
+  assert.equal(output.takeSummary(), undefined);
+  assert.ok(output.hintPosition());
+  // No old exit status or question should survive the next Enter.
+  rows[2] += "ls";
+  assert.equal(output.begin(), false);
+  rows.push("foo");
+  output.event("C");
+  rows.push("$ ");
+  output.event("D", 0);
+  assert.equal(output.read().text, "foo");
+  assert.equal(output.read().exitCode, 0);
+  assert.equal(output.read().origin, undefined);
+  assert.equal(output.takeSummary(), undefined);
+  output.dispose();
+});
+
+test("SSH summaries never borrow other echoes, selections, secret output or a cancelled intent", () => {
+  const { rows, output, parsed, select } = resultFixture();
+  const origin = { revision: "v1", question: "查看容量", command: "df -h" };
+  function finish(echo, answer) {
+    output.begin(origin);
+    rows[rows.length - 1] += echo;
+    rows.push(answer);
+    parsed();
+    assert.equal(output.takeSummary(), undefined);
+    rows.push("$ ");
+    parsed();
+  }
+  finish("different command", "unrelated");
+  assert.equal(output.takeSummary(), undefined);
+  assert.equal(output.read().origin, undefined);
+  assert.ok(output.hintPosition());
+  finish("df -h", "one");
+  select(0);
+  assert.equal(output.takeSummary(), undefined);
+  select();
+  assert.equal(output.takeSummary(), undefined);
+  finish("df -h", "two");
+  output.forget();
+  assert.equal(output.takeSummary(), undefined);
+  assert.equal(output.read().origin, undefined);
+  finish("df -h", "API_KEY=fixture");
+  const blocked = output.takeSummary();
+  assert.equal(blocked.text, undefined);
+  assert.match(blocked.note, /未发送/);
+  finish("df -h", "91% ");
+  assert.equal(output.hintPosition(), undefined);
+  const result = output.takeSummary();
+  assert.equal(result.text, "91%");
+  assert.equal(result.origin, origin);
+  assert.equal(result.exitCode, undefined);
+  assert.equal(output.takeSummary(), undefined);
+  output.dispose();
+});

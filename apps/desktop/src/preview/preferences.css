@@ -369,3 +369,10 @@
     display: none;
   }
 }
+
+.model-control.native-model-key { justify-content: flex-start; font-weight: 400; color: var(--sub); }
+.model-control.native-model-key:hover { color: var(--text); border-color: var(--accent); }
+
+.model-diagnostics { display: flex; align-items: flex-start; gap: 9px; font-size: 13px; cursor: pointer; }
+.model-diagnostics input { margin: 2px 0 0; accent-color: var(--accent); width: 15px; height: 15px; flex: none; }
+.model-diagnostics small { display: block; color: var(--sub); font-size: 12px; margin-top: 4px; line-height: 1.55; }

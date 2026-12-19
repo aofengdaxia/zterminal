@@ -12,7 +12,7 @@ const root = resolve(desktop, "../..");
 const probe = resolve(root, process.env.CARGO_TARGET_DIR || "target", "debug/examples/pty_probe");
 export const executablePath = process.env.CHROMIUM_PATH || "/usr/bin/chromium";
 
-async function mount(page) {
+async function mount(page, integration) {
   const bundle = await build({
     root: desktop,
     configFile: false,
@@ -38,14 +38,14 @@ async function mount(page) {
   await page.addScriptTag({ content: script.code });
   // A navigation destroys this handle. Never make the input bridge available
   // to any URL, iframe or other window.
-  return page.evaluateHandle(() => window.PtyLab.openTerminal());
+  return page.evaluateHandle((enabled) => window.PtyLab.openTerminal(enabled), integration);
 }
 
-export async function connect(page) {
+export async function connect(page, integration = false) {
   if (process.platform !== "linux") throw new Error("The PTY lab requires Linux.");
   await access(probe);
-  const view = await mount(page);
-  const child = spawn(probe, [], {
+  const view = await mount(page, integration);
+  const child = spawn(probe, integration ? ["--integration"] : [], {
     stdio: ["pipe", "pipe", "inherit"],
     env: { PATH: "/usr/bin:/bin", LANG: "C.UTF-8" },
   });

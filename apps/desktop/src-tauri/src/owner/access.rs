@@ -26,7 +26,10 @@ pub struct FileIdentity {
 #[derive(Default)]
 pub struct Reviewed(Mutex<Option<FileIdentity>>);
 
-async fn read(service: OwnerClient, request: OwnerRequest) -> Result<OwnerReply, String> {
+pub(super) async fn read(
+    service: OwnerClient,
+    request: OwnerRequest,
+) -> Result<OwnerReply, String> {
     match service
         .call(request, &[])
         .await
@@ -98,28 +101,7 @@ pub async fn review_local_file(
         _ => return Err("owner_unavailable"),
     }
     *state.0.lock().map_err(|_| "owner_unavailable")? = None;
-    let path = native_dialog(window, |parent| {
-        let dialog = gtk::FileChooserDialog::with_buttons(
-            Some("选择已审核的本地副本"),
-            Some(parent),
-            gtk::FileChooserAction::Open,
-            &[
-                ("取消", ResponseType::Cancel),
-                ("计算摘要", ResponseType::Accept),
-            ],
-        );
-        dialog.set_local_only(true);
-        dialog.set_modal(true);
-        dialog.set_default_response(ResponseType::Accept);
-        let accepted = dialog.run() == ResponseType::Accept;
-        let path = dialog.filename();
-        dialog.close();
-        if !accepted {
-            return Err("cancelled");
-        }
-        path.ok_or("invalid_local_file")
-    })
-    .await?;
+    let path = super::files::pick(window, None).await?;
     let (bytes, sha256) =
         tauri::async_runtime::spawn_blocking(move || zterminal_ipc::tasks::review_file(&path))
             .await
@@ -180,6 +162,9 @@ fn review_details(
     };
     // Debug quoting escapes embedded controls, including bidirectional overrides.
     let action = match rule {
+        Rule::ReadLogs { source, max_lines } => format!(
+            "读取末尾最多 {max_lines} 行  {source:?}\n每次最多返回 8 KiB。授权期内可反复读取，请确认日志已脱敏且目录可信。"
+        ),
         Rule::Check { program } => format!("执行固定检查  {program:?}\n请确认脚本输出可交给助手。"),
         Rule::Upload {
             destination,
@@ -203,18 +188,14 @@ fn review_details(
     ))
 }
 
-fn confirm(
+pub(super) fn confirm(
     parent: &gtk::ApplicationWindow,
     details: &str,
-    revoke: bool,
+    title: &str,
+    button: &str,
 ) -> Result<(), &'static str> {
-    let button = if revoke {
-        "确认撤销"
-    } else {
-        "确认授权"
-    };
     let dialog = Dialog::with_buttons(
-        Some("核对助手权限"),
+        Some(title),
         Some(parent),
         DialogFlags::MODAL,
         &[
@@ -269,7 +250,19 @@ pub async fn confirm_access(
         state.0.lock().map_err(|_| "owner_unavailable")?.as_ref(),
     )?;
     let revoke = matches!(request, OwnerRequest::Revoke { .. });
-    native_dialog(window, move |parent| confirm(parent, &details, revoke)).await?;
+    native_dialog(window, move |parent| {
+        confirm(
+            parent,
+            &details,
+            "核对助手权限",
+            if revoke {
+                "确认撤销"
+            } else {
+                "确认授权"
+            },
+        )
+    })
+    .await?;
     read(service, request).await
 }
 #[cfg(test)]

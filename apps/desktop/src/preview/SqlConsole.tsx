@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState, type ReactNode } from "react";
+import { useEffect, useRef, useState, type ReactNode, type RefObject } from "react";
 import { CircleAlert, LoaderCircle, Play, RotateCcw, Square, Table2 } from "lucide-react";
 import QueryWorker from "./query.worker?worker";
 import { maxSqlLength, type QueryOutcome, type QueryRequest } from "./query";
@@ -11,7 +11,7 @@ export type Worksheet = {
 };
 
 const keywords = new Set(
-  "select from left right inner join outer on with where and or not is null case when then else end distinct as order by group having asc desc union all limit offset in like between true false".split(
+  "select from left right inner join outer on with where and or not is null case when then else end distinct as order by group having asc desc union all limit offset in like between true false insert into update delete set create alter drop table index view values explain show describe returning primary key default".split(
     " ",
   ),
 );
@@ -60,9 +60,6 @@ export function SqlConsole({
   change: (next: Worksheet) => void;
 }) {
   const input = useRef<HTMLTextAreaElement>(null);
-  const paint = useRef<HTMLPreElement>(null);
-  const gutter = useRef<HTMLPreElement>(null);
-  const [height, setHeight] = useState(182);
   const [selection, select] = useState(false);
   const [busy, setBusy] = useState(false);
   const cancel = useRef<(() => void) | undefined>(undefined);
@@ -148,55 +145,14 @@ export function SqlConsole({
         </button>
       </div>
       <div className="sql-body">
-        <div className="sql-editor" style={{ height }}>
-          <pre ref={gutter} className="sql-lines" aria-hidden>
-            {text
-              .split("\n")
-              .map((_, i) => i + 1)
-              .join("\n")}
-          </pre>
-          <div className="sql-source">
-            <pre aria-hidden ref={paint}>
-              {highlight(text)}
-            </pre>
-            <textarea
-              autoFocus
-              aria-label="SQL 编辑器"
-              ref={input}
-              value={text}
-              maxLength={maxSqlLength}
-              readOnly={busy}
-              wrap="off"
-              spellCheck={false}
-              autoCapitalize="none"
-              autoCorrect="off"
-              autoComplete="off"
-              placeholder="输入 SELECT 查询…"
-              onSelect={(e) => select(e.currentTarget.selectionStart !== e.currentTarget.selectionEnd)}
-              onScroll={(e) => {
-                const { scrollTop, scrollLeft } = e.currentTarget;
-                paint.current!.scrollTop = scrollTop;
-                paint.current!.scrollLeft = scrollLeft;
-                gutter.current!.scrollTop = scrollTop;
-              }}
-              onChange={(e) => change({ ...sheet, text: e.target.value })}
-              onKeyDown={(e) => {
-                if (e.key === "Enter" && (e.ctrlKey || e.metaKey) && !e.nativeEvent.isComposing) {
-                  e.preventDefault();
-                  run();
-                }
-              }}
-            />
-          </div>
-          <DatabaseDivider
-            label="调整编辑器高度"
-            size={height}
-            resize={setHeight}
-            initial={182}
-            min={78}
-            max={600}
-          />
-        </div>
+        <SqlEditor
+          input={input}
+          text={text}
+          busy={busy}
+          select={select}
+          change={(next) => change({ ...sheet, text: next })}
+          run={run}
+        />
         {busy ? (
           <p className="db-empty" role="status">
             <LoaderCircle className="model-spin" />
@@ -224,6 +180,81 @@ export function SqlConsole({
           />
         )}
       </div>
+    </div>
+  );
+}
+
+export function SqlEditor({
+  input,
+  text,
+  busy,
+  select,
+  change,
+  run,
+  limit = maxSqlLength,
+  placeholder = "输入 SELECT 查询…",
+}: {
+  input: RefObject<HTMLTextAreaElement | null>;
+  text: string;
+  busy: boolean;
+  select: (selected: boolean) => void;
+  change: (text: string) => void;
+  run: () => void;
+  limit?: number;
+  placeholder?: string;
+}) {
+  const paint = useRef<HTMLPreElement>(null);
+  const gutter = useRef<HTMLPreElement>(null);
+  const [height, setHeight] = useState(182);
+  return (
+    <div className="sql-editor" style={{ height }}>
+      <pre ref={gutter} className="sql-lines" aria-hidden>
+        {text
+          .split("\n")
+          .map((_, i) => i + 1)
+          .join("\n")}
+      </pre>
+      <div className="sql-source">
+        <pre aria-hidden ref={paint}>
+          {highlight(text)}
+        </pre>
+        <textarea
+          autoFocus
+          aria-label="SQL 编辑器"
+          ref={input}
+          value={text}
+          maxLength={limit}
+          readOnly={busy}
+          wrap="off"
+          spellCheck={false}
+          autoCapitalize="none"
+          autoCorrect="off"
+          autoComplete="off"
+          placeholder={placeholder}
+          onSelect={(e) => select(e.currentTarget.selectionStart !== e.currentTarget.selectionEnd)}
+          onScroll={(e) => {
+            const { scrollTop, scrollLeft } = e.currentTarget;
+            paint.current!.scrollTop = scrollTop;
+            paint.current!.scrollLeft = scrollLeft;
+            gutter.current!.scrollTop = scrollTop;
+          }}
+          onChange={(e) => change(e.target.value)}
+          onKeyDown={(e) => {
+            if (e.key === "Enter" && (e.ctrlKey || e.metaKey) && !e.nativeEvent.isComposing) {
+              e.preventDefault();
+              run();
+            }
+          }}
+        />
+      </div>
+      <DatabaseDivider
+        label="调整编辑器高度"
+        size={height}
+        resize={setHeight}
+        initial={182}
+        min={78}
+        max={600}
+      />
     </div>
   );
 }

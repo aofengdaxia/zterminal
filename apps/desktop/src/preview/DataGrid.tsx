@@ -72,6 +72,14 @@ function cell(column: string, value: Value) {
   return value;
 }
 
+export function clipboardText(records: Value[][]) {
+  return records
+    .map((row) =>
+      row.map((value) => (value === null ? "NULL" : String(value).replace(/[\t\r\n]/g, " "))).join("\t"),
+    )
+    .join("\n");
+}
+
 export function DataGrid({
   data,
   label,
@@ -104,15 +112,8 @@ export function DataGrid({
 
   async function copy() {
     const records = [columns.map((c) => c.name), ...matches];
-    const text = records
-      .map((row) =>
-        row
-          .map((value) => (value === null ? "NULL" : String(value).replace(/[\t\r\n]/g, " ")))
-          .join("\t"),
-      )
-      .join("\n");
     try {
-      await navigator.clipboard.writeText(text);
+      await navigator.clipboard.writeText(clipboardText(records));
       setCopied("已复制");
     } catch {
       setCopied("复制失败");
@@ -219,7 +220,11 @@ export function DataGrid({
         {!matches.length && <p className="db-empty">{term ? "没有匹配的行" : "查询返回 0 行"}</p>}
       </div>
       <footer className="db-foot">
-        <span>{truncated ? "仅显示前 500 行" : `${rows.length} 行 · ${columns.length} 列`}</span>
+        <span>
+          {truncated
+            ? "结果已截断，显示前 " + rows.length + " 行"
+            : `${rows.length} 行 · ${columns.length} 列`}
+        </span>
         <div className="spacer" />
         <select
           value={size}

@@ -1,3 +1,4 @@
+import { attachPrompt, type Completed } from "../src/bashPrompt";
 import { Terminal } from "@xterm/xterm";
 import { FitAddon } from "@xterm/addon-fit";
 import "@xterm/xterm/css/xterm.css";
@@ -8,7 +9,7 @@ type Frame =
 
 // Only the developer launcher holds the returned object. No service URL or
 // global API accepting keystrokes is installed by the application.
-export function openTerminal() {
+export function openTerminal(integration = false) {
   const viewport = document.querySelector<HTMLElement>("main")!;
   const dimensions = document.querySelector<HTMLElement>("output")!;
   const close = document.querySelector("button")!;
@@ -17,6 +18,7 @@ export function openTerminal() {
     fontSize: 15,
     lineHeight: 1.18,
     cursorBlink: true,
+    allowProposedApi: true,
     theme: {
       background: "#11131a",
       foreground: "#e2e6f0",
@@ -27,6 +29,9 @@ export function openTerminal() {
   const fit = new FitAddon();
   term.loadAddon(fit);
   term.open(viewport);
+  const entries: Completed[] = [];
+  let recording = integration;
+  const prompt = integration ? attachPrompt(term, "01".repeat(16), (entry) => entries.push(entry), () => {}, () => recording) : undefined;
   const pending: Frame[] = [];
   let receiver: ((frame: Frame) => void) | undefined;
   let active = true;
@@ -59,6 +64,9 @@ export function openTerminal() {
 
   return {
     terminal: term,
+    entries,
+    setRecording(enabled: boolean) { recording = enabled; },
+    fill: (text: string) => prompt?.fill(text),
     next() {
       return (
         pending.shift() ??

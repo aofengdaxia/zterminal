@@ -24,6 +24,7 @@ import {
   activate,
   closeTab,
   connect,
+  connectShell,
   dock,
   measure,
   resizeSplit,
@@ -133,6 +134,23 @@ test("a question prefix routes even a literal command to the assistant", () => {
 });
 
 const visible = (view) => Array.from(measure(view.tree).panes.keys());
+test("packaged startup uses just one live local PTY and new tabs have independent identities", () => {
+  const initial = workspace(true);
+  assert.deepEqual(startDemo({}, false).sessions, {});
+  const [first] = initial.tabs;
+  assert.equal(initial.tabs.length, 1);
+  assert.deepEqual(visible(initial), [first.id]);
+  assert.equal(initial.active, first.id);
+  assert.equal(first.kind, "shell");
+  assert.equal(first.target, null);
+  const next = connectShell(initial, null);
+  assert.notEqual(next.active, first.id);
+  assert.equal(next.tabs[1].number, 2);
+  assert.equal(next.tabs[1].host, first.host);
+  assert.deepEqual(visible(dock(next, next.active, next.active, "right")), [first.id, next.active]);
+  assert.deepEqual(workspace().tabs.map((t) => t.kind), ["terminal", "terminal", "terminal"]);
+});
+
 test("focus preserves the pane arrangement and other tabs only replace the active pane", () => {
   const initial = workspace();
   assert.deepEqual(visible(initial), ["web"]);
@@ -596,4 +614,21 @@ test("connection failures never fall back to a preset catalog or success", () =>
     assert.match(outcome.message, message);
     assert.doesNotMatch(outcome.message, /https?:/);
   }
+});
+test("real panes keep their peer and revision through drag, zoom and close", () => {
+  const host = { id: "web", revision: "before" };
+  let ws = connectShell(workspace(), host);
+  const remote = ws.active;
+  ws = connectShell(ws, null);
+  const local = ws.active;
+  ws = dock(ws, remote, local, "right");
+  assert.equal(measure(ws.tree).panes.size, 2);
+  assert.equal(ws.tabs.find((tab) => tab.id === remote).target, host);
+  assert.equal(ws.tabs.find((tab) => tab.id === local).target, null);
+  ws = activate(ws, "web");
+  assert.equal(ws.tabs.find((tab) => tab.id === ws.active).kind, "terminal");
+  ws = closeTab(ws, local);
+  ws = connectShell(ws, { id: "web", revision: "after" });
+  assert.equal(ws.tabs.find((tab) => tab.id === ws.active).number, 2);
+  assert.equal(ws.tabs.find((tab) => tab.id === remote).target.revision, "before");
 });
