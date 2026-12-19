@@ -4,6 +4,7 @@ use super::{
 };
 use crate::{file_drop::Drops, packaged};
 use files::{
+    jobs::{Job, Jobs, Summary},
     local::{Browser, Listing},
     operations::{self, Action, Preview},
 };
@@ -161,7 +162,7 @@ struct Session {
     connection: tokio::sync::Mutex<Connection>,
 }
 #[derive(Default)]
-pub struct Files(Mutex<HashMap<String, Arc<Session>>>);
+pub struct Files(Mutex<HashMap<String, Arc<Session>>>, Jobs);
 
 impl Files {
     pub fn clear(&self) {
@@ -170,6 +171,7 @@ impl Files {
         }
     }
     fn forget(&self, target: &Target) {
+        self.1.suspend(&target.revision);
         if let Ok(mut live) = self.0.lock() {
             live.retain(|_, s| s.target.revision != target.revision);
         }
@@ -319,6 +321,34 @@ pub enum Transfer {
     },
 }
 
+#[derive(Serialize)]
+pub struct TransferProgress {
+    #[serde(flatten)]
+    progress: files::Progress,
+    task: Option<String>,
+}
+
+async fn sftp(connection: &Connection) -> Result<russh_sftp::client::SftpSession> {
+    let sftp = timeout(NETWORK_LIMIT, async {
+        let channel = connection
+            .session
+            .channel_open_session()
+            .await
+            .map_err(|_| "session_closed")?;
+        channel
+            .request_subsystem(true, "sftp")
+            .await
+            .map_err(|_| "channel_rejected")?;
+        russh_sftp::client::SftpSession::new(channel.into_stream())
+            .await
+            .map_err(|_| "channel_rejected")
+    })
+    .await
+    .map_err(|_| "ssh_timeout")??;
+    sftp.set_timeout(30);
+    Ok(sftp)
+}
+
 #[tauri::command]
 pub async fn mac_transfer(
     window: WebviewWindow,
@@ -326,16 +356,13 @@ pub async fn mac_transfer(
     drops: State<'_, Drops>,
     id: String,
     request: Transfer,
-    progress: Channel<files::Progress>,
+    progress: Channel<TransferProgress>,
 ) -> Result<()> {
     packaged(&window)?;
     let session = state.get(&id)?;
     let connection = session.connection.try_lock().map_err(|_| "login_busy")?;
-    let details = store::open(&window)?
-        .record(&session.target)?
-        .host
-        .profile
-        .description();
+    let host = store::open(&window)?.record(&session.target)?.host.clone();
+    let details = host.profile.description();
     let browser = || session.local.lock().map_err(|_| "session_closed");
     let check = || -> Result<()> {
         state.get(&id)?;
@@ -419,42 +446,131 @@ pub async fn mac_transfer(
         }
     };
     check()?;
-    let sftp = timeout(NETWORK_LIMIT, async {
-        let channel = connection
-            .session
-            .channel_open_session()
-            .await
-            .map_err(|_| "session_closed")?;
-        channel
-            .request_subsystem(true, "sftp")
-            .await
-            .map_err(|_| "channel_rejected")?;
-        russh_sftp::client::SftpSession::new(channel.into_stream())
-            .await
-            .map_err(|_| "channel_rejected")
-    })
-    .await
-    .map_err(|_| "ssh_timeout")??;
-    let report = |update| {
-        state.get(&id)?;
-        progress.send(update).map_err(|_| "session_closed")
-    };
-    state.get(&id)?;
-    match work {
-        Work::Upload(directory, path) => files::upload(&sftp, &directory, &path, &report).await,
-        Work::Download(source, bytes, dir) => {
-            files::download(&sftp, &source, bytes, &dir, &report).await
-        }
+    let mut job = match work {
+        Work::Upload(directory, path) => Job::new(&host, true, &directory, path, None)?,
+        Work::Download(source, bytes, dir) => Job::new(&host, false, &source, dir, Some(bytes))?,
         Work::Remote(directory, entry, action) => {
+            let client = sftp(&connection).await?;
+            check()?;
+            let report = |update| {
+                state.get(&id)?;
+                progress
+                    .send(TransferProgress {
+                        progress: update,
+                        task: None,
+                    })
+                    .map_err(|_| "session_closed")
+            };
             if let Some(copy) =
-                operations::remote(&sftp, &directory, &entry, action, &report).await?
+                operations::remote(&client, &directory, &entry, action, &report).await?
             {
                 state.get(&id)?;
                 native::preview(copy)?;
             }
-            Ok(())
+            return Ok(());
+        }
+    };
+    // After acceptance the job holds the connection. Closing its tab retires
+    // browsing handles without revoking the transfer or exposing a local path.
+    let base = store::base(&window)?;
+    let jobs = &state.1;
+    jobs.start(&base, &job)?;
+    let task = job.info.id.clone();
+    let send = |p: files::Progress| {
+        if p.phase == "publishing" {
+            store::open(&window)?.record(&session.target)?;
+        }
+        let _ = progress.send(TransferProgress {
+            progress: p,
+            task: Some(task.clone()),
+        });
+        Ok(())
+    };
+    let result = async {
+        send(files::Progress {
+            phase: "preparing",
+            bytes: 0,
+            total: job.info.total,
+        })?;
+        let client = sftp(&connection).await?;
+        jobs.run(&base, &client, &mut job, &send).await
+    }
+    .await;
+    jobs.finish(&base, &task, result)
+}
+
+#[derive(Deserialize)]
+#[serde(tag = "op", rename_all = "snake_case", deny_unknown_fields)]
+pub enum TaskRequest {
+    List,
+    Pause { id: String },
+    Cancel { id: String },
+    Resume { id: String },
+    Version { id: String },
+    Discard { id: String },
+    Forget { id: String },
+}
+
+#[tauri::command]
+pub async fn mac_file_tasks(
+    window: WebviewWindow,
+    state: State<'_, Files>,
+    request: TaskRequest,
+) -> Result<Vec<Summary>> {
+    packaged(&window)?;
+    let jobs = &state.1;
+    let base = store::base(&window)?;
+    let version = matches!(request, TaskRequest::Version { .. });
+    let discard = matches!(request, TaskRequest::Discard { .. });
+    match request {
+        TaskRequest::List => (),
+        TaskRequest::Forget { id } => jobs.forget(&base, &id)?,
+        TaskRequest::Pause { id } => jobs.stop(&base, &id, false)?,
+        TaskRequest::Cancel { id } => jobs.stop(&base, &id, true)?,
+        TaskRequest::Resume { id } | TaskRequest::Version { id } | TaskRequest::Discard { id } => {
+            let mut job = jobs.claim(&base, &id, version, discard)?;
+            let target = Target {
+                host_id: job.host_id.clone(),
+                revision: job.revision.clone(),
+            };
+            let result = async {
+                if discard && !job.needs_remote_cleanup() {
+                    job.discard_local().map_err(|_| "cleanup_unknown")?;
+                    return Err("task_cancelled");
+                }
+                let browser = Browser::new(
+                    window.path().home_dir().map_err(|_| "unsafe_folder")?,
+                    base.clone(),
+                )?;
+                let dest = if job.info.upload {
+                    job.local.clone()
+                } else {
+                    job.local.join(&job.info.name)
+                };
+                browser.allowed(&dest)?;
+                let record = store::open(&window)?.record(&target)?.host.clone();
+                if record.fingerprint.is_empty() {
+                    return Err("host_key_changed");
+                }
+                let connection = connect(&window, &target, true, |_| {}).await?;
+                let client = sftp(&connection).await?;
+                store::open(&window)?.record(&target)?;
+                jobs.run(&base, &client, &mut job, &|p| {
+                    if p.phase == "publishing" {
+                        store::open(&window)?.record(&target)?;
+                    }
+                    Ok(())
+                })
+                .await
+            }
+            .await;
+            match jobs.finish(&base, &id, result) {
+                Ok(()) | Err("task_cancelled" | "transfer_paused" | "destination_exists") => (),
+                Err(e) => return Err(e),
+            }
         }
     }
+    jobs.list(&base)
 }
 
 pub(crate) async fn database_tunnel(

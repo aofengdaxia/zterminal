@@ -1,5 +1,6 @@
 import { Channel, invoke } from "@tauri-apps/api/core";
 import { createContext, useContext, useEffect, useEffectEvent, useLayoutEffect, useState } from "react";
+import { hasTransfers } from "./transferTasks";
 import { Modal } from "./preview/Views";
 import type { Tab } from "./preview/layout";
 
@@ -46,6 +47,9 @@ export function useCloseGuard(
         if (reason) reasons.push(reason);
       }
       if (reasons.length) warnings.push({ id: tab.id, name: title(tab), reasons });
+    }
+    if ("window" in request && hasTransfers()) {
+      warnings.push({ id: "transfers", name: "文件传送", reasons: ["退出应用可能中断传输。请先在任务记录中暂停并核对状态。"] });
     }
     return warnings;
   }

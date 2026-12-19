@@ -173,3 +173,11 @@
   .fm-title, .fm-address, .fm-actions { min-height: 32px; height: 32px; padding-block: 0; }
   .fm-head { display: none; }
 }
+.fm-status .fm-version, .fm-status .fm-tasks { color: var(--accent); }
+.fm-status button { flex-shrink: 0; }
+@container filemanager (max-width: 640px) {
+  .fm-status { flex-wrap: wrap; padding: 4px 8px; gap: 4px; }
+  .fm-status > span { flex: 1 1 calc(100% - 24px); white-space: normal; overflow-wrap: anywhere; }
+  .fm-status progress { flex: 1; min-width: 40px; }
+  .fm-status .fm-tasks { margin-left: auto; }
+}

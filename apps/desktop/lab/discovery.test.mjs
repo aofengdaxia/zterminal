@@ -1718,15 +1718,48 @@ test("Mac file manager scopes typed paths, preview, edit and both drag direction
       if (cmd === "watch_drops") { window.dropReceiver = args.receiver; return; }
       if (cmd === "mac_local_files") {
         const path = args.request.op === "choose" ? "@/" : args.request.path;
-        return { path, folder: "folder-id", entries: path === "~/" ? root : local };
+        return { path, folder: "folder-id", label: path.startsWith("@") ? "交付目录" : null, entries: path === "~/" ? root : local };
       }
       if (cmd === "mac_list_files") {
         const path = args.path ?? "/home/tester";
         if (path === "/missing") throw "directory_unavailable";
         return { path, entries: path.endsWith("/logs") ? rows(["today.log"]) : remote };
       }
+      if (cmd === "mac_file_tasks") {
+        const { op, id } = args.request;
+        const row = window.task;
+        if (op === "list") return row ? [row] : [];
+        if (id !== row.id) throw "entry_changed";
+        if (op === "version") {
+          row.status = "completed";
+          row.name = "app-abc12345.py";
+        } else if (op === "pause") {
+          row.status = "paused";
+          window.pauseTask("transfer_paused");
+        } else if (op === "resume") {
+          row.status = "running";
+          return new Promise(resolve => { window.cancelTask = () => resolve([row]); });
+        } else if (op === "cancel") {
+          row.status = "cancelled";
+          window.cancelTask();
+        } else if (op === "forget") {
+          window.task = null;
+          return [];
+        } else throw "transfer_busy";
+        return [row];
+      }
       if (cmd === "mac_transfer") {
         const r = args.request;
+        if (["conflict", "background"].includes(r.drop_token)) {
+          const row = window.task = {
+            id: "file-job-" + r.drop_token, name: "app.py", host: "杭州测试机\ntester@test.invalid",
+            remote: "/srv/web-api/app.py", upload: true, bytes: 256, total: 1024,
+            phase: "writing", status: r.drop_token === "conflict" ? "conflict" : "running", created: 1797305040,
+          };
+          args.progress.onmessage({ ...row, task: row.id });
+          if (row.status === "conflict") throw "destination_exists";
+          return new Promise((_, reject) => { window.pauseTask = reject; });
+        }
         window.operations.push(structuredClone(r));
         if (r.drop_token === "slow") return new Promise(resolve => { window.transferDone = resolve; });
         if (r.op === "remote" && r.action.op === "rename") {
@@ -1828,6 +1861,7 @@ test("Mac file manager scopes typed paths, preview, edit and both drag direction
   await click(left, "选择本机目录");
   await page.waitForFunction(() => document.querySelector('[aria-label="本机地址栏"]').value === "@/");
   assert.equal(await remote.inputValue(), "/srv/web-api");
+  await left.getByText("本机 · 交付目录").waitFor();
   await entry(left, "app.py").press("F2");
   await go(left.getByLabel("新名称"), "local.py");
   assert.deepEqual((await actions()).at(-1), { op: "local", token: "local-4", action: { op: "rename", name: "local.py" } });
@@ -1845,8 +1879,38 @@ test("Mac file manager scopes typed paths, preview, edit and both drag direction
   await dialog.getByText("取消", { exact: true }).click();
   await page.evaluate(() => window.transferDone());
   await files.getByText("已校验并上传文件").waitFor();
+  await external(right, "drop", "conflict");
+  await entry(files, "另存版本").click();
+  await files.getByText(/已另存为 app-abc12345.py/).waitFor();
+  await external(right, "drop", "background");
+  await entry(files, "暂停").waitFor();
   await page.getByTitle("关闭 文件 · 杭州测试机", { exact: true }).click();
   await files.waitFor({ state: "detached" });
+  await page.evaluate(() => window.requestClose(21));
+  await dialog.getByText(/退出应用可能中断传输/).waitFor();
+  await entry(dialog, "取消").click();
+  await page.setViewportSize({ width: 1090, height: 690 });
+  await menu(page, "任务记录");
+  const jobs = page.locator(".live-tasks");
+  const detail = jobs.locator(".job-details");
+  await detail.getByText("file-job-background").waitFor();
+  await page.getByText("真实任务", { exact: true }).waitFor();
+  await entry(detail, "暂停").click();
+  await entry(detail, "继续传输").click();
+  await entry(detail, "取消传输").click();
+  await entry(detail, "确认取消").click();
+  await detail.locator("header").first().getByText("已取消").waitFor();
+  await jobs.getByLabel("搜索传输任务").fill("找不到");
+  await jobs.getByText("没有匹配的任务").waitFor();
+  await jobs.getByLabel("搜索传输任务").fill("tester");
+  await detail.getByText("/srv/web-api/app.py").waitFor();
+  await page.evaluate(() => { window.task.status = "unknown"; });
+  await jobs.getByTitle("刷新传输任务").click();
+  await detail.getByText(/不会重试/).waitFor();
+  assert.equal(await entry(detail, "继续传输").count(), 0);
+  await entry(detail, "仅移除记录").click();
+  await entry(detail, "确认移除").click();
+  await jobs.getByText("暂无传输任务").waitFor();
 });
 
 test("Linux remote address submits only a directory request and preserves the native upload flow", async t => {

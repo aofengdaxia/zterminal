@@ -39,6 +39,7 @@ type Props = {
 export function FilePane({ folder, host, busy, activeDrop, uploadable, downloadable, upload, reconnect, begin, act, transfer }: Props) {
   const { side, dir, home, loading, error, pages, read, refresh, clear } = folder;
   const local = side === "local";
+  const place = dir?.label ? "本机 · " + dir.label : "本机";
   const label = local ? "本机" : "远程";
   const [query, search] = useState<string>();
   const [hidden, toggle] = useState(false);
@@ -74,7 +75,7 @@ export function FilePane({ folder, host, busy, activeDrop, uploadable, downloada
     <section data-file-side={side} className="fm-pane" aria-label={label + "文件"} aria-busy={loading}>
       <header className="fm-title">
         {local ? <Monitor /> : <Server />}
-        <strong title={local ? "本机" : host.profile.alias + " · " + host.profile.login + "@" + host.profile.address + ":" + host.profile.port}>{local ? "本机" : host.profile.alias}</strong>
+        <strong title={local ? place : host.profile.alias + " · " + host.profile.login + "@" + host.profile.address + ":" + host.profile.port}>{local ? place : host.profile.alias}</strong>
         {!local && <span className="fm-protocol">SFTP</span>}
         <div className="fm-tools">
           <button disabled={disabled} aria-pressed={hidden} title={hidden ? "隐藏以点开头的文件" : "显示隐藏文件"}

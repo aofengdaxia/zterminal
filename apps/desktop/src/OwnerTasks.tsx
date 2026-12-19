@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState, type ReactNode } from "react";
 import { ArrowDownToLine, ArrowUpFromLine, ListChecks, ScrollText, RefreshCw, Search, SquareTerminal } from "lucide-react";
-import { actionNames, phases, manage, message, ownerSupported, stateNames, type LogLine, type ManagedTask } from "./owner";
+import { MacTasks } from "./MacTasks";
+import { macHostsSupported, actionNames, phases, manage, message, ownerSupported, stateNames, type LogLine, type ManagedTask } from "./owner";
 import { DesktopActions } from "./RemoteFiles";
 import "./owner-tasks.css";
 
@@ -16,6 +17,7 @@ export function TaskWorkspace({ visible, children, demo, setDemo }: {
   demo: boolean;
   setDemo: (demo: boolean) => void;
 }) {
+  if (macHostsSupported()) return <MacTasks visible={visible} />;
   if (!ownerSupported()) return children;
   return (
     <section className="task-workspace">

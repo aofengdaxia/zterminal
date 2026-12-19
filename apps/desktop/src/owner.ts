@@ -43,6 +43,7 @@ export type AuditEntry = {
 };
 export type AuditPage = { entries: AuditEntry[]; next: number; has_more: boolean; oldest: number | null };
 export const phases: Record<string, string> = {
+  preparing: "准备传输", checking_prefix: "核对已传内容", hashing: "计算源文件摘要",
   connecting: "正在连接", reading: "正在下载", comparing: "比对文件前缀", writing: "正在上传",
   verifying: "校验内容", publishing: "正在发布", cleaning: "正在清理", complete: "已结束",
 };
@@ -174,7 +175,14 @@ const errors: Record<string, string> = {
   preview_format: "此格式暂不支持快速查看。可下载后用本机应用打开。",
   preview_large: "快速查看仅支持不超过 64 MiB 的文件。",
   unsafe_folder: "请选用只有自己可以写入的本地目录。",
-  publication_unknown: "无法确认上传是否完成，请先刷新目录检查文件。",
+  transfer_storage: "无法读取或保存传输记录。请检查应用目录权限和可用空间。",
+  transfer_busy: "任务状态已改变，请刷新后查看。",
+  transfer_paused: "已暂停。可在任务记录中继续传输。",
+  task_cancelled: "传输已取消，本次暂存已清理。",
+  cleanup_unknown: "无法确认暂存文件是否已清理，请核对后再取消。",
+  source_changed: "源文件内容已变化，已停止续传。请核对文件后新建任务。",
+  prefix_mismatch: "暂存内容与源文件不一致，已停止续传。请取消并重新传输。",
+  publication_unknown: "无法确认传输是否完成，请先刷新目录检查文件。",
   drop_expired: "拖入的文件已失效，请重新拖入一个普通文件。",
   directory_unavailable: "目录无法访问。请检查权限和路径，不能通过软链接进入。",
   destination_exists: "目标已存在。请使用新文件名，不会覆盖原文件。",

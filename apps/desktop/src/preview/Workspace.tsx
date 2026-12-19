@@ -236,7 +236,7 @@ export function TabStrip({
           <Settings /><span>本机设置</span>
         </div>
       ) : liveTasks ? (
-        <div className="demo-sign live-sign" title="操作会影响真实后台任务">
+        <div className="demo-sign live-sign" title={macHostsSupported() ? "管理本机的文件传输任务" : "操作会影响真实后台任务"}>
           <Signal />
           <span>真实任务</span>
         </div>

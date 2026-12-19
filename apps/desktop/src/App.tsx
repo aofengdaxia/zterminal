@@ -4,7 +4,7 @@ import { findShortcut, newTabShortcut } from "./newTabShortcut";
 import { liveDatabases } from "./database/client";
 import { lazy, Suspense, useEffect, useRef, useState } from "react";
 import { TaskWorkspace } from "./OwnerTasks";
-import { localTerminalSupported, ownerSupported, type SavedHost } from "./owner";
+import { localTerminalSupported, macHostsSupported, ownerSupported, type SavedHost } from "./owner";
 import { RemoteFiles } from "./RemoteFiles";
 import { Play } from "lucide-react";
 import { Terminal } from "./preview/Terminal";
@@ -421,7 +421,7 @@ export function App() {
   return (
     <div className="app" style={{ "--terminal-size": fontSize + "px" } as React.CSSProperties}>
       <TabStrip
-        liveTasks={active.kind === "tasks" && ownerSupported() && !demoTasks}
+        liveTasks={active.kind === "tasks" && (macHostsSupported() || ownerSupported() && !demoTasks)}
         tabs={tabs}
         active={active}
         visible={visible}

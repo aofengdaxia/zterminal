@@ -927,12 +927,33 @@ async fn sftp_roundtrip_rejects_overwrite_links_and_unverified_files() {
         assert!(p.bytes <= p.total);
         Ok(())
     };
-    files::upload(&sftp, folder, &file, &report).await.unwrap();
+    use files::jobs::{Job, Jobs, Status};
+    let host = Host {
+        id: "fixture".into(),
+        revision: "one".into(),
+        profile: endpoint(22),
+        fingerprint: "pin".into(),
+    };
+    let jobs = Jobs::default();
+    let mut first = Job::new(&host, true, folder, file.clone(), None).unwrap();
+    jobs.start(dir, &first).unwrap();
+    jobs.run(dir, &sftp, &mut first, &report).await.unwrap();
+    jobs.finish(dir, &first.info.id, Ok(())).unwrap();
     assert_eq!(fs::read(&path).unwrap(), body);
+    let mut conflict = Job::new(&host, true, folder, file.clone(), None).unwrap();
+    jobs.start(dir, &conflict).unwrap();
+    let result = jobs.run(dir, &sftp, &mut conflict, &report).await;
     assert_eq!(
-        files::upload(&sftp, folder, &file, &report).await,
+        jobs.finish(dir, &conflict.info.id, result),
         Err("destination_exists")
     );
+    let mut version = jobs.claim(dir, &conflict.info.id, true, false).unwrap();
+    assert_ne!(version.info.name, name);
+    jobs.run(dir, &sftp, &mut version, &report).await.unwrap();
+    jobs.finish(dir, &version.info.id, Ok(())).unwrap();
+    assert_eq!(fs::read(&version.info.remote).unwrap(), body);
+    assert_eq!(fs::read(&path).unwrap(), body);
+    fs::remove_file(&version.info.remote).unwrap();
     let size = body.len() as u64;
     assert_eq!(
         files::download(&sftp, text, size + 1, &dest, &report).await,
@@ -964,16 +985,127 @@ async fn sftp_roundtrip_rejects_overwrite_links_and_unverified_files() {
         files::download(&sftp, link.to_str().unwrap(), size, &dest, &report).await,
         Err("unsafe_source")
     );
+    assert!(Job::new(&host, true, folder, link.clone(), None).is_err());
+    // Both directions retain exactly the verified prefix across a restart.
+    let stopped = dir.join("paused.bin");
+    fs::write(&stopped, &body).unwrap();
+    let into = dir.join("downloads");
+    fs::create_dir(&into).unwrap();
+    drop(jobs);
+    for upload in [true, false] {
+        let jobs = Jobs::default();
+        let mut job = if upload {
+            Job::new(&host, true, folder, stopped.clone(), None)
+        } else {
+            Job::new(&host, false, text, into.clone(), Some(size))
+        }
+        .unwrap();
+        let id = job.info.id.clone();
+        jobs.start(dir, &job).unwrap();
+        let result = jobs
+            .run(dir, &sftp, &mut job, &|p| {
+                if ["writing", "reading"].contains(&p.phase) && p.bytes == 0 {
+                    jobs.stop(dir, &id, false)?;
+                }
+                Ok(())
+            })
+            .await;
+        assert_eq!(result, Err("transfer_paused"));
+        assert_eq!(jobs.finish(dir, &id, result), result);
+        drop(jobs);
+        let jobs = Jobs::default();
+        let list = jobs.list(dir).unwrap();
+        assert_eq!(list[0].status, Status::Paused);
+        assert!(!serde_json::to_string(&list).unwrap().contains("downloads/"));
+        let sealed = fs::read(dir.join("transfers/credentials/tasks.v1")).unwrap();
+        assert!(!String::from_utf8_lossy(&sealed).contains("paused.bin"));
+        let mut resume = jobs.claim(dir, &id, false, false).unwrap();
+        assert!(jobs.claim(dir, &id, false, false).is_err());
+        let offset = std::sync::atomic::AtomicU64::new(0);
+        let result = jobs
+            .run(dir, &sftp, &mut resume, &|p| {
+                if p.phase == "checking_prefix" {
+                    offset.store(p.bytes, std::sync::atomic::Ordering::Relaxed);
+                }
+                Ok(())
+            })
+            .await;
+        jobs.finish(dir, &id, result).unwrap();
+        assert_eq!(
+            offset.load(std::sync::atomic::Ordering::Relaxed),
+            512 * 1024
+        );
+        let output = if upload {
+            remote.join("paused.bin")
+        } else {
+            into.join(name)
+        };
+        assert_eq!(fs::read(&output).unwrap(), body);
+        fs::remove_file(output).unwrap();
+    }
+    let jobs = Jobs::default();
+    let mut job = Job::new(&host, true, folder, stopped.clone(), None).unwrap();
+    let id = job.info.id.clone();
+    jobs.start(dir, &job).unwrap();
+    let result = jobs
+        .run(dir, &sftp, &mut job, &|p| {
+            if p.phase == "writing" && p.bytes == 0 {
+                jobs.stop(dir, &id, true)?;
+            }
+            Ok(())
+        })
+        .await;
+    assert_eq!(jobs.finish(dir, &id, result), Err("task_cancelled"));
+    assert_eq!(jobs.list(dir).unwrap()[0].status, Status::Cancelled);
+    jobs.forget(dir, &id).unwrap();
+    assert!(jobs.forget(dir, &id).is_err());
+
+    // Refuse both a modified source of the same size and an altered prefix.
+    let mut job = Job::new(&host, true, folder, stopped.clone(), None).unwrap();
+    let id = job.info.id.clone();
+    jobs.start(dir, &job).unwrap();
+    assert!(jobs.forget(dir, &id).is_err());
+    let result = jobs
+        .run(dir, &sftp, &mut job, &|p| {
+            if p.phase == "writing" && p.bytes == 0 {
+                jobs.stop(dir, &id, false)?;
+            }
+            Ok(())
+        })
+        .await;
+    assert_eq!(jobs.finish(dir, &id, result), Err("transfer_paused"));
+    let mut changed = body.clone();
+    changed[0] ^= 1;
+    fs::write(&stopped, &changed).unwrap();
+    let mut job = jobs.claim(dir, &id, false, false).unwrap();
+    let result = jobs.run(dir, &sftp, &mut job, &report).await;
+    assert_eq!(jobs.finish(dir, &id, result), Err("source_changed"));
+    fs::write(&stopped, &body).unwrap();
+    let part = remote.join(format!(".zterminal-{id}.part"));
+    fs::write(&part, &changed[..512 * 1024]).unwrap();
+    let mut job = jobs.claim(dir, &id, false, false).unwrap();
+    let result = jobs.run(dir, &sftp, &mut job, &report).await;
+    assert_eq!(jobs.finish(dir, &id, result), Err("prefix_mismatch"));
+    assert!(!remote.join("paused.bin").exists());
+    let mut job = jobs.claim(dir, &id, false, true).unwrap();
+    assert!(job.needs_remote_cleanup());
+    // Cancelling a login prompt must never imply the staged file was removed.
+    assert_eq!(jobs.finish(dir, &id, Err("cancelled")), Err("cancelled"));
+    assert_eq!(jobs.list(dir).unwrap()[0].status, Status::Paused);
+    job = jobs.claim(dir, &id, false, true).unwrap();
+    let result = jobs.run(dir, &sftp, &mut job, &report).await;
+    assert_eq!(jobs.finish(dir, &id, result), Err("task_cancelled"));
+    assert!(!part.exists());
+    let job = Job::new(&host, true, folder, stopped.clone(), None).unwrap();
+    let id = job.info.id.clone();
+    jobs.start(dir, &job).unwrap();
     assert_eq!(
-        files::upload(&sftp, folder, &link, &report).await,
-        Err("invalid_local_file")
+        jobs.finish(dir, &id, Err("publication_unknown")),
+        Err("publication_unknown")
     );
-    let stopped = dir.join("stopped");
-    fs::write(&stopped, b"test").unwrap();
-    assert_eq!(
-        files::upload(&sftp, folder, &stopped, &|_| Err("session_closed")).await,
-        Err("session_closed")
-    );
+    assert_eq!(jobs.list(dir).unwrap()[0].status, Status::Unknown);
+    assert!(jobs.claim(dir, &id, false, false).is_err());
+    assert!(jobs.claim(dir, &id, true, false).is_err());
     assert_eq!(fs::read_dir(&remote).unwrap().count(), 2);
     assert!(files::validate("/../bad", None).is_err());
     assert!(files::validate("/tmp/file", Some((1 << 30) + 1)).is_err());

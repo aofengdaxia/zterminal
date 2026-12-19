@@ -25,6 +25,7 @@ pub struct Row {
 pub struct Listing {
     path: String,
     folder: String,
+    label: Option<String>,
     entries: Vec<Row>,
     next: Option<DirectoryCursor>,
     truncated: bool,
@@ -308,6 +309,14 @@ impl Browser {
             });
         }
         let folder = store::id()?;
+        let label = (alias == "@")
+            .then(|| {
+                root.file_name()?
+                    .to_str()
+                    .filter(|s| component(s))
+                    .map(str::to_owned)
+            })
+            .flatten();
         if alias == "@" {
             self.extra = Some(root);
         }
@@ -320,6 +329,7 @@ impl Browser {
         ));
         self.items = items;
         Ok(Listing {
+            label,
             path: display,
             folder,
             entries,
@@ -424,6 +434,12 @@ mod tests {
             "@/"
         );
         let selected = browser.list("@/", None, None).unwrap();
+        assert_eq!(selected.label.as_deref(), Some("external"));
+        assert!(
+            !serde_json::to_string(&selected)
+                .unwrap()
+                .contains(base.path().to_str().unwrap())
+        );
         assert_eq!(browser.folder(&selected.folder).unwrap(), extra);
     }
 

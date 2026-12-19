@@ -1,18 +1,15 @@
-//! Foreground, single-file SFTP for the macOS desktop. File handles and
+//! Verified single-file SFTP for the macOS desktop. File handles and
 //! contents never leave Rust. Use a trusted directory on each side.
+pub mod jobs;
 pub mod local;
 pub mod operations;
 use super::{Result, store};
 use ring::digest::{Context, Digest, SHA256};
 use russh_sftp::{
     client::{SftpSession, error::Error},
-    protocol::{FileAttributes, OpenFlags, StatusCode},
+    protocol::StatusCode,
 };
-use std::{
-    fs,
-    os::unix::fs::{OpenOptionsExt, PermissionsExt},
-    path::Path,
-};
+use std::{fs, os::unix::fs::PermissionsExt, path::Path};
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
 use zeroize::Zeroizing;
 use zterminal_ssh::files::{component, valid};
@@ -120,67 +117,6 @@ async fn verify(
         return Err("digest_mismatch");
     }
     Ok(())
-}
-
-pub async fn upload(sftp: &SftpSession, dir: &str, path: &Path, report: &Report<'_>) -> Result<()> {
-    validate(dir, None)?;
-    let name = path
-        .file_name()
-        .and_then(|n| n.to_str())
-        .filter(|n| component(n))
-        .ok_or("invalid_local_file")?;
-    let dest = format!("{dir}/{name}");
-    let stage = format!("{dir}/.zterminal-{}.part", store::id()?);
-    let file = fs::OpenOptions::new()
-        .read(true)
-        .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
-        .open(path)
-        .map_err(|_| "invalid_local_file")?;
-    let attr = file.metadata().map_err(|_| IO)?;
-    if !attr.is_file() || attr.len() > MAX {
-        return Err("invalid_local_file");
-    }
-    let mut file = tokio::fs::File::from_std(file);
-    if !valid(&dest)
-        || !valid(&stage)
-        || sftp.canonicalize(dir).await.map_err(|_| IO)?.as_bytes() != dir.as_bytes()
-        || !sftp.symlink_metadata(dir).await.map_err(|_| IO)?.is_dir()
-    {
-        return Err("invalid_destination");
-    }
-    absent(sftp, &dest).await?;
-    let mut remote = sftp
-        .open_with_flags_and_attributes(
-            stage.as_str(),
-            OpenFlags::WRITE | OpenFlags::CREATE | OpenFlags::EXCLUDE,
-            FileAttributes {
-                permissions: Some(0o600),
-                ..Default::default()
-            },
-        )
-        .await
-        .map_err(|_| IO)?;
-    let result = async {
-        let total = attr.len();
-        let digest = copy(&mut file, &mut remote, total, "writing", report).await?;
-        remote.close().await.map_err(|_| IO)?;
-        verify(sftp, &stage, total, digest, report).await?;
-        absent(sftp, &dest).await?;
-        report(Progress {
-            phase: "publishing",
-            bytes: total,
-            total,
-        })?;
-        // Standard SFTP v3 rename rejects an existing target. Never use posix-rename.
-        sftp.rename(stage.as_str(), dest.as_str())
-            .await
-            .map_err(|_| "publication_unknown")
-    }
-    .await;
-    if result.is_err() {
-        let _ = sftp.remove_file(stage.as_str()).await;
-    }
-    result
 }
 
 pub async fn download(

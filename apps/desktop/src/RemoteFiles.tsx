@@ -72,13 +72,13 @@ function useMacSession(host: SavedHost) {
 }
 
 export function RemoteFiles({ host, tasks }: { host: SavedHost; tasks: () => void }) {
-  if (macHostsSupported()) return <MacFiles key={host.revision} host={host} />;
+  if (macHostsSupported()) return <MacFiles key={host.revision} host={host} tasks={tasks} />;
   return <LinuxFiles host={host} tasks={tasks} />;
 }
 
-function MacFiles({ host }: { host: SavedHost }) {
+function MacFiles({ host, tasks }: { host: SavedHost; tasks: () => void }) {
   const { session, problem, reconnect } = useMacSession(host);
-  return session ? <MacFileManager key={session} host={host} session={session} reconnect={reconnect} /> :
+  return session ? <MacFileManager key={session} host={host} tasks={tasks} session={session} reconnect={reconnect} /> :
     <div className="file-connecting" role="status">{problem || "正在连接 " + host.profile.alias + "…"}
       {problem && <button className="secondary" onClick={reconnect}>重新连接</button>}
     </div>;

@@ -2,6 +2,7 @@ import { useEffect, useEffectEvent, useRef, useState, type PointerEvent } from "
 import { Channel, invoke } from "@tauri-apps/api/core";
 import { useCloseWarning } from "./CloseGuard";
 import { ArrowLeftRight, ArrowUpFromLine, ArrowDownToLine, LoaderCircle, X } from "lucide-react";
+import { fileTask, trackTransfer } from "./transferTasks";
 import { watchDrops, type DropNotice } from "./fileDrop";
 import { message, phases, type Cursor, type DirectoryEntry, type SavedHost } from "./owner";
 import { joinPath } from "./filePaths";
@@ -10,8 +11,8 @@ import "./file-manager.css";
 
 export type Side = "local" | "remote";
 export type Row = DirectoryEntry & { token?: string };
-type Listing = { path: string; entries: Row[]; truncated: boolean; next?: Cursor; folder?: string };
-type Progress = { phase: string; bytes: number; total: number };
+type Listing = { path: string; entries: Row[]; truncated: boolean; next?: Cursor; folder?: string; label?: string };
+type Progress = { task?: string | null; phase: string; bytes: number; total: number };
 export type Action = { op: "rename"; name: string } | { op: "preview" | "delete" };
 type Request =
   | { op: "upload"; directory: string; token?: string; drop_token?: string }
@@ -58,8 +59,8 @@ function useDirectory(id: string, side: Side) {
 
 export type FolderView = ReturnType<typeof useDirectory>;
 
-export function MacFileManager({ host, session, reconnect }: {
-  host: SavedHost; session: string; reconnect: () => void;
+export function MacFileManager({ host, session, reconnect, tasks }: {
+  host: SavedHost; session: string; tasks: () => void; reconnect: () => void;
 }) {
   const local = useDirectory(session, "local");
   const remote = useDirectory(session, "remote");
@@ -71,7 +72,11 @@ export function MacFileManager({ host, session, reconnect }: {
   const [dragging, drag] = useState<Side>();
   const [progress, update] = useState<Progress>();
   const [busy, wait] = useState("");
-  useCloseWarning(busy ? busy + "关闭可能中断文件操作，请先等待完成或核对结果。" : undefined);
+  const [task, setTask] = useState("");
+  const [conflict, setConflict] = useState(false);
+  const [stopping, stop] = useState("");
+  const [confirm, ask] = useState(false);
+  useCloseWarning(busy && !task ? busy + "关闭可能中断文件操作，请先等待完成或核对结果。" : undefined);
   const [result, announce] = useState("");
   const [error, fail] = useState("");
   const blocked = !!busy || local.loading || remote.loading;
@@ -84,20 +89,61 @@ export function MacFileManager({ host, session, reconnect }: {
     wait(pending);
     fail("");
     announce("");
+    setTask("");
+    setConflict(false);
+    stop("");
+    ask(false);
     const channel = new Channel<Progress>();
-    channel.onmessage = update;
+    const transfer = request.op === "upload" || request.op === "download";
+    channel.onmessage = p => {
+      update(p);
+      if (p.task) setTask(p.task);
+    };
     try {
-      await invoke("mac_transfer", { id: session, request, progress: channel });
+      const run = () => invoke("mac_transfer", { id: session, request, progress: channel });
+      await (transfer ? trackTransfer(run) : run());
       announce(success);
       if (changed) await changed.refresh();
       return true;
     } catch (err) {
+      if (err === "destination_exists" && transfer) setConflict(true);
       if (err === "cancelled") announce("已取消操作");
+      else if (err === "task_cancelled" || err === "transfer_paused") announce(errorText(err));
       else fail(errorText(err));
       return false;
     } finally {
       channel.onmessage = () => {};
       update(undefined);
+      wait("");
+      locked.current = false;
+    }
+  }
+
+  async function interrupt(op: "pause" | "cancel") {
+    ask(false);
+    stop(op === "pause" ? "正在暂停…" : "正在取消…");
+    try { await fileTask(op, task); }
+    catch (err) { if (locked.current) { stop(""); fail(errorText(err)); } }
+  }
+
+  async function version() {
+    if (!task || locked.current) return;
+    locked.current = true;
+    setConflict(false);
+    fail("");
+    wait("正在另存版本…");
+    try {
+      const row = (await fileTask("version", task)).find(r => r.id === task);
+      if (row?.status === "completed") {
+        announce("已另存为 " + row.name);
+        await (row.upload ? remote : local).refresh();
+      } else if (row?.status === "conflict") {
+        setConflict(true);
+        fail(errorText("destination_exists"));
+      } else announce("请在任务记录查看传输结果");
+    } catch (err) {
+      fail(errorText(err));
+    } finally {
       wait("");
       locked.current = false;
     }
@@ -197,11 +243,21 @@ export function MacFileManager({ host, session, reconnect }: {
       </div>
       <div className={"fm-status" + (error ? " problem" : "")} role={error ? "alert" : "status"}>
         {busy ? <LoaderCircle className="fm-spin" /> : dragging ? (dragging === "local" ? <ArrowUpFromLine /> : <ArrowDownToLine />) : <ArrowLeftRight />}
-        <span>{error || (progress ? (phases[progress.phase] ?? busy) + " · " + formatSize(progress.bytes) + " / " + formatSize(progress.total)
+        <span title={task ? "任务 ID · " + task : ""}>{task && task.slice(0, 6) + " · "}
+          {error || (busy && stopping) || (progress ? (phases[progress.phase] ?? busy) + " · " + formatSize(progress.bytes) + " / " + formatSize(progress.total)
           : busy || result || "将本机或 Finder 文件拖到右侧上传，拖回左侧下载")}</span>
         {progress && <progress aria-label="文件传送进度" max={progress.total || 1} value={progress.bytes} />}
-        {error || result ? <button title="关闭提示" onClick={() => { fail(""); announce(""); }}><X /></button>
+        {busy && task && progress && progress.phase !== "publishing" && !stopping && (confirm ? <>
+          <button onClick={() => ask(false)}>返回</button>
+          <button onClick={() => void interrupt("cancel")}>确认取消并清理</button>
+        </> : <>
+          <button onClick={() => void interrupt("pause")}>暂停</button>
+          <button onClick={() => ask(true)}>取消传输</button>
+        </>)}
+        {conflict && task && <button className="fm-version" title="自动追加编号，保留原文件" onClick={() => void version()}>另存版本</button>}
+        {error || result ? <button title="关闭提示" onClick={() => { fail(""); announce(""); setConflict(false); if (!busy) setTask(""); }}><X /></button>
           : !busy && <small>单文件 ≤ 1 GiB · 不覆盖同名文件</small>}
+        <button className="fm-tasks" onClick={tasks}>任务记录</button>
       </div>
     </section>
   );

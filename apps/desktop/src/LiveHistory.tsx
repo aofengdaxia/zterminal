@@ -49,7 +49,7 @@ export function useLiveHistory(host: SavedHost | null) {
 
   useEffect(() => {
     function cleared(e: Event) {
-      if ((e as CustomEvent).detail === host?.id) remember([]);
+      if ((e as CustomEvent).detail === (host?.id ?? null)) remember([]);
     }
     changed.addEventListener("cleared", cleared);
     return () => changed.removeEventListener("cleared", cleared);
@@ -113,7 +113,7 @@ export function useLiveHistory(host: SavedHost | null) {
             await invoke("terminal_history", { action: { op: "clear", host: target } });
             report("");
             markFailure(false);
-            changed.dispatchEvent(new CustomEvent("cleared", {detail: host?.id}));
+            changed.dispatchEvent(new CustomEvent("cleared", { detail: host?.id ?? null }));
             changed.dispatchEvent(new Event("update"));
             return true;
           } catch { return false; }
