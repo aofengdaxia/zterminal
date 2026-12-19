@@ -26,6 +26,9 @@ docker network create --internal "$network" >/dev/null
 trap cleanup EXIT
 server=$(docker run -d --rm --network "$network" --network-alias ssh-target "$image" sleep 480)
 client=$(docker run -d --rm --network "$network" "$client_image" sleep 480)
+if [[ "$client_image" != "$image" ]]; then
+    docker cp tests/openssh/clients.py "$client:/usr/local/bin/clients.py"
+fi
 if [[ -n "${ZTERMINAL_TEST_CODEX:-}" ]]; then
     docker cp -L "$ZTERMINAL_TEST_CODEX" "$client:/usr/local/bin/codex"
     docker exec "$client" chmod 755 /usr/local/bin/codex

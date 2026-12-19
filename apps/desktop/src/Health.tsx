@@ -15,7 +15,7 @@ const status: Record<string, [string, string]> = {
   storage: ["认证存储异常", "请保留原数据和密钥，从可信备份核对完整性。"],
   timeout: ["认证服务响应超时", "请检查服务日志、会话和正在等待确认的操作。"],
   unavailable: ["无法确认服务状态", "请检查桌面安装版本和认证服务日志，然后重试。"],
-  unpaired: ["助手执行机未连接", "当前 Mac 版仅在本机管理主机。助手任务需在已授权的 Linux 执行机上使用 CLI 或 MCP。"],
+  unpaired: ["助手执行机由命令行工具连接", "Mac 可通过独立的 zterminal-bridge 连接 Linux 执行机。请在助手账号下运行 zterminal status --json 核对执行机名称。桌面自检不读取助手的配对。"],
 };
 type Check = {owner: string; missing: string[]};
 export function Health({retry}: {retry?: () => void}) {

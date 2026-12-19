@@ -26,6 +26,18 @@ struct Upload {
 
 #[derive(Debug, serde::Deserialize, schemars::JsonSchema)]
 #[serde(deny_unknown_fields)]
+struct Deliver {
+    host_id: String,
+    /// Scope authorizing the file contents and target.
+    scope: String,
+    /// Independent fixed check on the same host.
+    check_scope: String,
+    request_id: String,
+    file: String,
+}
+
+#[derive(Debug, serde::Deserialize, schemars::JsonSchema)]
+#[serde(deny_unknown_fields)]
 struct Query {
     task_id: Option<String>,
     request_id: Option<String>,
@@ -59,19 +71,29 @@ struct Cursor {
     after: u64,
 }
 
-pub fn reply(result: Result<Reply, String>) -> CallToolResult {
-    match result {
-        Ok(Reply::Output { page }) => CallToolResult::structured(serde_json::json!(page)),
-        Ok(Reply::File { .. } | Reply::Ready {}) => reply(Err("incompatible_protocol".into())),
-        Ok(Reply::Status { status }) => CallToolResult::structured(serde_json::json!(status)),
-        Ok(Reply::Hosts { hosts }) => {
-            CallToolResult::structured(serde_json::json!({"hosts":hosts}))
+fn error(code: impl Into<String>) -> CallToolResult {
+    CallToolResult::error(vec![ContentBlock::text(code.into())])
+}
+
+pub fn reply(
+    client: &zterminal_ipc::tasks::Client,
+    result: Result<Reply, String>,
+) -> CallToolResult {
+    let value = match result {
+        Ok(Reply::Output { page }) => serde_json::json!(page),
+        Ok(Reply::File { .. } | Reply::Ready {}) => return error("incompatible_protocol"),
+        Ok(Reply::Status { status })
+            if status.protocol_version != zterminal_protocol::PROTOCOL_VERSION =>
+        {
+            return error("incompatible_protocol");
         }
-        Ok(Reply::Task { task }) => CallToolResult::structured(serde_json::json!(task)),
-        Ok(Reply::Error { code }) | Err(code) => {
-            CallToolResult::error(vec![ContentBlock::text(code)])
-        }
-    }
+        Ok(Reply::Status { status }) => serde_json::json!(status),
+        Ok(Reply::Hosts { hosts }) => serde_json::json!({"hosts":hosts}),
+        Ok(Reply::Task { task }) => serde_json::json!(task),
+        Ok(Reply::Delivery { delivery }) => serde_json::json!(delivery),
+        Ok(Reply::Error { code }) | Err(code) => return error(code),
+    };
+    CallToolResult::structured(client.identify(value))
 }
 
 #[tool_router(router=task_router, vis="pub(crate)")]
@@ -82,14 +104,14 @@ impl Server {
     )]
     async fn download(&self, Parameters(args): Parameters<Job>) -> CallToolResult {
         let Some(client) = &self.tasks else {
-            return reply(Err("access_denied".into()));
+            return error("access_denied");
         };
         let job = Submission {
             host_id: args.host_id,
             scope: args.scope,
             request_id: args.request_id,
         };
-        reply(client.call(Request::Download { job }).await)
+        reply(client, client.call(Request::Download { job }).await)
     }
 
     #[tool(
@@ -98,9 +120,9 @@ impl Server {
     )]
     async fn fetch(&self, Parameters(args): Parameters<Fetch>) -> CallToolResult {
         let Some(client) = &self.tasks else {
-            return reply(Err("access_denied".into()));
+            return error("access_denied");
         };
-        reply(client.fetch(args.task_id, &args.file).await)
+        reply(client, client.fetch(args.task_id, &args.file).await)
     }
 
     #[tool(
@@ -109,9 +131,10 @@ impl Server {
     )]
     async fn output(&self, Parameters(args): Parameters<Cursor>) -> CallToolResult {
         let Some(client) = &self.tasks else {
-            return reply(Err("access_denied".into()));
+            return error("access_denied");
         };
         reply(
+            client,
             client
                 .call(Request::Output {
                     task_id: args.task_id,
@@ -127,9 +150,9 @@ impl Server {
     )]
     async fn resume(&self, Parameters(args): Parameters<Resume>) -> CallToolResult {
         let Some(client) = &self.tasks else {
-            return reply(Err("access_denied".into()));
+            return error("access_denied");
         };
-        reply(client.resume(args.task_id, &args.file).await)
+        reply(client, client.resume(args.task_id, &args.file).await)
     }
 
     #[tool(
@@ -138,9 +161,10 @@ impl Server {
     )]
     async fn cancel(&self, Parameters(args): Parameters<Cancel>) -> CallToolResult {
         let Some(client) = &self.tasks else {
-            return reply(Err("access_denied".into()));
+            return error("access_denied");
         };
         reply(
+            client,
             client
                 .call(Request::Cancel {
                     task_id: args.task_id,
@@ -154,14 +178,14 @@ impl Server {
     )]
     async fn read_logs(&self, Parameters(args): Parameters<Job>) -> CallToolResult {
         let Some(client) = &self.tasks else {
-            return reply(Err("access_denied".into()));
+            return error("access_denied");
         };
         let job = Submission {
             host_id: args.host_id,
             scope: args.scope,
             request_id: args.request_id,
         };
-        reply(client.call(Request::ReadLogs { job }).await)
+        reply(client, client.call(Request::ReadLogs { job }).await)
     }
 
     #[tool(
@@ -170,14 +194,33 @@ impl Server {
     )]
     async fn run_check(&self, Parameters(args): Parameters<Job>) -> CallToolResult {
         let Some(client) = &self.tasks else {
-            return reply(Err("access_denied".into()));
+            return error("access_denied");
         };
         let job = Submission {
             host_id: args.host_id,
             scope: args.scope,
             request_id: args.request_id,
         };
-        reply(client.call(Request::Check { job }).await)
+        reply(client, client.call(Request::Check { job }).await)
+    }
+
+    #[tool(
+        name = "zterminal_deliver",
+        description = "Submit a single approved file and a separately approved fixed check on the same host. The executor runs the check only after verified publication. Poll zterminal_task by the returned id or original request_id. Inspect upload and check separately. Never retry unknown results."
+    )]
+    async fn deliver(&self, Parameters(args): Parameters<Deliver>) -> CallToolResult {
+        let Some(client) = &self.tasks else {
+            return error("access_denied");
+        };
+        let job = Submission {
+            host_id: args.host_id,
+            scope: args.scope,
+            request_id: args.request_id,
+        };
+        reply(
+            client,
+            client.deliver(job, args.check_scope, &args.file).await,
+        )
     }
 
     #[tool(
@@ -186,14 +229,14 @@ impl Server {
     )]
     async fn upload(&self, Parameters(args): Parameters<Upload>) -> CallToolResult {
         let Some(client) = &self.tasks else {
-            return reply(Err("access_denied".into()));
+            return error("access_denied");
         };
         let job = Submission {
             host_id: args.host_id,
             scope: args.scope,
             request_id: args.request_id,
         };
-        reply(client.upload(job, &args.file).await)
+        reply(client, client.upload(job, &args.file).await)
     }
 
     #[tool(
@@ -202,13 +245,13 @@ impl Server {
     )]
     async fn query(&self, Parameters(args): Parameters<Query>) -> CallToolResult {
         let Some(client) = &self.tasks else {
-            return reply(Err("access_denied".into()));
+            return error("access_denied");
         };
         let request = match (args.task_id, args.request_id) {
             (Some(task_id), None) => Request::Get { task_id },
             (None, Some(request_id)) => Request::Lookup { request_id },
-            _ => return reply(Err("invalid_request".into())),
+            _ => return error("invalid_request"),
         };
-        reply(client.call(request).await)
+        reply(client, client.call(request).await)
     }
 }

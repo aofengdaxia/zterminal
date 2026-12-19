@@ -1,7 +1,10 @@
-//! Linux task RPC. Stream bodies only after the authenticated service accepts
+//! Local Linux or paired executor task RPC. Stream bodies only after the authenticated service accepts
 //! the header. Paths stay in the calling account, never in the service.
 mod download;
-use crate::owner::{receive, send, separate_uid, trusted};
+use crate::executor::Route;
+use crate::framing::{receive, separate_uid};
+#[cfg(target_os = "linux")]
+use crate::framing::{send, trusted};
 use std::{
     env,
     fs::{File, OpenOptions},
@@ -12,8 +15,7 @@ use std::{
 };
 use tokio::{
     io::{AsyncReadExt, AsyncWriteExt},
-    net::{UnixListener, UnixStream},
-    task::JoinSet,
+    net::UnixStream,
     time::timeout,
 };
 use zeroize::Zeroizing;
@@ -22,6 +24,7 @@ use zterminal_protocol::tasks::{CHUNK, MAX_UPLOAD, Reply, Request, Submission};
 const DEADLINE: Duration = Duration::from_secs(20);
 const STREAM_LIMIT: Duration = Duration::from_secs(600);
 
+#[cfg(target_os = "linux")]
 fn name(uid: u32, desktop: bool) -> String {
     if desktop {
         format!("\0zterminal-files-v1-{uid}")
@@ -36,6 +39,10 @@ pub fn local_file(path: &Path) -> io::Result<(File, usize)> {
         .read(true)
         .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
         .open(path)?;
+    checked_file(file)
+}
+
+fn checked_file(file: File) -> io::Result<(File, usize)> {
     let meta = file.metadata()?;
     if !meta.is_file() || meta.len() > MAX_UPLOAD as u64 {
         return Err(io::ErrorKind::InvalidInput.into());
@@ -67,12 +74,16 @@ pub fn review_file(path: &Path) -> io::Result<(usize, String)> {
 
 #[derive(Clone)]
 pub struct Client {
+    #[cfg(target_os = "linux")]
     desktop: bool,
+    route: Option<Route>,
+    #[cfg(target_os = "linux")]
     uid: u32,
     directory: Option<PathBuf>,
     downloads: Option<PathBuf>,
 }
 
+#[cfg(target_os = "linux")]
 impl crate::owner::OwnerClient {
     /// The native picker selects a local directory. The service gets only the
     /// reviewed rule and the file stream, never this path.
@@ -87,6 +98,7 @@ impl crate::owner::OwnerClient {
     pub fn file_tasks(&self) -> Client {
         Client {
             desktop: true,
+            route: None,
             uid: self.0,
             directory: None,
             downloads: None,
@@ -95,16 +107,20 @@ impl crate::owner::OwnerClient {
 }
 impl Client {
     pub fn configured() -> io::Result<Option<Self>> {
-        let Some(setting) = env::var_os("ZTERMINAL_TASK_UID") else {
-            return Ok(None);
+        let route = Route::configured()?;
+        let local = env::var_os("ZTERMINAL_TASK_UID");
+        let uid = match (&route, local) {
+            (Some(r), None) => r.uid,
+            (None, None) => return Ok(None),
+            (None, Some(setting)) if cfg!(target_os = "linux") => setting
+                .to_str()
+                .and_then(|s| s.parse().ok())
+                .ok_or(io::ErrorKind::InvalidInput)?,
+            _ => return Err(io::ErrorKind::InvalidInput.into()),
         };
         if env::var_os("ZTERMINAL_CHANNEL").is_some() {
             return Err(io::ErrorKind::InvalidInput.into());
         }
-        let uid = setting
-            .to_str()
-            .and_then(|s| s.parse().ok())
-            .ok_or(io::ErrorKind::InvalidInput)?;
         let directory = env::var_os("ZTERMINAL_UPLOAD_DIR").map(PathBuf::from);
         if directory.as_ref().is_some_and(|path| !path.is_absolute()) {
             return Err(io::ErrorKind::InvalidInput.into());
@@ -113,12 +129,45 @@ impl Client {
         if downloads.as_ref().is_some_and(|p| !p.is_absolute()) {
             return Err(io::ErrorKind::InvalidInput.into());
         }
+        separate_uid(uid)?;
         Ok(Some(Self {
+            #[cfg(target_os = "linux")]
             desktop: false,
+            route,
             downloads,
-            uid: separate_uid(uid)?,
+            #[cfg(target_os = "linux")]
+            uid,
             directory,
         }))
+    }
+
+    pub fn executor(&self) -> Option<&str> {
+        self.route.as_ref().map(|r| r.name.as_str())
+    }
+
+    pub fn identify(&self, mut result: serde_json::Value) -> serde_json::Value {
+        if let Some(name) = self.executor() {
+            result["executor"] = name.into();
+        }
+        result
+    }
+
+    pub fn selected() -> bool {
+        env::var_os("ZTERMINAL_TASK_UID").is_some() || Route::selected()
+    }
+
+    pub async fn deliver(
+        &self,
+        job: Submission,
+        check_scope: String,
+        file: &str,
+    ) -> Result<Reply, String> {
+        self.transfer(file, |bytes| Request::Deliver {
+            job,
+            check_scope,
+            bytes,
+        })
+        .await
     }
 
     pub fn uploads_enabled(&self) -> bool {
@@ -146,7 +195,34 @@ impl Client {
         {
             return Err("invalid_local_file".into());
         }
-        let (file, bytes) = local_file(&directory.join(file)).map_err(|_| "invalid_local_file")?;
+        let (file, bytes) = if self.route.is_some() {
+            use rustix::fs::{Mode, OFlags, openat};
+            use std::os::unix::fs::MetadataExt;
+            // Check the directory and open the basename relative to the same
+            // descriptor, including if a parent is renamed concurrently.
+            let parent = OpenOptions::new()
+                .read(true)
+                .custom_flags(libc::O_DIRECTORY | libc::O_NOFOLLOW)
+                .open(directory)
+                .map_err(|_| "private_upload_directory_required")?;
+            let meta = parent
+                .metadata()
+                .map_err(|_| "private_upload_directory_required")?;
+            if meta.mode() & 0o077 != 0 || meta.uid() != rustix::process::geteuid().as_raw() {
+                return Err("private_upload_directory_required".into());
+            }
+            let fd = openat(
+                &parent,
+                file,
+                OFlags::RDONLY | OFlags::NOFOLLOW | OFlags::NONBLOCK | OFlags::CLOEXEC,
+                Mode::empty(),
+            )
+            .map_err(|_| "invalid_local_file")?;
+            checked_file(fd.into())
+        } else {
+            local_file(&directory.join(file))
+        }
+        .map_err(|_| "invalid_local_file")?;
         self.rpc(request(bytes), Some((file, bytes))).await
     }
 
@@ -155,6 +231,7 @@ impl Client {
             request,
             Request::Upload { .. }
                 | Request::Stream { .. }
+                | Request::Deliver { .. }
                 | Request::Resume { .. }
                 | Request::Fetch { .. }
         ) {
@@ -165,16 +242,31 @@ impl Client {
 
     async fn start(&self, request: &Request) -> Result<UnixStream, String> {
         timeout(DEADLINE, async {
-            let mut stream = UnixStream::connect(name(self.uid, self.desktop)).await?;
-            if !trusted(&stream, self.uid) {
-                return Err(io::ErrorKind::PermissionDenied.into());
+            if let Some(route) = &self.route {
+                return route.start(request).await;
             }
-            send(&mut stream, request).await?;
-            Ok::<_, io::Error>(stream)
+            #[cfg(not(target_os = "linux"))]
+            return Err(io::ErrorKind::PermissionDenied.into());
+            #[cfg(target_os = "linux")]
+            {
+                let mut stream = UnixStream::connect(name(self.uid, self.desktop)).await?;
+                if !trusted(&stream, self.uid) {
+                    return Err(io::ErrorKind::PermissionDenied.into());
+                }
+                send(&mut stream, request).await?;
+                Ok::<_, io::Error>(stream)
+            }
         })
         .await
         .map_err(|_| "service_timeout")?
-        .map_err(|_| "service_unavailable".into())
+        .map_err(|_| {
+            if self.route.is_some() {
+                "bridge_unavailable"
+            } else {
+                "service_unavailable"
+            }
+            .into()
+        })
     }
 
     async fn rpc(&self, request: Request, body: Option<(File, usize)>) -> Result<Reply, String> {
@@ -208,6 +300,19 @@ impl Client {
     }
 }
 
+#[cfg(target_os = "linux")]
+pub(crate) async fn executor_stream(uid: u32, request: &Request) -> Result<UnixStream, String> {
+    Client {
+        desktop: false,
+        route: None,
+        uid: separate_uid(uid).map_err(|_| "access_denied")?,
+        directory: None,
+        downloads: None,
+    }
+    .start(request)
+    .await
+}
+
 async fn read_reply(stream: &mut UnixStream) -> Result<Reply, String> {
     match timeout(DEADLINE, receive::<Reply>(stream))
         .await
@@ -219,76 +324,7 @@ async fn read_reply(stream: &mut UnixStream) -> Result<Reply, String> {
     }
 }
 
-pub struct Incoming(UnixStream);
-impl Incoming {
-    pub async fn file(&mut self, bytes: usize, sha256: String) -> io::Result<()> {
-        timeout(DEADLINE, send(&mut self.0, &Reply::File { bytes, sha256 })).await?
-    }
-    pub async fn write_chunk(&mut self, data: &[u8]) -> io::Result<()> {
-        timeout(DEADLINE, self.0.write_all(data)).await?
-    }
-    pub async fn ready(&mut self) -> io::Result<()> {
-        send(&mut self.0, &Reply::Ready {}).await
-    }
-    pub async fn read_chunk(&mut self, buf: &mut [u8]) -> io::Result<()> {
-        timeout(DEADLINE, self.0.read_exact(buf)).await??;
-        Ok(())
-    }
-    pub async fn reply(mut self, reply: &Reply) -> io::Result<()> {
-        timeout(DEADLINE, send(&mut self.0, reply)).await?
-    }
-}
-
-pub async fn serve<F>(
-    owner_uid: u32,
-    handle: impl Fn(u32, Request, Incoming) -> F + Clone + Send + Sync + 'static,
-) -> io::Result<()>
-where
-    F: Future<Output = ()> + Send + 'static,
-{
-    separate_uid(owner_uid)?;
-    tokio::select! {
-        result=serve_on(owner_uid,false,handle.clone())=>result,
-        result=serve_on(owner_uid,true,handle)=>result,
-    }
-}
-
-fn desktop_request(request: &Request) -> bool {
-    match request {
-        Request::Stream { job, .. } | Request::Download { job } => job.request_id == job.scope,
-        Request::Get { .. }
-        | Request::Fetch { .. }
-        | Request::Resume { .. }
-        | Request::Cancel { .. } => true,
-        _ => false,
-    }
-}
-
-async fn serve_on<F>(
-    owner_uid: u32,
-    desktop: bool,
-    handle: impl Fn(u32, Request, Incoming) -> F + Clone + Send + Sync + 'static,
-) -> io::Result<()>
-where
-    F: Future<Output = ()> + Send + 'static,
-{
-    let listener = UnixListener::bind(name(rustix::process::geteuid().as_raw(), desktop))?;
-    let mut clients = JoinSet::new();
-    loop {
-        tokio::select! {
-            Some(_) = clients.join_next(), if !clients.is_empty()=>{}
-            incoming=listener.accept(), if clients.len()<16=>{
-                let (mut stream,_)=incoming?;
-                let Ok(credentials)=stream.peer_cred() else{continue};
-                let uid=credentials.uid();
-                if (uid==owner_uid)!=desktop || separate_uid(uid).is_err(){continue;}
-                let handler=handle.clone();
-                clients.spawn(async move{
-                    let Ok(Ok(request))=timeout(DEADLINE,receive::<Request>(&mut stream)).await else{return};
-                    if request.body_len().is_none() || (desktop && !desktop_request(&request)){return;}
-                    let _=timeout(STREAM_LIMIT,handler(uid,request,Incoming(stream))).await;
-                });
-            }
-        }
-    }
-}
+#[cfg(target_os = "linux")]
+mod server;
+#[cfg(target_os = "linux")]
+pub use server::{Incoming, serve};

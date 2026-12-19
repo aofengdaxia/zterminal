@@ -55,6 +55,15 @@ pub enum Command {
     Check(Job),
     /// Read a bounded, filtered tail from one owner-approved log.
     ReadLogs(Job),
+    /// Upload, then run a separately approved check on the same host.
+    Deliver {
+        #[command(flatten)]
+        job: Job,
+        #[arg(long)]
+        file: String,
+        #[arg(long)]
+        check_scope: String,
+    },
     /// Upload an approved file by basename inside ZTERMINAL_UPLOAD_DIR.
     Upload {
         #[command(flatten)]
@@ -100,7 +109,7 @@ pub async fn run(command: Command, wait: bool, json: bool) -> Result<ExitCode, S
             let done = !(follow || wait) || (!more && !page.state.active());
             if json {
                 if done || !page.lines.is_empty() || page.lost {
-                    writeln!(io::stdout(), "{}", serde_json::json!(page))
+                    writeln!(io::stdout(), "{}", client.identify(serde_json::json!(page)))
                         .map_err(|_| "output_unavailable")?;
                 }
             } else {
@@ -140,6 +149,11 @@ pub async fn run(command: Command, wait: bool, json: bool) -> Result<ExitCode, S
         Command::Fetch { task_id, file } => client.fetch(task_id, &file).await?,
         Command::ReadLogs(job) => client.call(Request::ReadLogs { job: job.into() }).await?,
         Command::Check(job) => client.call(Request::Check { job: job.into() }).await?,
+        Command::Deliver {
+            job,
+            file,
+            check_scope,
+        } => client.deliver(job.into(), check_scope, &file).await?,
         Command::Upload { job, file } => client.upload(job.into(), &file).await?,
         Command::Get { task_id } => client.call(Request::Get { task_id }).await?,
         Command::Resume { task_id, file } => client.resume(task_id, &file).await?,
@@ -147,22 +161,41 @@ pub async fn run(command: Command, wait: bool, json: bool) -> Result<ExitCode, S
         Command::Lookup { request_id } => client.call(Request::Lookup { request_id }).await?,
     };
     loop {
-        let Reply::Task { task } = reply else {
-            return Err("incompatible_protocol".into());
-        };
-        if !(wait || save.is_some()) || !task.state.active() {
-            if task.state == State::Succeeded
-                && let Some(name) = save
-            {
-                client.fetch(task.id.clone(), &name).await?;
+        let id = match reply {
+            Reply::Task { task } => {
+                if !(wait || save.is_some()) || !task.state.active() {
+                    if task.state == State::Succeeded
+                        && let Some(name) = save
+                    {
+                        client.fetch(task.id.clone(), &name).await?;
+                    }
+                    return Ok(super::print_result(
+                        Ok((
+                            client.identify(serde_json::json!(task)),
+                            exit(task.state, task.exit_code()),
+                        )),
+                        json,
+                    ));
+                }
+                task.id
             }
-            return Ok(super::print_result(
-                Ok((serde_json::json!(task), exit(task.state, task.exit_code()))),
-                json,
-            ));
-        }
+            Reply::Delivery { delivery } => {
+                if !wait || !delivery.state.active() {
+                    let code = exit(
+                        delivery.state,
+                        delivery.check.as_ref().and_then(|task| task.exit_code()),
+                    );
+                    return Ok(super::print_result(
+                        Ok((client.identify(serde_json::json!(delivery)), code)),
+                        json,
+                    ));
+                }
+                delivery.id
+            }
+            _ => return Err("incompatible_protocol".into()),
+        };
         tokio::time::sleep(Duration::from_millis(350)).await;
-        reply = client.call(Request::Get { task_id: task.id }).await?;
+        reply = client.call(Request::Get { task_id: id }).await?;
     }
 }
 

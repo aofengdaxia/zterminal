@@ -2485,10 +2485,30 @@ dependencies = [
 ]
 
 [[package]]
+name = "zterminal-bridge"
+version = "0.1.0"
+dependencies = [
+ "clap",
+ "rand",
+ "ring",
+ "russh",
+ "rustix",
+ "serde",
+ "serde_json",
+ "tempfile",
+ "tokio",
+ "zeroize",
+ "zterminal-ipc",
+ "zterminal-protocol",
+ "zterminal-ssh",
+]
+
+[[package]]
 name = "zterminal-core"
 version = "0.1.0"
 dependencies = [
  "serde",
+ "serde_json",
  "zterminal-protocol",
 ]
 
@@ -2503,6 +2523,7 @@ dependencies = [
  "serde",
  "serde_json",
  "sha2",
+ "tempfile",
  "tokio",
  "zeroize",
  "zterminal-protocol",

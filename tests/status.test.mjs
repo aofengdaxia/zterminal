@@ -236,6 +236,35 @@ test(
   },
 );
 
+test("partial, conflicting and unsafe executor settings never fall back to another service",
+  { skip: !["linux", "darwin"].includes(process.platform) }, () => {
+    const route = {
+      ZTERMINAL_EXECUTOR: "lab",
+      ZTERMINAL_BRIDGE_SOCKET: "/run/zt-test.sock",
+      ZTERMINAL_BRIDGE_UID: "12002",
+    };
+    for (const env of [
+      { ZTERMINAL_EXECUTOR: "lab" },
+      { ZTERMINAL_BRIDGE_SOCKET: route.ZTERMINAL_BRIDGE_SOCKET },
+      { ...route, ZTERMINAL_TASK_UID: "12001" },
+      { ...route, ZTERMINAL_BRIDGE_SOCKET: "relative.sock" },
+      { ...route, ZTERMINAL_EXECUTOR: "../../other" },
+      { ...route, ZTERMINAL_BRIDGE_UID: "0" },
+      { ...route, ZTERMINAL_BRIDGE_UID: String(process.getuid()) },
+    ]) {
+      for (const args of [["hosts", "list"], ["status"], ["tasks", "lookup", "test"]]) {
+        const cli = spawnSync(bin("zterminal"), [...args, "--json"], { env, encoding: "utf8", timeout: 3000 });
+        assert.equal(cli.status, 1);
+        assert.equal(cli.stdout, "");
+        assert.deepEqual(JSON.parse(cli.stderr), { error: "invalid_task_client" });
+      }
+      const mcp = spawnSync(bin("zterminal-mcp"), [], { env, encoding: "utf8", timeout: 3000 });
+      assert.equal(mcp.status, 1);
+      assert.equal(mcp.stdout, "");
+    }
+  },
+);
+
 test("copying launcher flags without a connected channel fails closed", controlled, () => {
   const failed = spawnSync(bin("zterminal"), ["hosts", "list", "--json"], {
     env: { LISTEN_FDS: "1", ZTERMINAL_CHANNEL: "1" },

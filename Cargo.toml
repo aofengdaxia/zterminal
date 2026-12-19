@@ -1,6 +1,6 @@
 [workspace]
 resolver = "3"
-members = ["crates/*", "apps/daemon", "apps/cli", "apps/mcp"]
+members = ["crates/*", "apps/bridge", "apps/daemon", "apps/cli", "apps/mcp"]
 # A headless build must not resolve WebView or desktop system dependencies.
 exclude = ["apps/desktop/src-tauri"]
 

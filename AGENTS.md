@@ -19,6 +19,7 @@
 | SSH 传输 | `crates/ssh` 负责共用的握手、指纹验证和 PTY。macOS 的 SSH 与文件传送共用 `apps/desktop/src-tauri/src/terminal/quick/` 中的加密主机记录。macOS 在应用私有目录内保存随机密钥和加密文件，不使用钥匙串。缺失密钥时禁止覆盖已有密文。密码、私钥、证书与本地路径只在原生侧处理，不能交给 WebView 或助手 |
 | 本地及 SSH 共用的 Bash 启动逻辑 | `crates/shell`。只接收固定长度的会话标记。真实终端桥和本机记录在 `apps/desktop/src-tauri/src/terminal`，不记录逐键输入 |
 | 后台启动、运行时资源与适配器 | `apps/daemon`。在这里装配核心与实际 I/O |
+| 执行机配对 | `apps/bridge` 负责配对、代理和 SSH 强制命令。`crates/protocol/src/executor.rs` 限定可传的任务类型，`crates/ipc/src/executor.rs` 校验消息与文件边界。禁止网络转发本机套接字、管理请求、登录凭据或调用方自报 UID |
 | CLI、MCP | `apps/cli`、`apps/mcp`。复用 IPC，MCP 的 stdout 仅写协议 |
 | 桌面桥与前端 | `apps/desktop/src-tauri` 和 `apps/desktop/src`。显式登记 Tauri 命令，前端只维护交互与呈现 |
 | 数据库工作区 | `apps/desktop/src/database` 和 `apps/desktop/src-tauri/src/database`。仅打包的 macOS、Linux 主窗口可操作真实库。密码、文件路径、写入授权和事务由 Rust 处理。查询文本和结果不进入助手或日志。真实写入测试仅用 `bash tests/desktop-databases.sh` 创建的临时数据库，见[操作说明](docs/database.md) |
@@ -73,5 +74,7 @@ npm --prefix apps/desktop run test:pty
 修改共享 SSH 握手或 macOS 登录流程时，在装有桌面依赖和 Docker 的 Linux 开发机上运行 `bash tests/openssh/desktop.sh`。容器只用回环网络和一次性凭据，单独执行桌面测试默认跳过的 OpenSSH 用例。
 
 修改 Linux 主机管理、认证、凭据、任务或传输时，在有 Docker 的隔离开发机上运行 `bash tests/openssh/run.sh`。`--owner-service` 只接受指定非特权桌面 UID。服务、维护者和助手分别使用独立身份。仅允许本地打包的原生窗口接收凭据。禁止将密码、私钥、密钥文件路径或通用签名接口暴露给 WebView、CLI、MCP。保存主机不授予助手权限。桌面授权和撤权通过原生确认窗口，`manage_hosts` 禁止直接转发 `grant` 与 `revoke`。创建授权时校验已展示的主机配置版本。选择审核文件不得接收 WebView 提供的本地路径。测试不得使用宿主机的密钥库或真实账号。变更任务接口时复测不同 UID、幂等、撤权、中断、重启和文件摘要。可选的真实客户端及锁屏测试见[试用指南](docs/headless-tasks.md)。
+
+涉及跨机任务、助手配对或交付时，另运行 `bash tests/openssh/paired.sh`。按[单执行机指南](docs/paired-executor.md)用隔离账号验证身份、锁屏、断网、分步结果和撤权。真实客户端仅用隔离虚拟桌面和本地测试响应。
 
 涉及 SSH、文件写入或数据库时，用一次性测试身份和隔离目标验证正常、越权和失败路径。上传测试覆盖服务中断、损坏前缀、取消清理和远端独立校验。下载测试覆盖摘要错误、撤权、重复领取与禁止覆盖。日志测试覆盖截断、遮盖、软链接和撤权，终端测试覆盖版本、尺寸、退出、关闭、关闭回显、禁用历史、Vim、回填和未提交输入。目录测试跨至少两页，验证无重复和非法游标。增量输出测试覆盖跨包过滤、游标缺口和重启，归档测试覆盖过期、去重与篡改。可运行 `ZTERMINAL_TEST_GIB=1 bash tests/openssh/run.sh` 验证 1 GiB 双向传输上限。交付时列明实际运行的检查及未覆盖的平台。变更协议、目录或架构时同步更新示例和相关文档。功能清单只在对应行为通过验收后勾选。

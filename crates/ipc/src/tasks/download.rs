@@ -1,12 +1,21 @@
-//! Publish only in the calling account's private directory. The anonymous
-//! file is never visible by name until both size and digest are verified.
+//! Publish a verified download without replacement in the caller's private
+//! directory. Linux uses an anonymous file, macOS a private temporary name.
 use super::*;
+#[cfg(target_os = "linux")]
 use rustix::fs::{AtFlags, CWD, linkat};
 use sha2::{Digest, Sha256};
-use std::os::unix::{fs::MetadataExt, io::AsRawFd};
+use std::os::unix::fs::MetadataExt;
+#[cfg(target_os = "linux")]
+use std::os::unix::io::AsRawFd;
 use zterminal_protocol::tasks::{Output, State};
 
-fn target(dir: &Path, name: &str) -> io::Result<(File, tokio::fs::File)> {
+struct Target {
+    parent: File,
+    #[cfg(target_os = "macos")]
+    stage: tempfile::TempPath,
+}
+
+fn target(dir: &Path, name: &str) -> io::Result<(Target, tokio::fs::File)> {
     if matches!(name, "" | "." | "..")
         || name.len() > 255
         || name.contains('/')
@@ -22,18 +31,32 @@ fn target(dir: &Path, name: &str) -> io::Result<(File, tokio::fs::File)> {
     if meta.uid() != rustix::process::geteuid().as_raw() || meta.mode() & 0o077 != 0 {
         return Err(io::ErrorKind::PermissionDenied.into());
     }
+    #[cfg(target_os = "macos")]
+    let path = dir.to_path_buf();
+    #[cfg(target_os = "linux")]
     let path = PathBuf::from(format!("/proc/self/fd/{}", parent.as_raw_fd()));
     match std::fs::symlink_metadata(path.join(name)) {
         Err(e) if e.kind() == io::ErrorKind::NotFound => {}
         Err(e) => return Err(e),
         Ok(_) => return Err(io::ErrorKind::AlreadyExists.into()),
     }
-    let file = OpenOptions::new()
-        .write(true)
-        .custom_flags(libc::O_TMPFILE)
-        .mode(0o600)
-        .open(path)?;
-    Ok((parent, tokio::fs::File::from_std(file)))
+    #[cfg(target_os = "macos")]
+    {
+        if dir.canonicalize()? != dir {
+            return Err(io::ErrorKind::PermissionDenied.into());
+        }
+        let (file, stage) = tempfile::NamedTempFile::new_in(dir)?.into_parts();
+        Ok((Target { parent, stage }, tokio::fs::File::from_std(file)))
+    }
+    #[cfg(target_os = "linux")]
+    {
+        let file = OpenOptions::new()
+            .write(true)
+            .custom_flags(libc::O_TMPFILE)
+            .mode(0o600)
+            .open(path)?;
+        Ok((Target { parent }, tokio::fs::File::from_std(file)))
+    }
 }
 
 impl Client {
@@ -46,7 +69,7 @@ impl Client {
             .downloads
             .as_ref()
             .ok_or("download_directory_required")?;
-        let (parent, mut dest) = target(dir, name).map_err(|e| match e.kind() {
+        let (target, mut dest) = target(dir, name).map_err(|e| match e.kind() {
             io::ErrorKind::AlreadyExists => "destination_exists",
             io::ErrorKind::InvalidInput => "invalid_local_file",
             _ => "download_directory_unavailable",
@@ -96,16 +119,48 @@ impl Client {
         {
             return Err("invalid_download".into());
         }
-        // linkat refuses replacement even if a competing name arrived after target().
-        let temp = format!("/proc/self/fd/{}", dest.as_raw_fd());
-        linkat(CWD, temp, &parent, name, AtFlags::SYMLINK_FOLLOW).map_err(|e| {
-            if e == rustix::io::Errno::EXIST {
-                "destination_exists"
-            } else {
-                "publish_failed"
+        // Both platforms refuse replacement even if a competing name arrived after target().
+        #[cfg(target_os = "macos")]
+        {
+            let meta = dest.metadata().await.map_err(|_| "publish_failed")?;
+            let current = target
+                .stage
+                .symlink_metadata()
+                .map_err(|_| "publish_failed")?;
+            if meta.dev() != current.dev() || meta.ino() != current.ino() || current.nlink() != 1 {
+                return Err("publish_failed".into());
             }
-        })?;
-        parent.sync_all().map_err(|_| "publish_unconfirmed")?;
+            let file = target.stage.file_name().ok_or("publish_failed")?;
+            rustix::fs::renameat_with(
+                &target.parent,
+                file,
+                &target.parent,
+                name,
+                rustix::fs::RenameFlags::NOREPLACE,
+            )
+            .map_err(|e| {
+                if e == rustix::io::Errno::EXIST {
+                    "destination_exists"
+                } else {
+                    "publish_failed"
+                }
+            })?;
+        }
+        #[cfg(target_os = "linux")]
+        {
+            let temp = format!("/proc/self/fd/{}", dest.as_raw_fd());
+            linkat(CWD, temp, &target.parent, name, AtFlags::SYMLINK_FOLLOW).map_err(|e| {
+                if e == rustix::io::Errno::EXIST {
+                    "destination_exists"
+                } else {
+                    "publish_failed"
+                }
+            })?;
+        }
+        target
+            .parent
+            .sync_all()
+            .map_err(|_| "publish_unconfirmed")?;
         Ok(reply)
     }
 }

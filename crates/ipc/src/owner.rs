@@ -1,6 +1,6 @@
 //! Linux owner-only RPC. Both ends check the kernel UID before any payload.
 //! A separate abstract socket avoids exposing an administrative path in service.sock.
-use serde::{Serialize, de::DeserializeOwned};
+pub(crate) use crate::framing::{receive, send, separate_uid, trusted};
 use std::{io, time::Duration};
 use tokio::{
     io::{AsyncReadExt, AsyncWriteExt},
@@ -10,47 +10,11 @@ use tokio::{
 use zeroize::Zeroizing;
 use zterminal_protocol::owner::{OwnerReply, OwnerRequest};
 
-const LIMIT: usize = 64 * 1024;
 const DEADLINE: Duration = Duration::from_secs(18);
-
-pub(crate) fn separate_uid(uid: u32) -> io::Result<u32> {
-    let me = rustix::process::geteuid().as_raw();
-    if me == 0 || uid == 0 || me == uid || uid == u32::MAX {
-        return Err(io::ErrorKind::PermissionDenied.into());
-    }
-    Ok(uid)
-}
 
 fn name(uid: u32) -> String {
     format!("\0zterminal-owner-v1-{uid}")
 }
-pub(crate) fn trusted(stream: &UnixStream, expected: u32) -> bool {
-    stream.peer_cred().is_ok_and(|peer| peer.uid() == expected)
-}
-
-pub(crate) async fn send<T: Serialize>(
-    stream: &mut (impl tokio::io::AsyncWrite + Unpin),
-    value: &T,
-) -> io::Result<()> {
-    let data = serde_json::to_vec(value).map_err(|_| crate::invalid_frame())?;
-    if data.len() > LIMIT {
-        return Err(crate::invalid_frame());
-    }
-    stream.write_u32(data.len() as u32).await?;
-    stream.write_all(&data).await
-}
-pub(crate) async fn receive<T: DeserializeOwned>(
-    stream: &mut (impl tokio::io::AsyncRead + Unpin),
-) -> io::Result<T> {
-    let len = stream.read_u32().await? as usize;
-    if !(1..=LIMIT).contains(&len) {
-        return Err(crate::invalid_frame());
-    }
-    let mut data = vec![0; len];
-    stream.read_exact(&mut data).await?;
-    serde_json::from_slice(&data).map_err(|_| crate::invalid_frame())
-}
-
 #[derive(Clone, Copy)]
 pub struct OwnerClient(pub(crate) u32);
 impl OwnerClient {

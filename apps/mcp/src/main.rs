@@ -6,14 +6,14 @@ use rmcp::{
     schemars, tool, tool_handler, tool_router,
     transport::stdio,
 };
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", target_os = "macos"))]
 mod tasks;
 
 #[derive(Clone)]
 struct Server {
     hosts: std::sync::Arc<zterminal_ipc::HostClient>,
     tool_router: ToolRouter<Self>,
-    #[cfg(target_os = "linux")]
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
     tasks: Option<zterminal_ipc::tasks::Client>,
 }
 
@@ -31,9 +31,10 @@ impl Server {
         description = "List visible hosts and scoped permissions. Read-only discovery; no connection or command is performed."
     )]
     async fn list_hosts(&self, _args: Parameters<NoArguments>) -> CallToolResult {
-        #[cfg(target_os = "linux")]
+        #[cfg(any(target_os = "linux", target_os = "macos"))]
         if let Some(client) = &self.tasks {
             return tasks::reply(
+                client,
                 client
                     .call(zterminal_protocol::tasks::Request::List {})
                     .await,
@@ -47,9 +48,18 @@ impl Server {
 
     #[tool(
         name = "zterminal_status",
-        description = "Read the local zterminal service and protocol version."
+        description = "Read the selected zterminal service, paired executor name if remote, and protocol version."
     )]
     async fn status(&self) -> CallToolResult {
+        #[cfg(any(target_os = "linux", target_os = "macos"))]
+        if let Some(client) = &self.tasks {
+            return tasks::reply(
+                client,
+                client
+                    .call(zterminal_protocol::tasks::Request::Status {})
+                    .await,
+            );
+        }
         match zterminal_ipc::status().await {
             Ok(info) => CallToolResult::structured(serde_json::json!(info)),
             Err(_) => {
@@ -62,9 +72,9 @@ impl Server {
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     let hosts = zterminal_ipc::HostClient::from_launcher()?.into();
     let tool_router = Server::base_router();
-    #[cfg(target_os = "linux")]
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
     let tasks = zterminal_ipc::tasks::Client::configured()?;
-    #[cfg(target_os = "linux")]
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
     let tool_router = if let Some(client) = &tasks {
         let mut extra = Server::task_router();
         if !client.downloads_enabled() {
@@ -73,6 +83,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         }
         if !client.uploads_enabled() {
             extra.remove_route("zterminal_upload");
+            extra.remove_route("zterminal_deliver");
             extra.remove_route("zterminal_resume");
         }
         tool_router + extra
@@ -82,7 +93,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     run(Server {
         hosts,
         tool_router,
-        #[cfg(target_os = "linux")]
+        #[cfg(any(target_os = "linux", target_os = "macos"))]
         tasks,
     })
 }

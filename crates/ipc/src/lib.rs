@@ -4,9 +4,13 @@ pub use discovery::{HostClient, HostError};
 #[cfg(target_os = "linux")]
 pub mod controlled;
 mod endpoint;
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+pub mod executor;
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+mod framing;
 #[cfg(target_os = "linux")]
 pub mod owner;
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", target_os = "macos"))]
 pub mod tasks;
 #[cfg(target_os = "linux")]
 pub mod terminal;
@@ -81,7 +85,7 @@ async fn exchange(operation: Operation) -> io::Result<Response> {
 }
 
 pub async fn status() -> io::Result<Status> {
-    #[cfg(target_os = "linux")]
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
     if let Some(client) = tasks::Client::configured()? {
         use zterminal_protocol::tasks::{Reply, Request};
         return match client.call(Request::Status {}).await {

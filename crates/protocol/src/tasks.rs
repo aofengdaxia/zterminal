@@ -62,27 +62,58 @@ pub struct Submission {
 #[derive(Serialize, Deserialize)]
 #[serde(tag = "op", rename_all = "snake_case", deny_unknown_fields)]
 pub enum Request {
-    ReadLogs { job: Submission },
-    Download { job: Submission },
-    Fetch { task_id: String },
-    Output { task_id: String, after: u64 },
+    ReadLogs {
+        job: Submission,
+    },
+    Download {
+        job: Submission,
+    },
+    Fetch {
+        task_id: String,
+    },
+    Output {
+        task_id: String,
+        after: u64,
+    },
     Status {},
     List {},
-    Check { job: Submission },
-    Upload { job: Submission, bytes: usize },
-    Stream { job: Submission, bytes: usize },
-    Resume { task_id: String, bytes: usize },
-    Cancel { task_id: String },
-    Get { task_id: String },
-    Lookup { request_id: String },
+    Check {
+        job: Submission,
+    },
+    Upload {
+        job: Submission,
+        bytes: usize,
+    },
+    Stream {
+        job: Submission,
+        bytes: usize,
+    },
+    Deliver {
+        job: Submission,
+        check_scope: String,
+        bytes: usize,
+    },
+    Resume {
+        task_id: String,
+        bytes: usize,
+    },
+    Cancel {
+        task_id: String,
+    },
+    Get {
+        task_id: String,
+    },
+    Lookup {
+        request_id: String,
+    },
 }
 impl Request {
     pub fn body_len(&self) -> Option<usize> {
         match self {
             Self::Upload { bytes, .. } => (*bytes <= 1024 * 1024).then_some(*bytes),
-            Self::Stream { bytes, .. } | Self::Resume { bytes, .. } => {
-                (*bytes <= MAX_UPLOAD).then_some(*bytes)
-            }
+            Self::Stream { bytes, .. }
+            | Self::Deliver { bytes, .. }
+            | Self::Resume { bytes, .. } => (*bytes <= MAX_UPLOAD).then_some(*bytes),
             _ => Some(0),
         }
     }
@@ -236,6 +267,7 @@ impl Task {
 #[derive(Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
 pub enum Reply {
+    Delivery { delivery: Box<Delivery> },
     File { bytes: usize, sha256: String },
     Output { page: OutputPage },
     Ready {},
@@ -243,6 +275,19 @@ pub enum Reply {
     Hosts { hosts: Vec<VisibleHost> },
     Task { task: Task },
     Error { code: String },
+}
+
+/// The upload ID remains the stable lookup and cancellation handle, even
+/// after the check has started. The two steps retain independent results.
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Delivery {
+    pub id: String,
+    pub request_id: String,
+    pub state: State,
+    pub upload: Task,
+    pub check: Option<Task>,
+    pub error: Option<String>,
 }
 
 #[cfg(test)]

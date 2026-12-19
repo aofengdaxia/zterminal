@@ -1,4 +1,5 @@
 """Optional compatibility checks in a disposable, offline Docker client."""
+from contextlib import contextmanager
 import json
 import subprocess
 from pathlib import Path
@@ -22,15 +23,13 @@ def claude_code():
     print("Claude Code MCP connected without model traffic", flush=True)
 
 
-def codex():
-    opts = identity(INSPECTOR)
-    home = "/home/inspector/.codex-test"
-    opts["env"]["CODEX_HOME"] = home
-    config = b'''
-[mcp_servers.zterminal]
-command = "/usr/local/bin/zterminal-mcp"
-env = { ZTERMINAL_TASK_UID = "12001" }
-'''
+@contextmanager
+def codex_tools(opts):
+    opts["env"]["CODEX_HOME"] = opts["cwd"] + "/.codex-test"
+    config = ('[mcp_servers.zterminal]\ncommand = "/usr/local/bin/zterminal-mcp"\n'
+              '[mcp_servers.zterminal.env]\n' +
+              ''.join(f"{k} = {json.dumps(v)}\n" for k, v in opts["env"].items()
+                      if k.startswith("ZTERMINAL_") and k != "ZTERMINAL_AUTH_UID")).encode()
     subprocess.run(["sh", "-ec", 'umask 077; mkdir -p "$CODEX_HOME"; cat > "$CODEX_HOME/config.toml"'],
                    input=config, check=True, **opts)
 
@@ -67,6 +66,14 @@ env = { ZTERMINAL_TASK_UID = "12001" }
             assert not response.get("isError"), response.get("content")
             return response["structuredContent"]
 
+        yield call
+    finally:
+        process.terminate()
+        process.wait(timeout=8)
+
+
+def codex():
+    with codex_tools(identity(INSPECTOR)) as call:
         hosts = call("list_hosts")["hosts"]
         assert len(hosts) == 1
         task = call("run_check", host_id=hosts[0]["id"], scope="config-check",
@@ -79,20 +86,15 @@ env = { ZTERMINAL_TASK_UID = "12001" }
         assert logs["result"]["lines"] == ["[redacted]", "任务完成"]
         assert call("task", request_id="codex-log") == logs
         print("Codex app-server MCP listed the host, ran a check and retrieved a restricted log", flush=True)
-    finally:
-        process.terminate()
-        process.wait(timeout=8)
 
 
-if __name__ == "__main__":
+@contextmanager
+def locked():
     screen = subprocess.Popen(["xvfb-run", "-a", "python3", "/usr/local/bin/lock.py"],
                               **identity(OWNER), stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True)
     try:
         assert screen.stdout.readline().strip() == "locked"
-        if Path("/usr/local/bin/claude").exists():
-            claude_code()
-        if Path("/usr/local/bin/codex").exists():
-            codex()
+        yield
         screen.stdin.write("verify\n")
         screen.stdin.flush()
         assert screen.stdout.readline().strip() == "still locked"
@@ -101,3 +103,11 @@ if __name__ == "__main__":
     finally:
         if screen.poll() is None:
             screen.terminate()
+
+
+if __name__ == "__main__":
+    with locked():
+        if Path("/usr/local/bin/claude").exists():
+            claude_code()
+        if Path("/usr/local/bin/codex").exists():
+            codex()

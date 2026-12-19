@@ -81,11 +81,17 @@ impl Active {
         Ok(())
     }
 
-    fn reply(&self, mut task: Task) -> Reply {
+    fn reply(&self, ledger: &Ledger, uid: u32, now: u64, mut task: Task) -> Reply {
         if let Some(worker) = self.workers.get(&task.id) {
             task.progress = *worker.progress.borrow();
         }
-        Reply::Task { task }
+        if let Some(delivery) = ledger.delivery(uid, &task, now) {
+            Reply::Delivery {
+                delivery: Box::new(delivery),
+            }
+        } else {
+            Reply::Task { task }
+        }
     }
 }
 
@@ -165,7 +171,9 @@ fn preflight(
     now: u64,
 ) -> Result<Grant, &'static str> {
     match request {
-        Request::Upload { job, bytes } | Request::Stream { job, bytes } => {
+        Request::Upload { job, bytes }
+        | Request::Stream { job, bytes }
+        | Request::Deliver { job, bytes, .. } => {
             let grant = ledger
                 .grants(now)
                 .find(|g| {
@@ -208,15 +216,30 @@ async fn dispatch(
     }
     let download = matches!(request, Request::Download { .. });
     let logs = matches!(request, Request::ReadLogs { .. });
+    let plan = match &request {
+        Request::Deliver {
+            job, check_scope, ..
+        } => Some((job, Some(check_scope.as_str()))),
+        Request::Upload { job, .. } | Request::Stream { job, .. } => Some((job, None)),
+        _ => None,
+    };
+    let mut follow = None;
     let mut body = None;
     let mut original = None;
     if matches!(
         request,
-        Request::Stream { .. } | Request::Upload { .. } | Request::Resume { .. }
+        Request::Stream { .. }
+            | Request::Upload { .. }
+            | Request::Resume { .. }
+            | Request::Deliver { .. }
     ) {
         let grant = {
             let (s, now) = service.lock().await.snapshot().await?;
-            preflight(&s.data.tasks, uid, &request, now)?
+            let grant = preflight(&s.data.tasks, uid, &request, now)?;
+            if let Some((job, scope)) = plan {
+                follow = s.data.tasks.follow_grant(uid, job, scope, now)?;
+            }
+            grant
         };
         let spool = Spool::new(request.body_len().ok_or("invalid_request")?)?;
         if !matches!(request, Request::Upload { .. }) {
@@ -231,6 +254,11 @@ async fn dispatch(
     let data = &mut snapshot.data;
     let ledger = &mut data.tasks;
     if original.is_some_and(|id| !ledger.grants(now).any(|g| g.id == id && g.uid == uid)) {
+        return Err("access_denied".into());
+    }
+    if let Some((job, scope)) = plan
+        && ledger.follow_grant(uid, job, scope, now)? != follow
+    {
         return Err("access_denied".into());
     }
     let mut resume = false;
@@ -260,6 +288,9 @@ async fn dispatch(
         }
         Request::Get { task_id } => {
             return Ok(manager.active.reply(
+                ledger,
+                uid,
+                now,
                 ledger
                     .get(uid, &task_id, false, now)
                     .ok_or("access_denied")?,
@@ -267,21 +298,45 @@ async fn dispatch(
         }
         Request::Lookup { request_id } => {
             return Ok(manager.active.reply(
+                ledger,
+                uid,
+                now,
                 ledger
                     .get(uid, &request_id, true, now)
                     .ok_or("access_denied")?,
             ));
         }
         Request::Cancel { task_id } => {
+            let parent = ledger
+                .get(uid, &task_id, false, now)
+                .ok_or("access_denied")?;
+            let task_id = if parent.state == State::Succeeded {
+                let Some(check) = ledger.delivery(uid, &parent, now).and_then(|d| d.check) else {
+                    return Ok(manager.active.reply(ledger, uid, now, parent));
+                };
+                check.id
+            } else {
+                task_id
+            };
             let grant = ledger.grant_for(uid, &task_id, now)?;
             let task = ledger.cancel(uid, &task_id, now)?;
+            let reply = manager.active.reply(
+                ledger,
+                uid,
+                now,
+                if parent.id == task.id {
+                    task.clone()
+                } else {
+                    parent
+                },
+            );
             if task.state != State::Cancelling {
-                return Ok(Reply::Task { task });
+                return Ok(reply);
             }
             if let Some(worker) = manager.active.workers.get(&task_id) {
                 manager.storage.save(&mut snapshot).map_err(Failure::code)?;
                 worker.cancel.send_replace(true);
-                return Ok(manager.active.reply(task));
+                return Ok(reply);
             }
             // An interrupted transfer needs a new, authenticated cleanup session.
             cleanup = true;
@@ -299,6 +354,7 @@ async fn dispatch(
         Request::ReadLogs { job }
         | Request::Download { job }
         | Request::Check { job }
+        | Request::Deliver { job, .. }
         | Request::Stream { job, .. }
         | Request::Upload { job, .. } => {
             let file = body.as_ref().map(|b| (b.len, b.sha256.as_str()));
@@ -315,8 +371,9 @@ async fn dispatch(
                     ledger
                         .audit
                         .task(now, Event::Duplicate, uid, &grant.id, &task);
+                    let reply = manager.active.reply(ledger, uid, now, task);
                     manager.storage.save(&mut snapshot).map_err(Failure::code)?;
-                    return Ok(manager.active.reply(task));
+                    return Ok(reply);
                 }
                 Admission::New(grant) => {
                     let id = random_id().map_err(Failure::code)?;
@@ -328,45 +385,75 @@ async fn dispatch(
     if manager.active.workers.len() >= 4 {
         return Err("busy".into());
     }
+    if let Some(check) = follow {
+        ledger.bind_check(&task, check);
+    }
+    let reply = manager.active.reply(ledger, uid, now, task.clone());
     let host = data.hosts.get(&grant.host_id).ok_or("access_denied")?;
     let target = target(host).map_err(Failure::code)?;
     data.vault.ready(&grant.host_id).map_err(Failure::code)?;
     manager.storage.save(&mut snapshot).map_err(Failure::code)?;
-    let id = task.id.clone();
-    let (lifetime, revoked) = oneshot::channel();
-    let (cancel, stop) = watch::channel(cleanup);
-    let (progress, updates) = watch::channel(task.progress);
-    let (lines, transcript) = watch::channel(Transcript::default());
-    manager.active.workers.insert(
-        id.clone(),
-        Worker {
-            lines: transcript,
-            grant: grant.id.clone(),
-            _lifetime: lifetime,
-            cancel,
-            progress: updates,
-        },
-    );
-    let control = jobs::Control {
-        lines,
-        body,
-        resume,
-        stop,
-        progress,
-    };
-    let work = Work {
-        id,
+    let work = manager.active.track(
+        task,
         grant,
         target,
-        vault: snapshot.data.vault,
-        control,
-        revoked,
-    };
+        snapshot.data.vault,
+        (body, resume, cleanup),
+    );
     tokio::spawn(run(service.clone(), work));
-    Ok(Reply::Task { task })
+    Ok(reply)
 }
 
-async fn run(service: Shared, work: Work) {
+impl Active {
+    fn track(
+        &mut self,
+        task: Task,
+        grant: Grant,
+        target: TrustedHost,
+        vault: Vault,
+        transfer: (Option<Spool>, bool, bool),
+    ) -> Work {
+        let (body, resume, cleanup) = transfer;
+        let id = task.id;
+        let (lifetime, revoked) = oneshot::channel();
+        let (cancel, stop) = watch::channel(cleanup);
+        let (progress, updates) = watch::channel(task.progress);
+        let (lines, transcript) = watch::channel(Transcript::default());
+        self.workers.insert(
+            id.clone(),
+            Worker {
+                lines: transcript,
+                grant: grant.id.clone(),
+                _lifetime: lifetime,
+                cancel,
+                progress: updates,
+            },
+        );
+        let control = jobs::Control {
+            lines,
+            body,
+            resume,
+            stop,
+            progress,
+        };
+        Work {
+            id,
+            grant,
+            target,
+            vault,
+            control,
+            revoked,
+        }
+    }
+}
+
+async fn run(service: Shared, mut work: Work) {
+    while let Some(next) = step(&service, work).await {
+        work = next;
+    }
+}
+
+async fn step(service: &Shared, work: Work) -> Option<Work> {
     let Work {
         id,
         grant,
@@ -404,11 +491,34 @@ async fn run(service: Shared, work: Work) {
         let staged = download && result.is_ok() && ledger.grant_for(grant.uid, &id, now).is_ok();
         ledger.save_output(&id, control.lines.borrow().clone());
         ledger.finish(&id, result, elapsed, *progress.borrow(), now);
+        // Commit the upload outcome and the independent check admission
+        // together. If the save fails, no check is executed.
+        let next = if matches!(grant.rule, Rule::Upload { .. }) {
+            let target = snapshot
+                .data
+                .hosts
+                .get(&grant.host_id)
+                .and_then(|h| super::target(h).ok());
+            target.and_then(|t| {
+                let (task, check) = ledger.start_check(&id, random_id().ok()?, now)?;
+                Some((task, check, t))
+            })
+        } else {
+            None
+        };
         manager.storage.save(&mut snapshot)?;
         if staged && let Some(body) = control.body.take() {
-            downloads::cache(&service, &mut manager, &id, &grant, body, now);
+            downloads::cache(service, &mut manager, &id, &grant, body, now);
         }
-        Ok::<(), Failure>(())
+        Ok::<_, Failure>(next.map(|(task, check, target)| {
+            manager.active.track(
+                task,
+                check,
+                target,
+                snapshot.data.vault,
+                (None, false, false),
+            )
+        }))
     }
     .await;
     eprintln!(
@@ -416,4 +526,5 @@ async fn run(service: Shared, work: Work) {
         grant.uid,
         saved.is_ok()
     );
+    saved.ok().flatten()
 }

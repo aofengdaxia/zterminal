@@ -2,6 +2,8 @@
 
 面向维护者、Codex 和 Claude Code 的跨平台终端项目。桌面、CLI 和 MCP 共用 Rust 后台。Linux 桌面另有独立的 SSH 认证服务。
 
+**从 Mac 或 Linux 把获批任务交给常在线 Linux 执行机。** [配对与客户端配置](docs/paired-executor.md)涵盖 Codex 和 Claude Code。用 `zterminal tasks deliver` 或 `zterminal_deliver` 一次提交文件和固定检查，按原请求 ID 查回两个步骤的结果。助手不需要操作桌面或获取目标机凭据。Linux 已完成三端隔离试验，Mac 工具需单独安装，待真机验证。
+
 **Linux 已进入 P0.3 桌面联调。** 打包版可以打开[真实本地 Bash、SSH 和 SFTP 文件标签](#linux-真实终端和文件)。 [试用 CLI 和 MCP](docs/headless-tasks.md) 运行固定检查、读取指定日志、跟随输出、分块上传、续传、下载及取消任务。维护者可在「齿轮 → 任务记录 → 后台任务」查看进度与输出，或在「＋ → 远程主机」中[管理主机、核对指纹并测试登录](#linux-桌面-ssh-主机管理)，也能[管理助手授权](docs/headless-tasks.md#在-linux-桌面授权)及查看审计记录。凭据由独立服务加密保存。另有[受控主机列表](#核对主机授权)、[真实本地终端](#试用真实本地终端)和可[浏览表与运行只读 SQL](#数据库工作区)的 V5.5 离线原型。
 
 [Build 21 操作与复测](docs/build21.md) · [Build 19 体验复盘](docs/product-review-build19.md) · [功能实现清单与平台差异](docs/implementation-status.md) · [开发路线图](docs/roadmap.md) · [系统架构](docs/architecture.md) · [开发指南](AGENTS.md) · [功能清单](docs/features.md) · [产品需求](docs/requirements.md) · [技术选型](docs/tech-stack.md) · [开源调研](docs/research.md)
@@ -329,14 +331,14 @@ Windows 本轮仅接入本地终端，macOS 另支持[SSH 主机与文件传送]
 
 ## Linux 无头任务
 
-先阅读[试用指南](docs/headless-tasks.md)，按账号分别设置认证服务和暂存目录。
+助手与执行机在同一台 Linux 上时，先阅读[试用指南](docs/headless-tasks.md)，按账号分别设置认证服务和暂存目录。如果助手在另一台机器上，使用[单执行机配对](docs/paired-executor.md)。
 
 | 入口 | 操作 |
 | --- | --- |
 | 维护者桌面 | 「＋ → 远程主机 → 助手授权」按主机查看、创建和撤销权限。「齿轮 → 任务记录 → 后台任务」查看真实执行结果 |
 | 维护者 CLI | `zterminal access list` 核对目标，`grant-check`、`grant-logs`、`grant-upload` 和 `grant-download` 分开授权，`revoke` 撤销。`tasks`、`output`、`stop` 管理任务，`archive` 归档，`audit` 查询[审计记录](docs/headless-tasks.md#6-维护者查看审计) |
-| 助手 CLI | `zterminal hosts list` 查看范围。`zterminal tasks check` 提交检查，`read-logs` 读取日志，`output --follow` 跟随输出，`upload` 上传，`resume` 续传，`download` 下载，`fetch` 领取，`get` 或 `lookup` 查询，`cancel` 请求取消 |
-| 助手 MCP | 设置 `ZTERMINAL_TASK_UID` 后可提交检查、读取指定日志、按游标读取输出、查询及取消任务。`ZTERMINAL_UPLOAD_DIR` 启用上传与续传，`ZTERMINAL_DOWNLOAD_DIR` 启用下载与领取 |
+| 助手 CLI | `zterminal hosts list` 查看范围。`zterminal tasks check` 提交检查，`read-logs` 读取日志，`output --follow` 跟随输出，`upload` 上传，`deliver` 上传并检查，`resume` 续传，`download` 下载，`fetch` 领取，`get` 或 `lookup` 查询，`cancel` 请求取消 |
+| 助手 MCP | 设置 `ZTERMINAL_TASK_UID` 后可提交检查、读取指定日志、按游标读取输出、查询及取消任务。`ZTERMINAL_UPLOAD_DIR` 启用上传、交付和续传，`ZTERMINAL_DOWNLOAD_DIR` 启用下载与领取 |
 | 隔离验证 | `bash tests/openssh/run.sh` 测试真实 OpenSSH、SFTP、UID 隔离与重启。可选用 Codex 和 Claude Code 原生客户端在锁定的虚拟桌面下验证 |
 
 助手仅可运行批准的无参数脚本、[读取指定日志](docs/headless-tasks.md#读取指定日志)，以及按摘要、大小和远端路径批准的双向单文件传输。上限为 1 GiB，禁止覆盖。[下载](docs/headless-tasks.md#下载与领取)需在暂存到期前领取。[断线后先查原任务](docs/headless-tasks.md#断线后先查原任务)，仅对发布前中断且未进入清理的上传续传。结果未知时人工核实。锁屏时机器需保持唤醒，认证服务和密钥库仍需可用。详见[验收记录](docs/roadmap.md#p02-无头任务验收)。
@@ -377,6 +379,7 @@ apps/
     examples/pty_probe.rs Linux 本地 PTY 实验
   cli/                    zterminal 命令行
   mcp/                    zterminal-mcp stdio 服务
+  bridge/                 zterminal-bridge 配对、本机代理和强制接收命令
   desktop/
     lab/                  独立 xterm.js 实验和浏览器测试
     src/                  React、TypeScript、xterm.js
@@ -385,7 +388,8 @@ apps/
 crates/
   protocol/               共享请求与响应
   core/                   后台请求处理与业务规则
-  ipc/                    本机通信
+  ipc/                    本机通信与受限任务流
+  ssh/                    共用 SSH 传输和主机验证
   shell/                  本地和 SSH 共用的固定 Bash 启动脚本
 scripts/discovery-lab.mjs Linux 测试身份与授权启动器
 tests/                    跨进程测试

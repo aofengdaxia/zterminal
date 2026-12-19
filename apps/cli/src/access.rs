@@ -99,12 +99,16 @@ pub enum Access {
         #[arg(long)]
         program: String,
     },
-    /// Approve the SHA-256 and size of a local file for one remote path.
+    /// Approve one exact upload from a reviewed file or independently verified size and digest.
     GrantUpload {
         #[command(flatten)]
         options: Options,
-        #[arg(long)]
-        file: PathBuf,
+        #[arg(long, required_unless_present = "sha256", conflicts_with_all = ["bytes", "sha256"])]
+        file: Option<PathBuf>,
+        #[arg(long, requires = "sha256")]
+        bytes: Option<usize>,
+        #[arg(long, requires = "bytes")]
+        sha256: Option<String>,
         #[arg(long)]
         destination: String,
     },
@@ -178,9 +182,15 @@ pub async fn run(command: Access) -> Result<Value, String> {
         Access::GrantUpload {
             options,
             file,
+            bytes,
+            sha256,
             destination,
         } => {
-            let (bytes, sha256) = review_file(&file).map_err(|_| "invalid_local_file")?;
+            let (bytes, sha256) = match (file, bytes, sha256) {
+                (Some(path), None, None) => review_file(&path).map_err(|_| "invalid_local_file")?,
+                (None, Some(len), Some(digest)) => (len, digest),
+                _ => return Err("invalid_grant".into()),
+            };
             options.approve(Rule::Upload {
                 destination,
                 bytes,

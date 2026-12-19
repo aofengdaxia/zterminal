@@ -6,8 +6,8 @@ use zterminal_protocol::{
     Action, Permission,
     audit::Event,
     tasks::{
-        Grant, MAX_UPLOAD, Output, OutputPage, Phase, Progress, Rule, State, Submission, Summary,
-        Task,
+        Delivery, Grant, MAX_UPLOAD, Output, OutputPage, Phase, Progress, Rule, State, Submission,
+        Summary, Task,
     },
 };
 
@@ -29,11 +29,20 @@ pub struct Ledger {
 #[derive(Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Record {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    follow: Option<Follow>,
     #[serde(default)]
     output: Transcript,
     uid: u32,
     grant_id: String,
     task: Task,
+}
+
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Follow {
+    grant: String,
+    task: Option<String>,
 }
 
 pub enum Admission {
@@ -276,12 +285,26 @@ impl Ledger {
         if let Some(record) = existing {
             return Ok(Admission::Existing(record.task.clone()));
         }
-        if self.records.len() >= MAX_RECORDS
-            || self.records.len() + self.retired.len() >= MAX_REQUEST_IDS
-        {
+        if !self.has_room(1, now) {
             return Err("capacity_reached");
         }
         Ok(Admission::New(grant.clone()))
+    }
+
+    // A pending delivery reserves its check slot, including during a
+    // resumable interruption. Unrelated submissions cannot consume it.
+    fn has_room(&self, needed: usize, now: u64) -> bool {
+        let reserved =
+            self.records
+                .iter()
+                .filter(|r| {
+                    r.follow.as_ref().is_some_and(|f| {
+                        f.task.is_none() && self.grants(now).any(|g| g.id == f.grant)
+                    }) && matches!(r.task.state, State::Running | State::Interrupted)
+                })
+                .count();
+        let total = self.records.len() + reserved + needed;
+        total <= MAX_RECORDS && total + self.retired.len() <= MAX_REQUEST_IDS
     }
 
     pub fn begin(&mut self, grant: &Grant, id: String, request_id: String, now: u64) -> Task {
@@ -306,12 +329,128 @@ impl Ledger {
         self.audit
             .task(now, Event::Submitted, grant.uid, &grant.id, &task);
         self.records.push(Record {
+            follow: None,
             output: Transcript::default(),
             uid: grant.uid,
             grant_id: grant.id.clone(),
             task: task.clone(),
         });
         task
+    }
+
+    /// Check this before accepting bytes and again at admission. An ordinary
+    /// upload cannot be upgraded to a delivery by reusing its request id.
+    pub fn follow_grant(
+        &self,
+        uid: u32,
+        job: &Submission,
+        scope: Option<&str>,
+        now: u64,
+    ) -> Result<Option<String>, &'static str> {
+        let requested = if let Some(scope) = scope {
+            if !valid_id(scope) {
+                return Err("invalid_request");
+            }
+            Some(
+                self.grants(now)
+                    .find(|g| {
+                        g.uid == uid
+                            && g.host_id == job.host_id
+                            && g.scope == scope
+                            && matches!(g.rule, Rule::Check { .. })
+                    })
+                    .ok_or("access_denied")?
+                    .id
+                    .clone(),
+            )
+        } else {
+            None
+        };
+        if let Some(old) = self
+            .records
+            .iter()
+            .find(|r| r.uid == uid && r.task.request_id == job.request_id)
+        {
+            if old.follow.as_ref().map(|f| &f.grant) != requested.as_ref() {
+                return Err("request_conflict");
+            }
+        } else if requested.is_some() && !self.has_room(2, now) {
+            return Err("capacity_reached");
+        }
+        Ok(requested)
+    }
+
+    pub fn bind_check(&mut self, upload: &Task, grant: String) {
+        if let Some(r) = self.records.iter_mut().find(|r| {
+            r.task.id == upload.id && r.task.action == Action::Upload && r.follow.is_none()
+        }) {
+            r.follow = Some(Follow { grant, task: None });
+        }
+    }
+
+    /// Called only by a finishing upload worker. Never on lookup, restart,
+    /// duplicate submission or after an uncertain publish.
+    pub fn start_check(&mut self, upload: &str, id: String, now: u64) -> Option<(Task, Grant)> {
+        let parent = self.records.iter().find(|r| r.task.id == upload)?;
+        let follow = parent.follow.as_ref()?;
+        if parent.task.state != State::Succeeded
+            || follow.task.is_some()
+            || !matches!(parent.task.result, Some(Output::Upload { .. }))
+            || self.records.len() >= MAX_RECORDS
+            || self.records.len() + self.retired.len() >= MAX_REQUEST_IDS
+        {
+            return None;
+        }
+        self.grant_for(parent.uid, upload, now).ok()?;
+        let check = self
+            .grants(now)
+            .find(|g| {
+                g.id == follow.grant
+                    && g.uid == parent.uid
+                    && g.host_id == parent.task.host_id
+                    && matches!(g.rule, Rule::Check { .. })
+            })?
+            .clone();
+        let follow = self
+            .records
+            .iter_mut()
+            .find(|r| r.task.id == upload)?
+            .follow
+            .as_mut()?;
+        follow.task = Some(id.clone());
+        // '@' cannot occur in a caller-supplied request id.
+        let task = self.begin(&check, id, format!("@{upload}"), now);
+        Some((task, check))
+    }
+
+    pub fn delivery(&self, uid: u32, upload: &Task, now: u64) -> Option<Delivery> {
+        self.grant_for(uid, &upload.id, now).ok()?;
+        let parent = self
+            .records
+            .iter()
+            .find(|r| r.uid == uid && r.task.id == upload.id)?;
+        let follow = parent.follow.as_ref()?;
+        let check = follow
+            .task
+            .as_ref()
+            .and_then(|id| self.get(uid, id, false, now));
+        let (state, error) = if upload.state != State::Succeeded {
+            (upload.state, upload.error.clone())
+        } else if let Some(task) = &check {
+            (task.state, task.error.clone())
+        } else if follow.task.is_some() {
+            (State::Unknown, Some("check_access_lost".into()))
+        } else {
+            (State::Failed, Some("check_not_started".into()))
+        };
+        Some(Delivery {
+            id: upload.id.clone(),
+            request_id: upload.request_id.clone(),
+            state,
+            upload: upload.clone(),
+            check,
+            error,
+        })
     }
 
     pub fn get(&self, uid: u32, id: &str, by_request: bool, now: u64) -> Option<Task> {
@@ -672,6 +811,129 @@ mod tests {
         complete.verified_bytes = 11;
         complete.phase = Phase::Publishing;
         (ledger, complete)
+    }
+
+    fn pending() -> (Ledger, Progress) {
+        let (mut ledger, progress) = transfer();
+        ledger
+            .approve(
+                Grant {
+                    id: "verify".into(),
+                    scope: "check".into(),
+                    ..grant()
+                },
+                2,
+            )
+            .unwrap();
+        let upload = ledger.get(33, "task", false, 2).unwrap();
+        let job = Submission {
+            request_id: "request".into(),
+            ..submission()
+        };
+        assert_eq!(
+            ledger.follow_grant(33, &job, Some("check"), 2),
+            Err("request_conflict")
+        );
+        assert_eq!(
+            ledger.follow_grant(34, &job, Some("check"), 2),
+            Err("access_denied")
+        );
+        ledger.bind_check(&upload, "verify".into());
+        assert_eq!(
+            ledger.follow_grant(33, &job, None, 2),
+            Err("request_conflict")
+        );
+        assert_eq!(
+            ledger.follow_grant(33, &job, Some("check"), 2),
+            Ok(Some("verify".into()))
+        );
+        assert!(ledger.start_check("task", "premature".into(), 2).is_none());
+        (ledger, progress)
+    }
+
+    fn complete(ledger: &mut Ledger, progress: Progress) -> Task {
+        assert!(ledger.publishing("task", progress, 4));
+        ledger.finish(
+            "task",
+            Ok(Output::Upload {
+                bytes: 11,
+                sha256: "a".repeat(64),
+            }),
+            5,
+            Some(progress),
+            5,
+        );
+        ledger.get(33, "task", false, 5).unwrap()
+    }
+
+    #[test]
+    fn delivery_survives_restart_and_never_repeats_an_uncertain_check() {
+        let (mut ledger, progress) = pending();
+        let upload = complete(&mut ledger, progress);
+        let (check, _) = ledger.start_check("task", "child".into(), 5).unwrap();
+        assert!(!valid_id(&check.request_id));
+        assert!(ledger.delivery(34, &upload, 5).is_none());
+        assert!(ledger.delivery(33, &upload, 60).is_none());
+        assert_eq!(
+            ledger.delivery(33, &upload, 5).unwrap().state,
+            State::Running
+        );
+        let mut restored: Ledger =
+            serde_json::from_slice(&serde_json::to_vec(&ledger).unwrap()).unwrap();
+        assert!(restored.recover(|_| false, 6));
+        let status = restored.delivery(33, &upload, 7).unwrap();
+        assert_eq!(status.state, State::Unknown);
+        assert_eq!(status.check.unwrap().id, "child");
+        assert!(restored.start_check("task", "again".into(), 7).is_none());
+        assert!(restored.revoke("verify", 7));
+        let status = restored.delivery(33, &upload, 8).unwrap();
+        assert!(status.check.is_none());
+        assert_eq!(status.error.as_deref(), Some("check_access_lost"));
+    }
+
+    #[test]
+    fn delivery_needs_original_permission_and_confirmed_publication() {
+        let (mut ledger, progress) = pending();
+        assert!(ledger.revoke("verify", 3));
+        ledger
+            .approve(
+                Grant {
+                    id: "different".into(),
+                    scope: "check".into(),
+                    ..grant()
+                },
+                3,
+            )
+            .unwrap();
+        let upload = complete(&mut ledger, progress);
+        assert!(ledger.start_check("task", "child".into(), 5).is_none());
+        assert_eq!(
+            ledger.delivery(33, &upload, 5).unwrap().error.as_deref(),
+            Some("check_not_started")
+        );
+        for error in [
+            TaskFailure::Cancelled,
+            TaskFailure::Unknown("lost"),
+            TaskFailure::Failed("write"),
+        ] {
+            let (mut ledger, progress) = pending();
+            ledger.finish("task", Err(error), 5, Some(progress), 5);
+            assert!(ledger.start_check("task", "child".into(), 5).is_none());
+        }
+    }
+
+    #[test]
+    fn delivery_keeps_space_for_the_check_when_almost_full() {
+        let (mut ledger, progress) = pending();
+        let grant = ledger.grants(3).next().unwrap().clone();
+        for n in 1..MAX_RECORDS - 1 {
+            assert!(ledger.has_room(1, 3));
+            ledger.begin(&grant, n.to_string(), n.to_string(), 3);
+        }
+        assert!(!ledger.has_room(1, 3));
+        complete(&mut ledger, progress);
+        assert!(ledger.start_check("task", "child".into(), 5).is_some());
+        assert_eq!(ledger.records.len(), MAX_RECORDS);
     }
 
     #[test]

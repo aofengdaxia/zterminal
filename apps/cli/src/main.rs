@@ -2,7 +2,7 @@ use clap::{Parser, Subcommand};
 use std::process::ExitCode;
 #[cfg(target_os = "linux")]
 mod access;
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", target_os = "macos"))]
 mod tasks;
 
 #[derive(Parser)]
@@ -22,8 +22,8 @@ enum Command {
         #[arg(long, global = true)]
         json: bool,
     },
-    #[cfg(target_os = "linux")]
-    /// Submit and query approved operations as the calling Linux user.
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    /// Submit and query approved operations locally or on the paired executor.
     Tasks {
         #[command(subcommand)]
         command: tasks::Command,
@@ -63,7 +63,7 @@ fn main() -> ExitCode {
     }
 }
 
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", target_os = "macos"))]
 fn print_result(result: Result<(serde_json::Value, ExitCode), String>, json: bool) -> ExitCode {
     match result {
         Ok((value, code)) => {
@@ -91,7 +91,7 @@ async fn run(client: zterminal_ipc::HostClient) -> ExitCode {
                 json,
             );
         }
-        #[cfg(target_os = "linux")]
+        #[cfg(any(target_os = "linux", target_os = "macos"))]
         Command::Tasks {
             command,
             wait,
@@ -104,8 +104,8 @@ async fn run(client: zterminal_ipc::HostClient) -> ExitCode {
         Command::Hosts {
             command: HostCommand::List { json },
         } => {
-            #[cfg(target_os = "linux")]
-            if std::env::var_os("ZTERMINAL_TASK_UID").is_some() {
+            #[cfg(any(target_os = "linux", target_os = "macos"))]
+            if zterminal_ipc::tasks::Client::selected() {
                 use zterminal_protocol::tasks::{Reply, Request};
                 let result = async {
                     let rpc = zterminal_ipc::tasks::Client::configured()
@@ -114,7 +114,10 @@ async fn run(client: zterminal_ipc::HostClient) -> ExitCode {
                     let Reply::Hosts { hosts } = rpc.call(Request::List {}).await? else {
                         return Err("incompatible_protocol".into());
                     };
-                    Ok((serde_json::json!({"hosts":hosts}), ExitCode::SUCCESS))
+                    Ok((
+                        rpc.identify(serde_json::json!({"hosts":hosts})),
+                        ExitCode::SUCCESS,
+                    ))
                 }
                 .await;
                 return print_result(result, json);
@@ -155,6 +158,24 @@ async fn run(client: zterminal_ipc::HostClient) -> ExitCode {
         }
         Command::Status { json } => json,
     };
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    if zterminal_ipc::tasks::Client::selected() {
+        use zterminal_protocol::tasks::{Reply, Request};
+        let result = async {
+            let rpc = zterminal_ipc::tasks::Client::configured()
+                .map_err(|_| "invalid_task_client")?
+                .ok_or("task_client_disabled")?;
+            let Reply::Status { status } = rpc.call(Request::Status {}).await? else {
+                return Err("incompatible_protocol".into());
+            };
+            if status.protocol_version != zterminal_protocol::PROTOCOL_VERSION {
+                return Err("incompatible_protocol".into());
+            }
+            Ok((rpc.identify(serde_json::json!(status)), ExitCode::SUCCESS))
+        }
+        .await;
+        return print_result(result, json);
+    }
     match zterminal_ipc::status().await {
         Ok(status) => {
             if json {

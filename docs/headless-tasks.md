@@ -2,6 +2,8 @@
 
 P0.2 可以从 CLI 或 MCP 发起已批准的固定检查、受限日志读取和单文件 SFTP 上传或下载。退出客户端后可以继续查询、跟随输出、领取下载、请求取消或恢复中断的上传。维护者可通过 CLI 或 Linux 桌面发放和撤销授权、管理任务并归档审计记录。系统需要保持唤醒，认证账号的 Secret Service、密钥库和服务进程需要持续可用。
 
+本页描述同机使用。Mac 或其他 Linux 上的助手请看[配对 Linux 执行机](paired-executor.md)。两种方式均可用 `zterminal tasks deliver --host "$HOST" --scope config-v1 --check-scope verify-v1 --file '配置 样例.conf' --request-id release-42 --wait --json` 或 MCP `zterminal_deliver` 一次提交上传和固定检查。需同一助手对同一目标持有两项授权。主 ID 取回两步结果，`check.id` 用于取检查输出。授权上传可以选择本机审核文件或独立核实的 `--bytes` 和 `--sha256`。两种方式互斥。
+
 ## 1. 在隔离环境复测
 
 从仓库根目录运行，需要 Linux、Rust 工具链和 Docker。脚本使用独立的内部网络，无外部端口和宿主机密钥挂载。Docker 构建阶段会安装发行版依赖。用例结束后清理两台容器和网络。
@@ -254,6 +256,7 @@ claude mcp add --transport stdio --scope user zterminal -- \
 | `zterminal_download` | `host_id`、`scope`、`request_id`。配置下载目录后显示。查询到 `succeeded` 后再领取 |
 | `zterminal_fetch` | `task_id`、`file`。配置下载目录后显示。仅返回元数据 |
 | `zterminal_upload` | `host_id`、`scope`、`request_id`、`file`。配置本地暂存目录后显示 |
+| `zterminal_deliver` | `host_id`、上传 `scope`、`check_scope`、`request_id`、`file`。配置上传目录后显示。轮询主 ID，分别核对 `upload` 和 `check` |
 | `zterminal_resume` | `task_id`、`file`。配置本地暂存目录后显示，禁止传偏移或目标路径 |
 | `zterminal_cancel` | `task_id`。请求后再查状态，不能仅凭调用成功报告已停止 |
 | `zterminal_task` | `task_id` 或 `request_id`，二选一 |
@@ -293,6 +296,6 @@ zterminal access audit --archive --task "$TASK_ID" --json
 
 ## 7. 当前限制
 
-Linux 试点限制为每个服务 4 个并发任务、最多各 4 份上传和下载加密暂存、32 条有效授权、96 条有效授权下的任务记录。单份临时文件需要与原文件大小相近的可用空间。授权撤销或清理过期授权后释放对应输出，保留调用 UID 和请求编号防重放。加密快照最多保存 8192 个请求标识，达到容量后拒绝新提交。桌面文件任务共用上述容量。每次原生确认生成一条绑定本人和唯一请求编号的文件授权，有效期一小时，单次尝试超时 600 秒。助手端尚无跨机提交、任意 Shell、目录传输和覆盖写入。
+Linux 试点限制为每个服务 4 个并发任务、最多各 4 份上传和下载加密暂存、32 条有效授权、96 条有效授权下的任务记录。一次交付预留上传和检查两个名额。单份临时文件需要与原文件大小相近的可用空间。授权撤销或清理过期授权后释放对应输出，保留调用 UID 和请求编号防重放。加密快照最多保存 8192 个请求标识，达到容量后拒绝新提交。桌面文件任务共用上述容量。每次原生确认生成一条绑定本人和唯一请求编号的文件授权，有效期一小时，单次尝试超时 600 秒。助手端尚无跨机提交、任意 Shell、目录传输和覆盖写入。
 
 系统密钥库锁定会阻止新任务访问。最终状态未能保存时，解锁后按最后一次持久化的阶段判断，发布前的上传可恢复，检查和发布结果标为未知。授权失效后不能自动清理远程临时文件，维护者需在核查远程状态后处理。系统休眠、硬件断电和实际生产环境未验收。
