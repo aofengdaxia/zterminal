@@ -59,25 +59,35 @@
 | 远程连接与文件 | `russh`、`russh-sftp` | SSH 身份认证、指纹校验、执行通道、流式传输和文件校验 |
 | 命令行与 MCP | `clap`、`rmcp` | CLI 提供可供脚本解析的结果。MCP 优先使用 stdio，按权限暴露工具 |
 | 本机进程通信 | Unix Domain Socket、Windows Named Pipe | 前者用于 Linux 和 macOS，后者用于 Windows。验证对端身份并限制端点访问权限 |
-| 凭据管理 | Linux 使用 `secret-service`、`ring`、`zeroize`。其他平台的密钥库和专用 SSH Agent 待验证 | 保护解密密钥、缩短敏感数据在内存中的驻留时间，后续验证私钥代签 |
+| 凭据管理 | Linux 使用 `secret-service`、`ring`、`zeroize`。macOS 使用 `ring`、`rustix`、`zeroize` 管理本地加密文件。Windows 凭据库和 SSH Agent 待验证 | 保护解密密钥、缩短敏感数据在内存中的驻留时间，后续验证私钥代签 |
 | 本地持久化与日志 | SQLite、SQLx、`tracing` | 保存主机元数据、凭据引用、任务与审计记录。诊断日志使用脱敏字段 |
 | 模型接入（P1） | `reqwest`、按提供方协议解析 SSE 等流式响应 | 由 Rust 管理模型配置、上下文筛选与工具调用，React 展示增量回复和操作计划 |
 | 操作手册（P1） | Markdown、YAML、受控脚本或 Ansible Playbook | 保存步骤说明、参数、前置条件、验证与恢复规则，按审核版本运行 |
-| 数据库（P2） | SQLx 的 MySQL、PostgreSQL 驱动，React 表格组件 | 先通过独立工具满足需求。若集成，查询、事务和写入授权由 Rust 处理 |
+| 数据库（P2） | SQLx 的 MySQL、PostgreSQL 驱动，React 表格组件 | macOS 和 Linux 已接入。Rust 负责连接、事务、写入授权和文件操作 |
 
 **P0.1 验证范围。** Linux 的受控入口用 [listenfd 1.0.2](https://crates.io/crates/listenfd)（Apache-2.0）接收匿名套接字，`rustix` 检查对端。终端实验使用 [portable-pty 0.9.0](https://crates.io/crates/portable-pty)（MIT）、xterm.js 6 和 Bash。[playwright-core 1.66.0](https://www.npmjs.com/package/playwright-core)（Apache-2.0）驱动开发机已有的 Chromium，仅用于实验和测试。生产桌面不引入浏览器控制依赖。Linux 的实验结果尚不能代表其他平台的 PTY、授信方式或 WebView 行为。
 
-**SSH 认证。** Linux 后台采用 [russh 0.66.2](https://crates.io/crates/russh/0.66.2)（Apache-2.0），关闭默认特性，仅启用 `ring` 后端。凭据库使用 [ring 0.17.14](https://crates.io/crates/ring/0.17.14)（Apache-2.0 与 ISC）和 [zeroize 1.9.2](https://crates.io/crates/zeroize/1.9.2)（Apache-2.0 或 MIT）。回环测试控制器用 [command-fds 0.3.4](https://crates.io/crates/command-fds/0.3.4)（Apache-2.0）传入私有通道。
+**SSH 认证。** Linux 后台和 macOS 桌面共用 [russh 0.66.2](https://crates.io/crates/russh/0.66.2)（Apache-2.0），关闭默认特性，使用 `ring` 后端和 `kex-dh`。优先协商 Curve25519，也能与仅提供 `diffie-hellman-group14-sha256` 的 OpenSSH 服务握手。未开启旧式 SHA-1 密钥交换。`kex-dh` 引入 [num-bigint 0.5.1](https://crates.io/crates/num-bigint/0.5.1)（MIT 或 Apache-2.0）。凭据库使用 [ring 0.17.14](https://crates.io/crates/ring/0.17.14)（Apache-2.0 与 ISC）和 [zeroize 1.9.2](https://crates.io/crates/zeroize/1.9.2)（Apache-2.0 或 MIT）。回环测试控制器用 [command-fds 0.3.4](https://crates.io/crates/command-fds/0.3.4)（Apache-2.0）传入私有通道。
+
+**macOS 终端模型客户端。** [reqwest 0.12.28](https://crates.io/crates/reqwest/0.12.28) 使用 MIT 或 Apache-2.0 许可。打包版通过 Rust 的 JSON 客户端与 rustls 访问模型列表和三种非流式对话接口，Linux 桌面测试用回环服务验证请求。模型客户端和 SSH 凭据读取分开，没有执行工具。后续再验证流式输出和只读上下文授权。
+
+**macOS SSH 兼容连接。** [ssh2 0.9.7](https://crates.io/crates/ssh2/0.9.7) 和 [libssh2-sys 0.3.4](https://crates.io/crates/libssh2-sys/0.3.4) 使用 MIT 或 Apache-2.0 许可，绑定的 libssh2 使用 BSD 风格许可。构建时编入 OpenSSL 3.6.3（Apache-2.0）。仅用于 macOS 桌面 SSH 和 Linux 桌面测试。增加 NIST ECDH 密钥交换，限制主机签名算法为 Ed25519、ECDSA 和 RSA-SHA2，限制对称加密为 AES-GCM、AES-CTR，MAC 为 SHA-2。主机私钥和密码不落地为明文。默认 SSH、SFTP 和 Linux 服务仍走 russh。源码构建需要 C 编译器、Perl 与 make。
 
 Linux 独立服务使用 [secret-service 6.0.0](https://crates.io/crates/secret-service/6.0.0)（MIT 或 Apache-2.0）经 D-Bus 与系统密钥库建立 DH 加密会话，用 [tempfile 3.27.0](https://crates.io/crates/tempfile/3.27.0)（MIT 或 Apache-2.0）在同目录替换快照。桌面原生窗口使用 [gtk 0.19.0](https://crates.io/crates/gtk/0.19.0)（MIT），与 Tauri 的 Linux GTK 3 依赖一致。已在隔离容器验证 GNOME Keyring 48、OpenSSH 10.0p2 的 Ed25519 和密码认证。SSH 证书、加密私钥、Agent 和其他平台的原生密钥库仍待验证。
 
 P0.2 Linux 无头服务使用 [russh-sftp 4.0.0](https://crates.io/crates/russh-sftp/4.0.0)（Apache-2.0）。本机使用 Tokio 文件流、`tempfile` 匿名文件和 `ring` 的 ChaCha20-Poly1305 分块暂存，逐份生成临时密钥。远端通过 SFTP 写入独占临时文件，续传比对已有前缀，完整读回校验后用 SFTP v3 标准重命名发布。在 OpenSSH 上验证了已有文件不会被覆盖。
 
+**P0.3 桌面联调。** 三端本地终端共用 portable-pty 与 xterm.js。本地 Shell 直接启动。macOS 使用 zsh 自带的 ZLE 重绘钩子和 `region_highlight` 着色。Linux 的 Bash 5 集成通过提示符标记界定输入范围，xterm.js 装饰 API 负责语法着色。macOS 复用 russh 与 russh-sftp，使用 AppKit 的 NSSecureTextField 和 NSOpenPanel 接收密码或导入私钥及用户证书。Build 8 使用 ring 的 AES-256-GCM 加密保存主机、登录信息与模型配置。[rustix 1.1.6](https://crates.io/crates/rustix/1.1.6)（可选 MIT 或 Apache-2.0）提供用户身份核验和相对目录描述符的文件操作。Linux 继续使用 GTK 确认 SSH 目标和历史授权，桌面端用 ring 的 AES-256-GCM 和 tempfile 的原子替换保存筛选后的本机历史，独立于凭据服务与演示数据。
+
+**Linux 远程连接。** 打包版沿用 xterm.js 6、FitAddon、portable-pty 0.9 和 russh。终端视图按需加载。桌面账号持有本地 PTY，认证服务持有真实 SSH 连接，双向流量通过有界队列传递。文件标签通过 russh-sftp 的分批目录请求浏览远端，复用无头传输引擎。交互终端和文件通道只对维护者开放，助手只能在授权范围内读取受限日志或运行独立任务。
+
 Linux 维护者 CLI 和桌面共用 `zterminal_ipc::tasks::review_file` 对本地副本进行分块校验。桌面用 GTK 选择文件并展示原生权限确认窗口，文件内容和本地路径留在 Rust 进程中。授权以助手账号 UID 为准，桌面只展示候选账号名。
 
 下载端直接使用锁文件中的 [sha2 0.11.3](https://crates.io/crates/sha2/0.11.3)（MIT 或 Apache-2.0），在 Linux 客户端独立核对服务已验证的 SHA-256。`O_TMPFILE` 和 `linkat` 让客户端在校验完成后才发布本地文件。该路径需要相应文件系统支持。审计归档沿用系统密钥库保护的主密钥和加密快照索引，按序号分段保留。
 
-离线数据库原型使用 [sql.js 1.17.0](https://github.com/sql-js/sql.js)（MIT）的 WebAssembly 浏览器构建。查询在独立 Web Worker 中访问内存示例库。单文件 HTML 内嵌 Worker 和引擎，桌面包从应用同源资源加载 Worker。两种构建都包含许可声明。此处按 SQLite 语义运行查询，MySQL 和 PostgreSQL 的专用语法、连接与权限验证留到 P2。
+离线数据库原型使用 [sql.js 1.17.0](https://github.com/sql-js/sql.js)（MIT）的 WebAssembly 浏览器构建。查询在独立 Web Worker 中访问内存示例库。单文件 HTML 内嵌 Worker 和引擎，桌面包从应用同源资源加载 Worker。两种构建都包含许可声明。示例查询使用 SQLite 语义。
+
+[桌面真实数据库工作区](database.md)使用 [SQLx 0.8.6](https://crates.io/crates/sqlx/0.8.6)（MIT 或 Apache-2.0）的 PostgreSQL 和 MySQL 驱动，基于 Tokio 和 rustls，采用文本协议保留精度。使用 [csv 1.4](https://crates.io/crates/csv/1.4.0)（Unlicense 或 MIT）处理 CSV。逻辑备份及恢复依赖本机的 PostgreSQL 或 MySQL 官方命令行工具。安装包不分发这些客户端。
 
 依赖核对入口包括 [russh](https://github.com/Eugeny/russh)、[russh-sftp](https://github.com/AspectUnk/russh-sftp)、[portable-pty](https://github.com/wezterm/wezterm/tree/main/pty)、[MCP 官方 Rust SDK](https://github.com/modelcontextprotocol/rust-sdk)、[keyring](https://github.com/open-source-cooperative/keyring-rs) 和 [SQLx](https://github.com/transact-rs/sqlx)。
 
@@ -119,7 +129,7 @@ Tauri 的 Rust 进程负责桌面桥接，独立后台服务持有任务和连�
 
 以“把配置文件上传到 `orders-test`”为例，助手从授权列表取得稳定主机 ID 和操作范围，只提交它们、请求编号及本地文件名。维护者预先批准目标路径、长度和摘要。后台校验调用方、内容与授权后再使用绑定的凭据连接。更换凭据会撤销原批准。
 
-1. **存储。** 应用专属数据目录保存连接信息、证书和加密凭据库。系统密钥库保护解密密钥。模型、工具返回、日志和手册中不得出现密码、私钥或解密密钥。
+1. **存储。** 应用专属数据目录保存连接信息、证书和加密凭据库。Linux 由认证账号的系统密钥库保护解密密钥。macOS 使用应用私有目录内的随机密钥文件，重启后无需输入本机密码。完整目录必须与凭据同等保护。模型、工具返回、日志和手册中不得出现密码、私钥或解密密钥。
 2. **隔离。** 独立进程仍可能与助手共享操作系统权限。若助手能运行本地 Shell，认证服务应使用独立受限身份或执行机。将本地 Shell 限定在调用者获准的身份下，禁止继承凭据服务的文件权限和签名接口。
 3. **授权。** 按调用方、主机、操作和有效期检查请求。查看日志、上传文件与执行命令分别授权。复用 SSH 连接时重新检查权限，撤权后拒绝后续操作。远端账号需要匹配实际操作权限。
 4. **界面与模型。** 收紧 Tauri 窗口可用的命令和文件访问范围。远程输出、文件和模型回复按不可信内容渲染，禁止内容直接触发本地操作。密码或二次验证由用户在可信入口完成。

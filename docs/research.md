@@ -1,6 +1,6 @@
 # zterminal 开源方案调研与选型
 
-2026-12-17 · [产品需求与验收清单](requirements.md) · [功能清单](features.md) · [技术选型](tech-stack.md) · 面向个人低频运维
+2026-12-17 · [产品需求与验收清单](requirements.md) · [功能清单](features.md) · [技术选型](tech-stack.md) · [15 款工具的 AI 输入方式](terminal-ai-interaction.md) · 面向个人低频运维
 
 ## 1. 要不要开发
 
