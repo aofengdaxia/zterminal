@@ -28,7 +28,10 @@ pub(crate) fn trusted(stream: &UnixStream, expected: u32) -> bool {
     stream.peer_cred().is_ok_and(|peer| peer.uid() == expected)
 }
 
-pub(crate) async fn send<T: Serialize>(stream: &mut UnixStream, value: &T) -> io::Result<()> {
+pub(crate) async fn send<T: Serialize>(
+    stream: &mut (impl tokio::io::AsyncWrite + Unpin),
+    value: &T,
+) -> io::Result<()> {
     let data = serde_json::to_vec(value).map_err(|_| crate::invalid_frame())?;
     if data.len() > LIMIT {
         return Err(crate::invalid_frame());
@@ -36,7 +39,9 @@ pub(crate) async fn send<T: Serialize>(stream: &mut UnixStream, value: &T) -> io
     stream.write_u32(data.len() as u32).await?;
     stream.write_all(&data).await
 }
-pub(crate) async fn receive<T: DeserializeOwned>(stream: &mut UnixStream) -> io::Result<T> {
+pub(crate) async fn receive<T: DeserializeOwned>(
+    stream: &mut (impl tokio::io::AsyncRead + Unpin),
+) -> io::Result<T> {
     let len = stream.read_u32().await? as usize;
     if !(1..=LIMIT).contains(&len) {
         return Err(crate::invalid_frame());
@@ -47,7 +52,7 @@ pub(crate) async fn receive<T: DeserializeOwned>(stream: &mut UnixStream) -> io:
 }
 
 #[derive(Clone, Copy)]
-pub struct OwnerClient(u32);
+pub struct OwnerClient(pub(crate) u32);
 impl OwnerClient {
     /// The service UID is a trusted installation setting, never supplied by the WebView.
     pub fn configured() -> io::Result<Self> {

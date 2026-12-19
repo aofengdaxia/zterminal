@@ -21,6 +21,7 @@ pub enum Failure {
     Timeout,
     AuthorizationChanged,
     InvalidProfile,
+    DirectoryUnavailable,
     NotFound,
     DuplicateAlias,
     ConfirmationExpired,

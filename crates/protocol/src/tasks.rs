@@ -9,6 +9,10 @@ pub const CHUNK: usize = 128 * 1024;
 #[derive(Clone, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
 pub enum Rule {
+    ReadLogs {
+        source: String,
+        max_lines: u16,
+    },
     Download {
         source: String,
         bytes: usize,
@@ -27,6 +31,7 @@ pub enum Rule {
 impl Rule {
     pub fn action(&self) -> Action {
         match self {
+            Self::ReadLogs { .. } => Action::ReadLogs,
             Self::Check { .. } => Action::RunCheck,
             Self::Upload { .. } => Action::Upload,
             Self::Download { .. } => Action::Download,
@@ -57,6 +62,7 @@ pub struct Submission {
 #[derive(Serialize, Deserialize)]
 #[serde(tag = "op", rename_all = "snake_case", deny_unknown_fields)]
 pub enum Request {
+    ReadLogs { job: Submission },
     Download { job: Submission },
     Fetch { task_id: String },
     Output { task_id: String, after: u64 },
@@ -136,6 +142,10 @@ impl Progress {
 #[derive(Clone, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
 pub enum Output {
+    Logs {
+        lines: Vec<String>,
+        truncated: bool,
+    },
     Download {
         bytes: usize,
         sha256: String,
@@ -198,6 +208,10 @@ pub struct OutputPage {
 #[derive(Serialize, Deserialize)]
 pub struct Summary {
     pub id: String,
+    #[serde(default)]
+    pub desktop: bool,
+    #[serde(default)]
+    pub download_available: bool,
     pub uid: u32,
     pub host_id: String,
     pub scope: String,
@@ -242,6 +256,8 @@ mod tests {
             r#"{"op":"check","job":{"host_id":"h","scope":"s","request_id":"n","command":"id"}}"#,
             r#"{"op":"upload","job":{"host_id":"h","scope":"s","request_id":"n"},"bytes":1,"path":"/tmp/a"}"#,
             r#"{"op":"grant"}"#,
+            r#"{"op":"read_logs","job":{"host_id":"h","scope":"s","request_id":"n","path":"/etc/other"}}"#,
+            r#"{"op":"read_logs","job":{"host_id":"h","scope":"s","request_id":"n"},"max_lines":200}"#,
             r#"{"op":"cancel","task_id":"t","uid":42}"#,
             r#"{"op":"resume","task_id":"t","bytes":42,"offset":9}"#,
             r#"{"op":"audit","query":{}}"#,

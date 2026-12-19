@@ -91,7 +91,13 @@ mod probe {
         set_child_subreaper(Some(Pid::INIT))?;
         let home = tempfile::Builder::new().prefix("zt-pty-").tempdir()?;
         let mut cmd = CommandBuilder::new("/bin/bash");
-        cmd.args(["--noprofile", "--norc", "-i"]);
+        if std::env::args().nth(1).as_deref() == Some("--integration") {
+            std::fs::write(home.path().join(".bashrc"), "PS1='zt-lab$ '\n")?;
+            cmd.arg("-c");
+            cmd.arg(zterminal_shell::bash([1; 16]));
+        } else {
+            cmd.args(["--noprofile", "--norc", "-i"]);
+        }
         cmd.cwd(home.path());
         cmd.env_clear();
         cmd.env("HOME", home.path());

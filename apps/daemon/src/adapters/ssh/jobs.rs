@@ -4,6 +4,7 @@ use super::{Connection, Failure, authenticate};
 
 mod capture;
 mod download;
+mod logs;
 mod upload;
 use crate::adapters::{spool::Spool, vault::Vault};
 use capture::Capture;
@@ -176,6 +177,16 @@ pub async fn execute(
         return Err(Failed("authorization_expired"));
     }
     match &grant.rule {
+        Rule::ReadLogs { source, max_lines } => {
+            let mut stop = control.stop.clone();
+            if *stop.borrow_and_update() {
+                return Err(Cancelled);
+            }
+            tokio::select! {
+                _ = stop.changed() => Err(Cancelled),
+                result = logs::run(&connection,source,*max_lines) => result,
+            }
+        }
         Rule::Check { program } => {
             check(
                 &connection,
@@ -219,7 +230,6 @@ mod tests {
 #[cfg(test)]
 mod signal_test {
     use super::*;
-    use crate::adapters::ssh::{handshake, parse_pin};
     use russh::{
         Channel, ChannelId,
         keys::{Algorithm, HashAlg, PrivateKey},
@@ -227,6 +237,7 @@ mod signal_test {
     };
     use std::sync::Arc;
     use tokio::{net::TcpListener, time::timeout};
+    use zterminal_ssh::{connect, parse_pin};
 
     // No executable or OS account: a one-connection SSH peer explicitly reports
     // what happened after receiving TERM. OpenSSH ForceCommand may refuse it.
@@ -288,7 +299,7 @@ mod signal_test {
                 let _ = peer.await;
             };
             let call = async {
-                let mut connection = handshake("127.0.0.1", port, Some(parse_pin(&pin).unwrap()))
+                let mut connection = connect("127.0.0.1", port, parse_pin(&pin).unwrap())
                     .await
                     .unwrap();
                 assert!(

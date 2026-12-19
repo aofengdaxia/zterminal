@@ -59,6 +59,13 @@ fn authorized_path(path: &str) -> bool {
 
 fn allowed_rule(rule: &Rule) -> bool {
     match rule {
+        Rule::ReadLogs { source, max_lines } => {
+            (1..=100).contains(max_lines)
+                && authorized_path(source)
+                && source.matches('/').count() >= 2
+                && source.ends_with(".log")
+                && !source.split('/').any(|part| part.starts_with('.'))
+        }
         // SSH exec uses the remote login shell. Restrict the entire command
         // to one literal executable name, with no shell syntax or arguments.
         Rule::Check { program } => {
@@ -146,7 +153,7 @@ impl Ledger {
     pub fn approve(&mut self, grant: Grant, now: u64) -> Result<(), &'static str> {
         let max_timeout = match grant.rule {
             Rule::Upload { .. } | Rule::Download { .. } => 3600,
-            Rule::Check { .. } => 300,
+            Rule::Check { .. } | Rule::ReadLogs { .. } => 300,
         };
         if !valid_id(&grant.id)
             || !valid_id(&grant.host_id)
@@ -208,6 +215,15 @@ impl Ledger {
             file,
             now,
         )
+    }
+
+    pub fn read_logs(
+        &self,
+        uid: u32,
+        job: &Submission,
+        now: u64,
+    ) -> Result<Admission, &'static str> {
+        self.authorize_as(uid, job, Action::ReadLogs, None, now)
     }
 
     pub fn download(
@@ -323,6 +339,8 @@ impl Ledger {
             .map(|r| {
                 let t = &r.task;
                 Summary {
+                    desktop: false,
+                    download_available: false,
                     id: t.id.clone(),
                     host_id: t.host_id.clone(),
                     uid: r.uid,
@@ -360,6 +378,19 @@ impl Ledger {
             .iter()
             .find(|r| r.uid == uid && r.task.id == id)
             .ok_or("access_denied")?;
+        if record.task.action == Action::ReadLogs {
+            // Store a single filtered snapshot. No partial output before successful completion.
+            let mut transcript = Transcript::default();
+            if let Some(Output::Logs { lines, .. }) = &record.task.result {
+                for line in lines {
+                    transcript.push(
+                        zterminal_protocol::tasks::Stream::Stdout,
+                        format!("{line}\n"),
+                    );
+                }
+            }
+            return Ok(transcript.page(&record.task, after));
+        }
         if record.task.action != Action::RunCheck {
             return Err("not_a_check");
         }
@@ -546,7 +577,7 @@ impl Ledger {
             }
             Err(TaskFailure::Unknown(reason)) => {
                 task.error = Some(reason.into());
-                task.state = if task.action == Action::Download {
+                task.state = if matches!(task.action, Action::Download | Action::ReadLogs) {
                     State::Failed
                 } else if let Some(p) = &mut task.progress
                     && p.phase != Phase::Publishing
@@ -569,21 +600,22 @@ impl Ledger {
         let mut changed = false;
         for record in &mut self.records {
             if record.task.state.active() && !active(&record.task.id) {
-                record.task.state = if record.task.action == Action::Download {
-                    if record.task.state == State::Cancelling {
-                        State::Cancelled
+                record.task.state =
+                    if matches!(record.task.action, Action::Download | Action::ReadLogs) {
+                        if record.task.state == State::Cancelling {
+                            State::Cancelled
+                        } else {
+                            State::Failed
+                        }
+                    } else if record
+                        .task
+                        .progress
+                        .is_some_and(|p| p.phase != Phase::Publishing)
+                    {
+                        State::Interrupted
                     } else {
-                        State::Failed
-                    }
-                } else if record
-                    .task
-                    .progress
-                    .is_some_and(|p| p.phase != Phase::Publishing)
-                {
-                    State::Interrupted
-                } else {
-                    State::Unknown
-                };
+                        State::Unknown
+                    };
                 record.task.error = Some("worker_lost".into());
                 self.audit.task(
                     now,
@@ -743,6 +775,38 @@ mod tests {
         let journal = ledger.audit.page(&Default::default(), 6);
         assert_eq!(journal.entries.last().unwrap().event, Event::Revoked);
     }
+    #[test]
+    fn logs_have_an_independent_grant_and_no_unbounded_or_hidden_sources() {
+        for (path, limit) in [
+            ("/srv/app.log", 0),
+            ("/srv/app.log", 101),
+            ("/srv/.ssh/key.log", 1),
+            ("/srv/../app.log", 1),
+            ("/etc/passwd", 1),
+            ("/app.log", 1),
+        ] {
+            assert!(!allowed_rule(&Rule::ReadLogs {
+                source: path.into(),
+                max_lines: limit
+            }));
+        }
+        let mut ledger = Ledger::default();
+        let g = Grant {
+            rule: Rule::ReadLogs {
+                source: "/srv/app.log".into(),
+                max_lines: 100,
+            },
+            ..grant()
+        };
+        let job = submission();
+        ledger.approve(g.clone(), 1).unwrap();
+        assert!(ledger.read_logs(g.uid, &job, 2).is_ok());
+        assert!(ledger.read_logs(g.uid + 1, &job, 2).is_err());
+        assert!(ledger.download(g.uid, &job, 2).is_err());
+        assert!(ledger.authorize(g.uid, &job, None, 2).is_err());
+        assert!(ledger.read_logs(g.uid, &job, g.expires_at).is_err());
+    }
+
     #[test]
     fn paths_exclude_shell_syntax_and_traversal() {
         for program in [

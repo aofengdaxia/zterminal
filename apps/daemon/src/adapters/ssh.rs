@@ -1,55 +1,38 @@
 //! Each job owns a fresh authenticated connection. Owner login tests open no channels.
 use super::{Failure, vault::Credential};
-use russh::{
-    client::{self, AuthResult},
-    keys::{HashAlg, PrivateKeyWithHashAlg, PublicKeyOrCertificate, ssh_key::Fingerprint},
-};
-use std::{
-    net::{IpAddr, Shutdown, TcpStream},
-    sync::{Arc, OnceLock},
-};
+use russh::{client::AuthResult, keys::PrivateKeyWithHashAlg};
+use std::net::IpAddr;
 use zterminal_core::TrustedHost;
+use zterminal_ssh::Connection;
+pub use zterminal_ssh::parse_pin;
 
-pub fn parse_pin(text: &str) -> Option<[u8; 32]> {
-    match text.parse::<Fingerprint>().ok()? {
-        Fingerprint::Sha256(bytes) => Some(bytes),
-        _ => None,
-    }
-}
-
-struct Pinned {
-    expected: Option<[u8; 32]>,
-    observed: Arc<OnceLock<Fingerprint>>,
-}
-
-impl client::Handler for Pinned {
-    type Error = russh::Error;
-
-    async fn check_server_key(
-        &mut self,
-        value: &PublicKeyOrCertificate,
-    ) -> Result<bool, Self::Error> {
-        let PublicKeyOrCertificate::PublicKey { key, .. } = value else {
-            return Ok(false);
-        };
-        let fingerprint = key.fingerprint(HashAlg::Sha256);
-        if self
-            .expected
-            .is_some_and(|pin| fingerprint != Fingerprint::Sha256(pin))
-        {
-            return Ok(false);
+impl From<zterminal_ssh::Error> for Failure {
+    fn from(error: zterminal_ssh::Error) -> Self {
+        use zterminal_ssh::Error;
+        match error {
+            // Preserve the existing private service and headless error vocabulary.
+            Error::ConnectionFailed
+            | Error::ConnectionRefused
+            | Error::AddressUnresolved
+            | Error::NetworkUnreachable => Self::ConnectionFailed,
+            Error::TimedOut => Self::Timeout,
+            Error::HandshakeFailed
+            | Error::HandshakeClosed
+            | Error::HandshakeReset
+            | Error::InvalidBanner
+            | Error::KeyExchangeFailed
+            | Error::InvalidSignature
+            | Error::InvalidHostKey
+            | Error::ProtocolError
+            | Error::AlgorithmMismatch => Self::HandshakeFailed,
+            Error::HostKeyChanged => Self::HostKeyChanged,
+            Error::HostKeyUnknown => Self::HostKeyUnknown,
         }
-        Ok(self.observed.set(fingerprint).is_ok())
     }
 }
 
-// russh drives the connection in a background task. Cancellation of the outer
-// future on lock, expiry, timeout or revocation must close the actual TCP stream.
-struct CloseOnDrop(TcpStream);
-impl Drop for CloseOnDrop {
-    fn drop(&mut self) {
-        let _ = self.0.shutdown(Shutdown::Both);
-    }
+pub async fn inspect(address: &str, port: u16) -> Result<String, Failure> {
+    Ok(zterminal_ssh::inspect(address, port).await?)
 }
 
 fn loopback(address: &str) -> Result<IpAddr, Failure> {
@@ -68,50 +51,6 @@ pub async fn verify(
     verify_owner(target, release).await
 }
 
-struct Connection {
-    session: client::Handle<Pinned>,
-    fingerprint: String,
-    _guard: CloseOnDrop,
-}
-
-async fn handshake(
-    address: &str,
-    port: u16,
-    expected: Option<[u8; 32]>,
-) -> Result<Connection, Failure> {
-    let socket = tokio::net::TcpStream::connect((address, port))
-        .await
-        .and_then(|s| s.into_std())
-        .map_err(|_| Failure::ConnectionFailed)?;
-    let _guard = CloseOnDrop(socket.try_clone().map_err(|_| Failure::ConnectionFailed)?);
-    let stream = tokio::net::TcpStream::from_std(socket).map_err(|_| Failure::ConnectionFailed)?;
-    let observed = Arc::new(OnceLock::new());
-    let handler = Pinned {
-        expected,
-        observed: observed.clone(),
-    };
-    // A healthy command can be silent for its entire run. Callers cap login
-    // and total operation time independently of packet activity.
-    let config = client::Config::default();
-    let session = client::connect_stream(Arc::new(config), stream, handler)
-        .await
-        .map_err(|e| match e {
-            russh::Error::UnknownKey => Failure::HostKeyChanged,
-            _ => Failure::HandshakeFailed,
-        })?;
-    let fingerprint = observed.get().ok_or(Failure::HostKeyUnknown)?.to_string();
-    Ok(Connection {
-        session,
-        fingerprint,
-        _guard,
-    })
-}
-
-/// The untrusted connection is dropped here. It cannot be used for authentication.
-pub async fn inspect(address: &str, port: u16) -> Result<String, Failure> {
-    Ok(handshake(address, port, None).await?.fingerprint)
-}
-
 pub async fn verify_owner(
     target: &TrustedHost,
     release: impl FnOnce() -> Result<Credential, Failure>,
@@ -128,12 +67,8 @@ async fn authenticate(
     target: &TrustedHost,
     release: impl FnOnce() -> Result<Credential, Failure>,
 ) -> Result<Connection, Failure> {
-    let mut connection = handshake(
-        &target.host.address,
-        target.host.port,
-        Some(target.fingerprint),
-    )
-    .await?;
+    let mut connection =
+        zterminal_ssh::connect(&target.host.address, target.host.port, target.fingerprint).await?;
     let session = &mut connection.session;
     // The authenticated handshake has completed. Only now recheck the grant,
     // decrypt the one credential and submit a single authentication method.
@@ -160,7 +95,9 @@ async fn authenticate(
     }
 }
 
+pub mod files;
 pub mod jobs;
+pub mod terminal;
 
 #[cfg(test)]
 mod tests {

@@ -19,7 +19,7 @@ pub struct Options {
     /// Grant lifetime in seconds (1..86400).
     #[arg(long, default_value_t = 3600)]
     ttl: u64,
-    /// Seconds per attempt. Checks default to 30 (1..300), transfers to 600 (1..3600).
+    /// Seconds per attempt. Checks and log reads default to 30 (1..300), transfers to 600 (1..3600).
     #[arg(long)]
     timeout: Option<u64>,
 }
@@ -33,7 +33,7 @@ impl Options {
             scope: self.scope,
             ttl_seconds: self.ttl,
             timeout_seconds: self.timeout.unwrap_or(match rule {
-                Rule::Check { .. } => 30,
+                Rule::Check { .. } | Rule::ReadLogs { .. } => 30,
                 Rule::Upload { .. } | Rule::Download { .. } => 600,
             }),
             rule,
@@ -83,6 +83,15 @@ pub enum Access {
     },
     /// Show saved IDs, display names and current grants. No login credentials.
     List,
+    /// Allow the tail of one reviewed, sanitized .log file (1..100 complete lines).
+    GrantLogs {
+        #[command(flatten)]
+        options: Options,
+        #[arg(long)]
+        source: String,
+        #[arg(long, default_value_t = 30)]
+        max_lines: u16,
+    },
     /// Permit one fixed, argument-free remote executable.
     GrantCheck {
         #[command(flatten)]
@@ -160,6 +169,11 @@ pub async fn run(command: Access) -> Result<Value, String> {
             let hosts=hosts.into_iter().map(|h|json!({"id":h.id,"alias":h.profile.alias,"environment":h.profile.environment})).collect::<Vec<_>>();
             return Ok(json!({"hosts":hosts,"grants":grants}));
         }
+        Access::GrantLogs {
+            options,
+            source,
+            max_lines,
+        } => options.approve(Rule::ReadLogs { source, max_lines }),
         Access::GrantCheck { options, program } => options.approve(Rule::Check { program }),
         Access::GrantUpload {
             options,

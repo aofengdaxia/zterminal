@@ -87,6 +87,44 @@ def check(host, scope, request_id, *options, **kwargs):
                "--request-id", request_id, *options, **kwargs)
 
 
+def logs(host, inspector, uploader):
+    def approve(name):
+        return access("grant-logs", "--uid", INSPECTOR, "--host", host,
+                      "--scope", name, "--source", "/home/sshtrial/" + name + ".log",
+                      "--max-lines", 3)["grant"]
+
+    assert "zterminal_read_logs" in inspector.tools()
+    job = dict(host_id=host, scope="diagnostic", request_id="latest-log")
+    inspector.call("read_logs", error="access_denied", **job)
+    grant = approve("diagnostic")
+    uploader.call("read_logs", error="access_denied", **job)
+    inspector.call("run_check", error="access_denied", **job)
+    inspector.call("download", error="access_denied", **job)
+    for arg in [dict(source="/tmp/other.log"), dict(max_lines=100), dict(command="id")]:
+        inspector.call("read_logs", error=True, **job, **arg)
+    task_id = inspector.call("read_logs", **job)["id"]
+    task = cli(INSPECTOR, "tasks", "get", task_id, "--wait")
+    assert task["state"] == "succeeded", task.get("error")
+    assert task["result"] == dict(kind="logs", lines=["worker ready", "[redacted]", "任务完成"], truncated=True)
+    assert cli(INSPECTOR, "tasks", "read-logs", "--host", host, "--scope", "diagnostic",
+               "--request-id", "latest-log") == task
+    assert inspector.call("task", task_id=task_id) == task
+    page = access("output", task_id)["page"]
+    assert [x["text"].strip() for x in page["lines"]] == task["result"]["lines"]
+    events = access("audit", "--task", task_id)["entries"]
+    assert any(e["action"] == "read_logs" and e["event"] == "finished" for e in events)
+    assert all(s not in json.dumps(events) for s in ("worker ready", "never-return", "diagnostic.log"))
+    access("revoke", grant["id"])
+    inspector.call("task", task_id=task_id, error="access_denied")
+    cli(INSPECTOR, "tasks", "output", task_id, error="access_denied")
+    link = approve("linked")
+    denied = cli(INSPECTOR, "tasks", "read-logs", "--host", host, "--scope", "linked",
+                 "--request-id", "linked-log", "--wait", code=1)
+    assert denied["error"] == "unsafe_source" and not denied["result"]
+    access("revoke", link["id"])
+    print("Restricted SFTP log tail, forged arguments, filtering, UID, symlink, audit and revocation passed")
+
+
 def submit():
     host = access("list")["hosts"][0]["id"]
     assert cli(INSPECTOR, "hosts", "list") == {"hosts": []}
@@ -122,6 +160,7 @@ def submit():
         assert visible == cli(uid, "hosts", "list")
         assert visible["hosts"][0]["permissions"][0]["action"] == action
         assert not any(s in json.dumps(visible) for s in ("sshtrial", "ssh-target", "/home/", "program"))
+    logs(host, inspector, uploader)
     job = dict(host_id=host, scope="config-check", request_id="before")
     uploader.call("run_check", error="access_denied", **job)
     inspector.call("run_check", error=True, command="id", **job)
@@ -151,7 +190,10 @@ def submit():
     assert result["result"]["sha256"] == upload["rule"]["sha256"]
     assert "mode=fixture" not in json.dumps(result)
     if os.path.isfile("/usr/local/bin/clients.py"):
+        grant = access("grant-logs", "--uid", INSPECTOR, "--host", host, "--scope", "locked-log",
+                       "--source", "/home/sshtrial/diagnostic.log", "--max-lines", 2)["grant"]
         subprocess.run(["python3", "/usr/local/bin/clients.py"], check=True, timeout=60)
+        access("revoke", grant["id"])
     assert uploader.call("upload", file=FILE, **job) == result
     uploader.call("upload", file="wrong", error="request_conflict", **job)
     again = cli(UPLOADER, "tasks", "upload", "--host", host, "--scope", "orders-inbox",

@@ -51,9 +51,11 @@ impl Active {
             .retain(|_, w| ledger.grants(now).any(|g| g.id == w.grant));
     }
 
-    pub(super) fn summaries(&self, ledger: &Ledger, now: u64) -> Vec<Summary> {
+    pub(super) fn summaries(&self, ledger: &Ledger, now: u64, owner: u32) -> Vec<Summary> {
         let mut entries = ledger.summaries(now);
         for summary in &mut entries {
+            summary.desktop = summary.uid == owner;
+            summary.download_available = self.downloads.available(&summary.id);
             if let Some(worker) = self.workers.get(&summary.id) {
                 summary.progress = *worker.progress.borrow();
             }
@@ -205,6 +207,7 @@ async fn dispatch(
         return downloads::fetch(service, uid, task_id, stream).await;
     }
     let download = matches!(request, Request::Download { .. });
+    let logs = matches!(request, Request::ReadLogs { .. });
     let mut body = None;
     let mut original = None;
     if matches!(
@@ -293,12 +296,15 @@ async fn dispatch(
             resume = true;
             (ledger.resume(uid, &task_id, now)?, grant)
         }
-        Request::Download { job }
+        Request::ReadLogs { job }
+        | Request::Download { job }
         | Request::Check { job }
         | Request::Stream { job, .. }
         | Request::Upload { job, .. } => {
             let file = body.as_ref().map(|b| (b.len, b.sha256.as_str()));
-            let admission = if download {
+            let admission = if logs {
+                ledger.read_logs(uid, &job, now)?
+            } else if download {
                 ledger.download(uid, &job, now)?
             } else {
                 ledger.authorize(uid, &job, file, now)?
@@ -392,7 +398,7 @@ async fn run(service: Shared, work: Work) {
         let ledger = &mut snapshot.data.tasks;
         let now = epoch_seconds()?;
         let download = matches!(result, Ok(Output::Download { .. }));
-        if download && *control.stop.borrow() {
+        if (download || matches!(grant.rule, Rule::ReadLogs { .. })) && *control.stop.borrow() {
             result = Err(Cancelled);
         }
         let staged = download && result.is_ok() && ledger.grant_for(grant.uid, &id, now).is_ok();

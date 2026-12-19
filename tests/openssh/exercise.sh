@@ -58,6 +58,8 @@ test "$(stat -c %a "$archive")" = 600
 if grep -aEq 'sshtrial|PRIVATE KEY|orders-integration|SHA256:' "$archive"; then exit 1; fi
 start_service
 desktop restored
+desktop terminal
+desktop files
 python3 /usr/local/bin/tasks.py submit
 stop_service
 start_service

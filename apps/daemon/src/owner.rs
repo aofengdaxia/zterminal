@@ -1,5 +1,6 @@
 //! Separate Linux service. Owner and task sockets have disjoint protocols and UIDs.
 mod tasks;
+mod terminal;
 use crate::adapters::epoch_seconds;
 use crate::adapters::{
     Failure, ssh,
@@ -49,6 +50,7 @@ struct Manager {
     storage: Storage,
     pending: Option<Approval>,
     active: tasks::Active,
+    sessions: std::collections::HashMap<String, tokio::sync::watch::Sender<()>>,
 }
 
 #[tokio::main(flavor = "current_thread")]
@@ -58,14 +60,19 @@ pub async fn run(owner: u32) -> io::Result<()> {
         storage: Storage::for_user(owner)?,
         pending: None,
         active: tasks::Active::default(),
+        sessions: Default::default(),
     }));
+    let streams = manager.clone();
     let service = manager.clone();
     tokio::select! {
         result = zterminal_ipc::owner::serve(owner, async |request, secret| {
-            manager.lock().await.handle(owner, request, secret).await
+            Manager::handle(&manager,owner,request,secret).await
         }) => result,
         result = zterminal_ipc::tasks::serve(owner, move |uid, request, body| {
             tasks::handle(service.clone(),uid,request,body)
+        }) => result,
+        result = zterminal_ipc::terminal::serve(owner, move |open, input, output| {
+            terminal::handle(streams.clone(),open,input,output)
         }) => result,
         result = crate::shutdown() => result,
     }
@@ -97,6 +104,20 @@ pub(crate) fn target(entry: &SavedHost) -> Result<TrustedHost, Failure> {
     })
 }
 
+fn matching_host<'a>(
+    data: &'a Catalog,
+    requested: &zterminal_protocol::terminal::Target,
+) -> Result<&'a SavedHost, Failure> {
+    let entry = data
+        .hosts
+        .get(&requested.host_id)
+        .ok_or(Failure::NotFound)?;
+    if requested.revision != entry.revision {
+        return Err(Failure::AuthorizationChanged);
+    }
+    Ok(entry)
+}
+
 fn validate(data: &Catalog, id: &str, profile: &Profile) -> Result<(), Failure> {
     if !Inventory::default().put(host(id, profile))
         || profile.address.starts_with('-')
@@ -118,9 +139,36 @@ fn validate(data: &Catalog, id: &str, profile: &Profile) -> Result<(), Failure> 
     Ok(())
 }
 
+// A second login or a renamed host must not silently replace an already
+// trusted server key. Compare at the service boundary before issuing approval.
+fn check_identity(data: &Catalog, profile: &Profile, fingerprint: &str) -> Result<(), Failure> {
+    let canonical = |name: &str| {
+        name.parse::<std::net::IpAddr>()
+            .map(|ip| ip.to_string())
+            .unwrap_or_else(|_| name.trim_end_matches('.').to_ascii_lowercase())
+    };
+    let address = canonical(&profile.address);
+    if data.hosts.values().any(|h| {
+        h.profile.port == profile.port
+            && canonical(&h.profile.address) == address
+            && h.fingerprint != fingerprint
+    }) {
+        return Err(Failure::HostKeyChanged);
+    }
+    Ok(())
+}
+
 impl Manager {
-    async fn handle(&mut self, owner: u32, request: OwnerRequest, secret: Bytes) -> OwnerReply {
+    async fn handle(
+        manager: &Mutex<Self>,
+        owner: u32,
+        request: OwnerRequest,
+        secret: Bytes,
+    ) -> OwnerReply {
         let operation = match &request {
+            OwnerRequest::PrepareTransfer { .. } => "prepare_transfer",
+            OwnerRequest::TransferRule { .. } => "transfer_rule",
+            OwnerRequest::Directory { .. } => "directory",
             OwnerRequest::Tasks {} => "tasks",
             OwnerRequest::TaskOutput { .. } => "task_output",
             OwnerRequest::StopTask { .. } => "stop_task",
@@ -135,10 +183,24 @@ impl Manager {
             OwnerRequest::Grant { .. } => "grant",
             OwnerRequest::Revoke { .. } => "revoke",
         };
-        let reply = timeout(
-            Duration::from_secs(14),
-            self.execute(owner, request, secret),
-        )
+        let reply = timeout(Duration::from_secs(14), async {
+            if let OwnerRequest::Directory {
+                target,
+                path,
+                after,
+            } = request
+            {
+                // A slow SFTP listing must not block task publication or cancellation.
+                let (host, vault, mut changed) =
+                    manager.lock().await.session_target(&target).await?;
+                return tokio::select! {
+                    biased;
+                    _=changed.changed()=>Err(Failure::AuthorizationChanged),
+                    reply=ssh::files::directory(host,vault,path,after)=>reply,
+                };
+            }
+            manager.lock().await.execute(owner, request, secret).await
+        })
         .await
         .unwrap_or(Err(Failure::Timeout));
         match reply {
@@ -170,6 +232,7 @@ impl Manager {
             let saved = Approval::consume(&mut self.pending, &token, &fingerprint)?;
             let mut snapshot = self.storage.load(true).await?;
             validate(&snapshot.data, &saved.id, &saved.profile)?;
+            check_identity(&snapshot.data, &saved.profile, &saved.fingerprint)?;
             let target = target(&saved)?;
             let vault = &mut snapshot.data.vault;
             vault.store(&target, saved.profile.method, secret)?;
@@ -182,6 +245,7 @@ impl Manager {
             snapshot.data.hosts.insert(id.clone(), saved);
             self.storage.save(&mut snapshot)?;
             self.active.cancel_revoked(&snapshot.data.tasks);
+            self.sessions.remove(&id);
             return Ok(OwnerReply::Saved { id });
         }
         let mut snapshot = self.storage.load(false).await?;
@@ -189,8 +253,49 @@ impl Manager {
         let now = epoch_seconds()?;
         let data = &mut snapshot.data;
         match request {
+            Directory { .. } => unreachable!("dispatched before taking the catalog lock"),
+            PrepareTransfer {
+                target: requested,
+                rule,
+            } => {
+                use zterminal_protocol::tasks::{Grant, Rule};
+                let host = matching_host(data, &requested)?;
+                let direction = match rule {
+                    Rule::Upload { .. } => "upload",
+                    Rule::Download { .. } => "download",
+                    _ => return Err(Failure::InvalidGrant),
+                };
+                // One immutable destination and one server-generated request ID.
+                // The assistant socket rejects this UID. No reusable assistant grant.
+                let id = random_id()?;
+                let grant = Grant {
+                    id: id.clone(),
+                    uid: owner,
+                    host_id: host.id.clone(),
+                    scope: format!("{direction}-{id}"),
+                    expires_at: now.checked_add(3600).ok_or(Failure::InvalidGrant)?,
+                    timeout_seconds: 600,
+                    rule,
+                };
+                data.tasks.approve(grant.clone(), now).map_err(|e| {
+                    if e == "capacity_reached" {
+                        Failure::CapacityReached
+                    } else {
+                        Failure::InvalidGrant
+                    }
+                })?;
+                self.storage.save(&mut snapshot)?;
+                Ok(OwnerReply::Granted { grant })
+            }
+            TransferRule { task_id } => {
+                let grant = data
+                    .tasks
+                    .grant_for(owner, &task_id, now)
+                    .map_err(|_| Failure::AccessDenied)?;
+                Ok(OwnerReply::Granted { grant })
+            }
             Tasks {} => Ok(OwnerReply::Tasks {
-                tasks: self.active.summaries(&data.tasks, now),
+                tasks: self.active.summaries(&data.tasks, now, owner),
                 aliases: data
                     .hosts
                     .values()
@@ -224,6 +329,7 @@ impl Manager {
                 grants: data
                     .tasks
                     .grants(crate::adapters::epoch_seconds()?)
+                    .filter(|grant| grant.uid != owner)
                     .cloned()
                     .collect(),
             }),
@@ -284,6 +390,7 @@ impl Manager {
                 };
                 validate(data, &id, &profile)?;
                 let fingerprint = ssh::inspect(&profile.address, profile.port).await?;
+                check_identity(data, &profile, &fingerprint)?;
                 let host = SavedHost {
                     id,
                     profile,
@@ -311,6 +418,7 @@ impl Manager {
                 data.tasks.invalidate_host(&id, true, epoch_seconds()?);
                 self.storage.save(&mut snapshot)?;
                 self.active.cancel_revoked(&snapshot.data.tasks);
+                self.sessions.remove(&id);
                 Ok(OwnerReply::Deleted)
             }
             Confirm { .. } => unreachable!(),
@@ -357,6 +465,23 @@ mod tests {
                 Err(Failure::ConfirmationExpired)
             ));
         }
+    }
+
+    #[test]
+    fn saved_server_key_is_bound_to_address_and_port_for_other_logins() {
+        let mut data = Catalog::default();
+        let entry = example();
+        let mut p = entry.profile.clone();
+        data.hosts.insert(entry.id.clone(), entry);
+        p.login = "another".into();
+        p.address = "ORDERS.invalid.".into();
+        assert!(check_identity(&data, &p, "pin").is_ok());
+        assert!(matches!(
+            check_identity(&data, &p, "changed"),
+            Err(Failure::HostKeyChanged)
+        ));
+        p.port = 2222;
+        assert!(check_identity(&data, &p, "changed").is_ok());
     }
 
     #[test]

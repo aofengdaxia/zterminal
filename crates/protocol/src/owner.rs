@@ -1,6 +1,9 @@
 //! Dedicated owner-service protocol. Never accepted by public or assistant IPC.
 //! Credential bytes are carried separately and have no JSON representation.
-use crate::tasks::{Grant, Rule};
+use crate::{
+    tasks::{Grant, Rule},
+    terminal::Target,
+};
 use serde::{Deserialize, Serialize};
 
 pub const MAX_SECRET: usize = 16384;
@@ -36,8 +39,47 @@ pub struct SavedHost {
 }
 
 #[derive(Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum EntryKind {
+    Directory,
+    File,
+    Link,
+    Other,
+}
+
+/// Sort directories before other entries, then by exact UTF-8 name.
+/// The cursor is only a lower bound, never a path or an authorization.
+#[derive(Clone, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct DirectoryCursor {
+    pub file: bool,
+    pub name: String,
+}
+
+#[derive(Serialize, Deserialize)]
+pub struct DirectoryEntry {
+    pub name: String,
+    pub kind: EntryKind,
+    pub bytes: Option<u64>,
+    pub modified: Option<u32>,
+}
+
+#[derive(Serialize, Deserialize)]
 #[serde(tag = "op", rename_all = "snake_case", deny_unknown_fields)]
 pub enum OwnerRequest {
+    Directory {
+        target: Target,
+        path: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        after: Option<DirectoryCursor>,
+    },
+    PrepareTransfer {
+        target: Target,
+        rule: Rule,
+    },
+    TransferRule {
+        task_id: String,
+    },
     Archive {},
     Tasks {},
     TaskOutput {
@@ -95,6 +137,13 @@ impl OwnerRequest {
 #[derive(Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
 pub enum OwnerReply {
+    Directory {
+        path: String,
+        entries: Vec<DirectoryEntry>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        next: Option<DirectoryCursor>,
+        truncated: bool,
+    },
     Archived {
         through: u64,
         segments: usize,

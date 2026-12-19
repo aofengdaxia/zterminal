@@ -16,38 +16,10 @@ pub(super) async fn run(
 ) -> Outcome {
     control.check_stop()?;
     let mut spool = Spool::download(bytes).map_err(Failed)?;
-    let channel = connection
-        .session
-        .channel_open_session()
-        .await
-        .map_err(|_| Failed("channel_rejected"))?;
-    channel
-        .request_subsystem(true, "sftp")
-        .await
-        .map_err(|_| Failed("sftp_unavailable"))?;
-    let sftp = SftpSession::new(channel.into_stream())
-        .await
-        .map_err(|_| Failed("sftp_unavailable"))?;
-    let attrs = sftp
-        .symlink_metadata(source)
-        .await
-        .map_err(|_| Failed("source_unavailable"))?;
-    if !attrs.is_regular()
-        || sftp
-            .canonicalize(source)
-            .await
-            .map_err(|_| Failed("source_unavailable"))?
-            != source
-    {
-        return Err(Failed("unsafe_source"));
-    }
-    if attrs.size != Some(bytes as u64) {
+    let (_sftp, mut remote, size) = open_source(connection, source).await?;
+    if size != bytes as u64 {
         return Err(Failed("size_mismatch"));
     }
-    let mut remote = sftp
-        .open(source)
-        .await
-        .map_err(|_| Failed("source_unavailable"))?;
     let mut ctx = Context::new(&SHA256);
     let mut buf = Zeroizing::new(Vec::with_capacity(CHUNK + 16));
     for offset in (0..bytes).step_by(CHUNK) {
@@ -85,4 +57,59 @@ pub(super) async fn run(
         bytes,
         sha256: sha256.into(),
     })
+}
+
+/// Both reads require a canonical regular path and check the actual open handle.
+/// SFTP v3 has no O_NOFOLLOW. Only approve directories controlled by the publisher.
+pub(super) async fn open_source(
+    connection: &Connection,
+    source: &str,
+) -> Result<(SftpSession, russh_sftp::client::fs::File, u64), super::TaskFailure> {
+    let channel = connection
+        .session
+        .channel_open_session()
+        .await
+        .map_err(|_| Failed("channel_rejected"))?;
+    channel
+        .request_subsystem(true, "sftp")
+        .await
+        .map_err(|_| Failed("sftp_unavailable"))?;
+    let sftp = SftpSession::new(channel.into_stream())
+        .await
+        .map_err(|_| Failed("sftp_unavailable"))?;
+    let attrs = sftp
+        .symlink_metadata(source)
+        .await
+        .map_err(|_| Failed("source_unavailable"))?;
+    if !attrs.is_regular()
+        || sftp
+            .canonicalize(source)
+            .await
+            .map_err(|_| Failed("source_unavailable"))?
+            != source
+    {
+        return Err(Failed("unsafe_source"));
+    }
+    let remote = sftp
+        .open(source)
+        .await
+        .map_err(|_| Failed("source_unavailable"))?;
+    let opened = remote
+        .metadata()
+        .await
+        .map_err(|_| Failed("source_unavailable"))?;
+    if !opened.is_regular()
+        || sftp
+            .canonicalize(source)
+            .await
+            .map_err(|_| Failed("source_unavailable"))?
+            != source
+    {
+        return Err(Failed("unsafe_source"));
+    }
+    Ok((
+        sftp,
+        remote,
+        opened.size.ok_or(Failed("source_unavailable"))?,
+    ))
 }

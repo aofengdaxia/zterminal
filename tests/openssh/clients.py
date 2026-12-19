@@ -74,7 +74,11 @@ env = { ZTERMINAL_TASK_UID = "12001" }
         result = cli(INSPECTOR, "tasks", "get", task["id"], "--wait")
         assert result["state"] == "succeeded"
         assert call("task", request_id="codex-check") == result
-        print("Codex app-server MCP listed the host, submitted a check and retrieved its result", flush=True)
+        task = call("read_logs", host_id=hosts[0]["id"], scope="locked-log", request_id="codex-log")
+        logs = cli(INSPECTOR, "tasks", "get", task["id"], "--wait")
+        assert logs["result"]["lines"] == ["[redacted]", "任务完成"]
+        assert call("task", request_id="codex-log") == logs
+        print("Codex app-server MCP listed the host, ran a check and retrieved a restricted log", flush=True)
     finally:
         process.terminate()
         process.wait(timeout=8)

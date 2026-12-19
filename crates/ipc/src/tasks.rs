@@ -22,8 +22,12 @@ use zterminal_protocol::tasks::{CHUNK, MAX_UPLOAD, Reply, Request, Submission};
 const DEADLINE: Duration = Duration::from_secs(20);
 const STREAM_LIMIT: Duration = Duration::from_secs(600);
 
-fn name(uid: u32) -> String {
-    format!("\0zterminal-tasks-v1-{uid}")
+fn name(uid: u32, desktop: bool) -> String {
+    if desktop {
+        format!("\0zterminal-files-v1-{uid}")
+    } else {
+        format!("\0zterminal-tasks-v1-{uid}")
+    }
 }
 
 /// The caller must use this same handle for all reads.
@@ -63,11 +67,32 @@ pub fn review_file(path: &Path) -> io::Result<(usize, String)> {
 
 #[derive(Clone)]
 pub struct Client {
+    desktop: bool,
     uid: u32,
     directory: Option<PathBuf>,
     downloads: Option<PathBuf>,
 }
 
+impl crate::owner::OwnerClient {
+    /// The native picker selects a local directory. The service gets only the
+    /// reviewed rule and the file stream, never this path.
+    pub fn files(&self, directory: &Path) -> Client {
+        Client {
+            directory: Some(directory.into()),
+            downloads: Some(directory.into()),
+            ..self.file_tasks()
+        }
+    }
+
+    pub fn file_tasks(&self) -> Client {
+        Client {
+            desktop: true,
+            uid: self.0,
+            directory: None,
+            downloads: None,
+        }
+    }
+}
 impl Client {
     pub fn configured() -> io::Result<Option<Self>> {
         let Some(setting) = env::var_os("ZTERMINAL_TASK_UID") else {
@@ -89,6 +114,7 @@ impl Client {
             return Err(io::ErrorKind::InvalidInput.into());
         }
         Ok(Some(Self {
+            desktop: false,
             downloads,
             uid: separate_uid(uid)?,
             directory,
@@ -139,7 +165,7 @@ impl Client {
 
     async fn start(&self, request: &Request) -> Result<UnixStream, String> {
         timeout(DEADLINE, async {
-            let mut stream = UnixStream::connect(name(self.uid)).await?;
+            let mut stream = UnixStream::connect(name(self.uid, self.desktop)).await?;
             if !trusted(&stream, self.uid) {
                 return Err(io::ErrorKind::PermissionDenied.into());
             }
@@ -221,7 +247,32 @@ where
     F: Future<Output = ()> + Send + 'static,
 {
     separate_uid(owner_uid)?;
-    let listener = UnixListener::bind(name(rustix::process::geteuid().as_raw()))?;
+    tokio::select! {
+        result=serve_on(owner_uid,false,handle.clone())=>result,
+        result=serve_on(owner_uid,true,handle)=>result,
+    }
+}
+
+fn desktop_request(request: &Request) -> bool {
+    match request {
+        Request::Stream { job, .. } | Request::Download { job } => job.request_id == job.scope,
+        Request::Get { .. }
+        | Request::Fetch { .. }
+        | Request::Resume { .. }
+        | Request::Cancel { .. } => true,
+        _ => false,
+    }
+}
+
+async fn serve_on<F>(
+    owner_uid: u32,
+    desktop: bool,
+    handle: impl Fn(u32, Request, Incoming) -> F + Clone + Send + Sync + 'static,
+) -> io::Result<()>
+where
+    F: Future<Output = ()> + Send + 'static,
+{
+    let listener = UnixListener::bind(name(rustix::process::geteuid().as_raw(), desktop))?;
     let mut clients = JoinSet::new();
     loop {
         tokio::select! {
@@ -230,11 +281,11 @@ where
                 let (mut stream,_)=incoming?;
                 let Ok(credentials)=stream.peer_cred() else{continue};
                 let uid=credentials.uid();
-                if uid==owner_uid || separate_uid(uid).is_err(){continue;}
+                if (uid==owner_uid)!=desktop || separate_uid(uid).is_err(){continue;}
                 let handler=handle.clone();
                 clients.spawn(async move{
                     let Ok(Ok(request))=timeout(DEADLINE,receive::<Request>(&mut stream)).await else{return};
-                    if request.body_len().is_none(){return;}
+                    if request.body_len().is_none() || (desktop && !desktop_request(&request)){return;}
                     let _=timeout(STREAM_LIMIT,handler(uid,request,Incoming(stream))).await;
                 });
             }

@@ -1,7 +1,20 @@
 #!/bin/sh
 # Disposable sshtrial account only. Never interpret SSH_ORIGINAL_COMMAND as shell input.
 set -eu
-case "$SSH_ORIGINAL_COMMAND" in
+case "${SSH_ORIGINAL_COMMAND:-}" in
+    "")
+        # A fixed PTY fixture. Never execute the input as commands.
+        test -t 0 && test "$TERM" = xterm-256color || exit 126
+        stty -echo
+        printf 'fixture ready\n'
+        while IFS= read -r line; do
+            case "$line" in
+                size) stty size ;;
+                finish) printf 'fixture finished\n'; exit 7 ;;
+                *) printf 'received %s\n' "$line" ;;
+            esac
+        done
+        exit 0 ;;
     /usr/lib/openssh/sftp-server)
         if [ -f /home/sshtrial/repaired ] && [ ! -f /home/sshtrial/limited ]; then
             # Simulate a target that can accept the start of the file only.

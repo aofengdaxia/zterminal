@@ -1,0 +1,16 @@
+[package]
+name = "zterminal-ssh"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish = false
+
+[lints]
+workspace = true
+
+[dependencies]
+russh = { version = "0.66.2", default-features = false, features = ["ring", "kex-dh"] }
+tokio = { workspace = true, features = ["net", "sync"] }
+zterminal-protocol.workspace = true
+zterminal-shell.workspace = true
+russh-sftp = "4.0.0"

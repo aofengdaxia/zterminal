@@ -8,6 +8,8 @@ mod endpoint;
 pub mod owner;
 #[cfg(target_os = "linux")]
 pub mod tasks;
+#[cfg(target_os = "linux")]
+pub mod terminal;
 
 use interprocess::local_socket::{
     ListenerOptions,

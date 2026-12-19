@@ -4,6 +4,7 @@ use serde::{Deserialize, Serialize};
 pub mod audit;
 pub mod owner;
 pub mod tasks;
+pub mod terminal;
 
 pub const PROTOCOL_VERSION: u16 = 1;
 

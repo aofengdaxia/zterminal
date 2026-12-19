@@ -53,6 +53,8 @@ pub enum Command {
     },
     /// Submit a pre-approved fixed check.
     Check(Job),
+    /// Read a bounded, filtered tail from one owner-approved log.
+    ReadLogs(Job),
     /// Upload an approved file by basename inside ZTERMINAL_UPLOAD_DIR.
     Upload {
         #[command(flatten)]
@@ -136,6 +138,7 @@ pub async fn run(command: Command, wait: bool, json: bool) -> Result<ExitCode, S
             client.call(Request::Download { job: job.into() }).await?
         }
         Command::Fetch { task_id, file } => client.fetch(task_id, &file).await?,
+        Command::ReadLogs(job) => client.call(Request::ReadLogs { job: job.into() }).await?,
         Command::Check(job) => client.call(Request::Check { job: job.into() }).await?,
         Command::Upload { job, file } => client.upload(job.into(), &file).await?,
         Command::Get { task_id } => client.call(Request::Get { task_id }).await?,

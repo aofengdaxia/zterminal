@@ -52,12 +52,21 @@ docker exec -u desktop "$client" sh -ec 'printf "sshtrial:"; cat /home/desktop/t
 docker exec "$server" sh -ec '
     ssh-keygen -q -t ed25519 -N "" -f /run/test-host
     /usr/sbin/sshd -f /dev/null -h /run/test-host -p 22222 \
-        -o AllowUsers=sshtrial -o DisableForwarding=yes -o PermitTTY=no \
+        -o AllowUsers=sshtrial -o DisableForwarding=yes -o PermitTTY=yes \
         -o "Subsystem=sftp /usr/lib/openssh/sftp-server" -o ForceCommand=/usr/local/bin/trial-guard \
         -o PermitRootLogin=no -o PasswordAuthentication=yes -o UsePAM=no'
 docker exec "$server" ssh-keygen -l -E sha256 -f /run/test-host.pub |
     awk '{print $2}' | docker exec -i -u desktop "$client" sh -c 'cat >/home/desktop/expected'
 docker exec -u sshtrial "$server" ln -s "/home/sshtrial/inbox/续传 样例.bin" /home/sshtrial/shortcut
+docker exec -u sshtrial "$server" python3 -c '
+from pathlib import Path
+p = Path("/home/sshtrial/diagnostic.log")
+p.write_text("old entry\n"*6000 + "worker ready\npassword=never-return\n任务完成\npartial")
+p.with_name("linked.log").symlink_to(p)
+pages = p.with_name("pages")
+(pages/"zz-folder").mkdir(parents=True)
+for i in reversed(range(194)):
+    (pages/f"file-{i:03}").touch()'
 docker exec "$server" ssh -V
 files=2
 docker exec -e "ZTERMINAL_TEST_GIB=${ZTERMINAL_TEST_GIB:-0}" "$client" sh /usr/local/bin/exercise.sh

@@ -25,6 +25,12 @@ struct Staged {
 pub(super) struct Cache(HashMap<String, Staged>);
 
 impl Cache {
+    pub fn available(&self, id: &str) -> bool {
+        self.0
+            .get(id)
+            .is_some_and(|entry| entry.expires > Instant::now())
+    }
+
     pub fn prune(&mut self, ledger: &Ledger, now: u64) {
         self.0.retain(|_, d| {
             d.expires > Instant::now() && ledger.grants(now).any(|g| g.id == d.grant_id)
