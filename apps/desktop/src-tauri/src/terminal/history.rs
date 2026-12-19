@@ -373,7 +373,7 @@ fn store(base: &Path, scope: &str, op: Operation) -> Result<Vec<Entry>> {
     }
     let key = match read(&vault, "key", 32)? {
         Some(bytes) => Zeroizing::new(bytes),
-        None if data.is_none() => {
+        None if data.is_none() && vault.empty_except_lock().map_err(|_| UNAVAILABLE)? => {
             let bytes = Zeroizing::new(random::<32>()?.to_vec());
             vault.replace("key", &bytes).map_err(|_| UNAVAILABLE)?;
             bytes
@@ -583,6 +583,13 @@ mod tests {
         assert!(store(base, "two", row()).is_err());
         store(base, "two", Operation::Clear).unwrap();
         assert!(store(base, "two", Operation::List).unwrap().is_empty());
+        assert_eq!(store(base, "one", Operation::List).unwrap().len(), 1);
+        let key = dir.join("key");
+        let backup = base.join("backup");
+        fs::rename(&key, &backup).unwrap();
+        assert!(store(base, "new-login", row()).is_err());
+        assert!(!key.exists());
+        fs::rename(&backup, &key).unwrap();
         assert_eq!(store(base, "one", Operation::List).unwrap().len(), 1);
         std::os::unix::fs::symlink(dir.join("one"), dir.join("two")).unwrap();
         assert!(store(base, "two", Operation::List).is_err());

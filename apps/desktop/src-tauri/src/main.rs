@@ -157,18 +157,28 @@ fn main() {
         terminal::terminal_read,
         terminal::close_terminal
     ]);
-    builder
+    let app = builder
         .build(tauri::generate_context!())
-        .expect("failed to build zterminal desktop")
-        .run(|app, event| {
-            use tauri::Manager;
-            // App-level quit (e.g. Command-Q) can bypass CloseRequested.
-            if let tauri::RunEvent::ExitRequested {
-                api, code: None, ..
-            } = event
-                && app.state::<close::CloseGuard>().intercept()
-            {
-                api.prevent_exit();
-            }
-        });
+        .expect("failed to build zterminal desktop");
+    #[cfg(any(target_os = "macos", target_os = "linux"))]
+    if !tauri::is_dev() {
+        use tauri::Manager;
+        // WebKit creates its cache below this root at Ready. A permissive
+        // launcher umask would otherwise make the parent unsuitable for
+        // private storage. Never chmod an existing directory on upgrade.
+        if let Ok(base) = app.path().app_local_data_dir() {
+            let _ = vault::prepare_base(&base);
+        }
+    }
+    app.run(|app, event| {
+        use tauri::Manager;
+        // App-level quit (e.g. Command-Q) can bypass CloseRequested.
+        if let tauri::RunEvent::ExitRequested {
+            api, code: None, ..
+        } = event
+            && app.state::<close::CloseGuard>().intercept()
+        {
+            api.prevent_exit();
+        }
+    });
 }

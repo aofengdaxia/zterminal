@@ -61,17 +61,21 @@ impl Drop for Vault {
     }
 }
 
+pub(super) fn prepare_base(base: &Path) -> Result<()> {
+    DirBuilder::new()
+        .recursive(true)
+        .mode(0o700)
+        .create(base)
+        .map_err(|_| IO)
+}
+
 impl Vault {
     pub(super) fn open(base: &Path) -> Result<Self> {
         Self::open_directory(base, DIRECTORY)
     }
 
     pub(crate) fn open_directory(base: &Path, name: &str) -> Result<Self> {
-        DirBuilder::new()
-            .recursive(true)
-            .mode(0o700)
-            .create(base)
-            .map_err(|_| IO)?;
+        prepare_base(base)?;
         let flags = OFlags::RDONLY | OFlags::DIRECTORY | OFlags::NOFOLLOW | OFlags::CLOEXEC;
         let parent = directory(
             fs::open(base, flags, Mode::empty())
@@ -101,6 +105,18 @@ impl Vault {
 
     pub(super) fn read(&self, name: &str) -> Result<Option<File>> {
         file(&self.dir, name, OFlags::RDONLY)
+    }
+
+    // The history key is shared across partitions. A missing file for the
+    // current login does not mean it is safe to create a new key.
+    pub(crate) fn empty_except_lock(&self) -> Result<bool> {
+        for entry in fs::Dir::read_from(&self.dir).map_err(|_| IO)? {
+            let entry = entry.map_err(|_| IO)?;
+            if !matches!(entry.file_name().to_bytes(), b"." | b".." | b"vault.lock") {
+                return Ok(false);
+            }
+        }
+        Ok(true)
     }
 
     pub(crate) fn remove(&self, name: &str) -> Result<()> {
@@ -159,4 +175,19 @@ impl Vault {
             Err(_) => Err(IO),
         }
     }
+}
+
+#[cfg(test)]
+#[test]
+fn private_root_is_created_before_webkit_without_changing_existing_permissions() {
+    use std::os::unix::fs::PermissionsExt;
+    let temp = tempfile::tempdir().unwrap();
+    let base = temp.path().join("new").join("app-data");
+    prepare_base(&base).unwrap();
+    let mode = || base.metadata().unwrap().mode() & 0o777;
+    assert_eq!(mode(), 0o700);
+    std::fs::set_permissions(&base, std::fs::Permissions::from_mode(0o777)).unwrap();
+    prepare_base(&base).unwrap();
+    assert_eq!(mode(), 0o777);
+    assert!(matches!(Vault::open(&base), Err(UNSAFE)));
 }
