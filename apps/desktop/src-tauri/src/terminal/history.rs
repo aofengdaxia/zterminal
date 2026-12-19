@@ -7,18 +7,16 @@ use ring::{
 };
 use serde::{Deserialize, Serialize};
 use std::{
-    fs::{self, OpenOptions},
-    io::{Read, Write},
-    os::{
-        fd::AsRawFd,
-        unix::fs::{DirBuilderExt, MetadataExt, OpenOptionsExt},
-    },
+    io::Read,
     path::Path,
     time::{SystemTime, UNIX_EPOCH},
 };
 use tauri::{Manager, State, WebviewWindow};
 use zeroize::Zeroizing;
+#[cfg(target_os = "linux")]
 use zterminal_protocol::owner::SavedHost;
+#[cfg(target_os = "macos")]
+use zterminal_protocol::terminal::Target as SavedHost;
 
 type Result<T> = std::result::Result<T, &'static str>;
 const UNAVAILABLE: &str = "history_unavailable";
@@ -32,7 +30,7 @@ pub(super) struct Recording {
 
 impl Recording {
     pub(super) fn new(scope: String, session: String, remote: bool) -> Self {
-        // Only confirmed, opt-in remote shells have a tag at all.
+        // Linux remote integration was confirmed before opening. Mac opts in separately.
         Self {
             scope,
             session,
@@ -46,6 +44,39 @@ impl Recording {
     }
 }
 
+#[cfg(target_os = "macos")]
+async fn enable_local(window: &WebviewWindow, sessions: &Sessions, id: u32) -> Result<()> {
+    let (tag, target) = sessions
+        .with(id, |s| {
+            let recording = s.recording.as_ref().filter(|r| !r.enabled)?;
+            Some((
+                recording.session.clone(),
+                s.target.as_ref().map(|t| SavedHost {
+                    host_id: t.host_id.clone(),
+                    revision: t.revision.clone(),
+                }),
+            ))
+        })?
+        .ok_or(UNAVAILABLE)?;
+    let scope = resolve_scope(window, target.as_ref())?;
+    super::quick::native::alert(window,"为当前会话启用命令历史？",
+        "仅在本机加密保存筛选后的命令、时间和退出码，每个账号与主机最多 300 条。不读取旧历史，也不会启用 AI 诊断。".into(),"启用",None).await?;
+    packaged(window)?;
+    if scope != resolve_scope(window, target.as_ref())? {
+        return Err(UNAVAILABLE);
+    }
+    let mut live = sessions.live.lock().map_err(|_| UNAVAILABLE)?;
+    let r = live
+        .get_mut(&id)
+        .and_then(|s| s.recording.as_mut())
+        .filter(|r| r.session == tag)
+        .ok_or(UNAVAILABLE)?;
+    r.scope = scope;
+    r.enabled = true;
+    Ok(())
+}
+
+#[cfg(target_os = "linux")]
 async fn enable_local(window: &WebviewWindow, sessions: &Sessions, id: u32) -> Result<()> {
     use gtk::{ButtonsType, DialogFlags, MessageDialog, MessageType, ResponseType, prelude::*};
     let pending = sessions
@@ -86,29 +117,34 @@ pub(super) fn random<const N: usize>() -> Result<[u8; N]> {
     Ok(buf)
 }
 
-pub(super) fn scope(host: Option<&SavedHost>) -> String {
-    let mut hash = digest::Context::new(&digest::SHA256);
-    if let Some(h) = host {
-        let p = &h.profile;
-        for field in [
-            "ssh",
-            &h.id,
-            &p.login,
-            &p.address,
-            &p.port.to_string(),
-            &h.fingerprint,
-        ] {
-            hash.update(&(field.len() as u64).to_be_bytes());
-            hash.update(field.as_bytes());
-        }
-    } else {
-        hash.update(b"local");
+fn resolve_scope(_window: &WebviewWindow, host: Option<&SavedHost>) -> Result<String> {
+    #[cfg(target_os = "macos")]
+    if let Some(target) = host {
+        return super::quick::history_scope(_window, target);
     }
-    hash.finish()
-        .as_ref()
-        .iter()
-        .map(|b| format!("{b:02x}"))
-        .collect()
+    Ok(scope(host))
+}
+
+pub(super) fn scope(_host: Option<&SavedHost>) -> String {
+    #[cfg(target_os = "linux")]
+    if let Some(h) = _host {
+        let p = &h.profile;
+        return scope_fields(&h.id, &p.login, &p.address, p.port, &h.fingerprint);
+    }
+    hex_digest(digest::digest(&digest::SHA256, b"local"))
+}
+
+pub(super) fn scope_fields(id: &str, login: &str, address: &str, port: u16, pin: &str) -> String {
+    let mut hash = digest::Context::new(&digest::SHA256);
+    for field in ["ssh", id, login, address, &port.to_string(), pin] {
+        hash.update(&(field.len() as u64).to_be_bytes());
+        hash.update(field.as_bytes());
+    }
+    hex_digest(hash.finish())
+}
+
+fn hex_digest(value: digest::Digest) -> String {
+    value.as_ref().iter().map(|b| format!("{b:02x}")).collect()
 }
 
 #[derive(Deserialize)]
@@ -203,24 +239,63 @@ fn project(line: &str) -> String {
                 || a.starts_with("~/")
                 || matches!(a, "." | ".." | "~")
         }),
-        "uname" | "df" | "free" | "ps" | "ip" | "stty" | "ss" | "lsblk" | "sleep" => {
-            words.all(|a| {
-                matches!(
-                    a,
-                    "-a" | "-h"
-                        | "-r"
-                        | "-m"
-                        | "-ef"
-                        | "aux"
-                        | "addr"
-                        | "a"
-                        | "size"
-                        | "-tulpn"
-                        | "-lntp"
-                        | "-f"
-                ) || (a.len() <= 5 && a.bytes().all(|c| c.is_ascii_digit()))
-            })
-        }
+        "df" => words.all(|a| {
+            matches!(
+                a,
+                "-h" | "-H"
+                    | "-i"
+                    | "-hi"
+                    | "-ih"
+                    | "-k"
+                    | "-T"
+                    | "-hT"
+                    | "-a"
+                    | "--"
+                    | "."
+                    | ".."
+                    | "~"
+                    | "/"
+                    | "/tmp"
+                    | "/var"
+                    | "/var/log"
+                    | "/home"
+                    | "/data"
+                    | "/usr"
+                    | "/opt"
+                    | "/srv"
+                    | "/mnt"
+            )
+        }),
+        "uname" | "free" | "ps" | "ip" | "stty" | "ss" | "lsblk" | "sleep" => words.all(|a| {
+            matches!(
+                a,
+                "-a" | "-h"
+                    | "-r"
+                    | "-m"
+                    | "-ef"
+                    | "-ah"
+                    | "-hs"
+                    | "-b"
+                    | "-g"
+                    | "-w"
+                    | "-t"
+                    | "-u"
+                    | "route"
+                    | "show"
+                    | "link"
+                    | "-lnt"
+                    | "-tunlp"
+                    | "-tuln"
+                    | "aux"
+                    | "addr"
+                    | "a"
+                    | "size"
+                    | "-tulpn"
+                    | "-lntp"
+                    | "-f"
+            ) || (a.len() <= 5 && a.bytes().all(|c| c.is_ascii_digit()))
+        }),
+        "vm_stat" | "ifconfig" | "sw_vers" | "nproc" | "arch" => words.next().is_none(),
         "docker" | "git" | "systemctl" | "kubectl" => words.all(|a| {
             matches!(
                 a,
@@ -270,36 +345,13 @@ enum Operation {
     Record(Entry),
 }
 
-fn atomic(dir: &Path, name: &str, bytes: &[u8]) -> Result<()> {
-    let mut tmp = tempfile::NamedTempFile::new_in(dir).map_err(|_| UNAVAILABLE)?;
-    tmp.write_all(bytes)
-        .and_then(|_| tmp.as_file().sync_all())
-        .map_err(|_| UNAVAILABLE)?;
-    tmp.persist(dir.join(name)).map_err(|_| UNAVAILABLE)?;
-    Ok(())
-}
-
-fn read(path: &Path, max: u64) -> Result<Option<Vec<u8>>> {
-    let file = match OpenOptions::new()
-        .read(true)
-        .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
-        .open(path)
-    {
-        Ok(file) => file,
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
-        _ => return Err(UNAVAILABLE),
+fn read(vault: &crate::vault::Vault, name: &str, max: u64) -> Result<Option<Vec<u8>>> {
+    let Some(input) = vault.read(name).map_err(|_| UNAVAILABLE)? else {
+        return Ok(None);
     };
-    let meta = file.metadata().map_err(|_| UNAVAILABLE)?;
-    if !meta.is_file()
-        || meta.nlink() != 1
-        || meta.uid() != rustix::process::geteuid().as_raw()
-        || meta.mode() & 0o077 != 0
-        || meta.len() > max
-    {
-        return Err(UNAVAILABLE);
-    }
     let mut bytes = vec![];
-    file.take(max + 1)
+    input
+        .take(max + 1)
         .read_to_end(&mut bytes)
         .map_err(|_| UNAVAILABLE)?;
     if bytes.len() as u64 > max {
@@ -309,47 +361,21 @@ fn read(path: &Path, max: u64) -> Result<Option<Vec<u8>>> {
 }
 
 fn store(base: &Path, scope: &str, op: Operation) -> Result<Vec<Entry>> {
-    // Separate file per login. Serialize read-modify-write across panes and processes.
-    let dir = base.join("history-v1");
-    fs::DirBuilder::new()
-        .recursive(true)
-        .mode(0o700)
-        .create(&dir)
-        .map_err(|_| UNAVAILABLE)?;
-    let lock = OpenOptions::new()
-        .read(true)
-        .custom_flags(libc::O_NOFOLLOW | libc::O_DIRECTORY)
-        .open(&dir)
-        .map_err(|_| UNAVAILABLE)?;
-    let meta = lock.metadata().map_err(|_| UNAVAILABLE)?;
-    if !meta.is_dir()
-        || meta.mode() & 0o077 != 0
-        || meta.uid() != rustix::process::geteuid().as_raw()
-    {
-        return Err(UNAVAILABLE);
-    }
-    lock.lock().map_err(|_| UNAVAILABLE)?;
-    // Pin subsequent opens and atomic renames to the checked directory even
-    // when another process replaces a path component of the data directory.
-    let dir = std::path::PathBuf::from(format!("/proc/self/fd/{}", lock.as_raw_fd()));
-    let path = dir.join(scope);
+    // Pin opens and renames to the checked directory on Linux and macOS.
+    let vault = crate::vault::Vault::open_directory(base, "history-v1").map_err(|_| UNAVAILABLE)?;
     if matches!(op, Operation::Clear) {
-        match fs::remove_file(path) {
-            Ok(()) => (),
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => (),
-            _ => return Err(UNAVAILABLE),
-        }
+        vault.remove(scope).map_err(|_| UNAVAILABLE)?;
         return Ok(vec![]);
     }
-    let data = read(&path, 512 * 1024)?;
+    let data = read(&vault, scope, 512 * 1024)?;
     if data.is_none() && matches!(op, Operation::List) {
         return Ok(vec![]);
     }
-    let key = match read(&dir.join("key"), 32)? {
+    let key = match read(&vault, "key", 32)? {
         Some(bytes) => Zeroizing::new(bytes),
         None if data.is_none() => {
             let bytes = Zeroizing::new(random::<32>()?.to_vec());
-            atomic(&dir, "key", &bytes)?;
+            vault.replace("key", &bytes).map_err(|_| UNAVAILABLE)?;
             bytes
         }
         _ => return Err(UNAVAILABLE),
@@ -381,7 +407,9 @@ fn store(base: &Path, scope: &str, op: Operation) -> Result<Vec<Entry>> {
         let nonce = random::<12>()?;
         key.seal_in_place_append_tag(aead::Nonce::assume_unique_for_key(nonce), aad, &mut json)
             .map_err(|_| UNAVAILABLE)?;
-        atomic(&dir, scope, &[nonce.as_slice(), &json].concat())?;
+        vault
+            .replace(scope, &[nonce.as_slice(), &json].concat())
+            .map_err(|_| UNAVAILABLE)?;
         rows.truncate(1);
     }
     Ok(rows)
@@ -399,8 +427,8 @@ pub async fn terminal_history(
             enable_local(&window, &state, id).await?;
             return Ok(vec![]);
         }
-        Action::List { host } => (scope(host.as_ref()), Operation::List),
-        Action::Clear { host } => (scope(host.as_ref()), Operation::Clear),
+        Action::List { host } => (resolve_scope(&window, host.as_ref())?, Operation::List),
+        Action::Clear { host } => (resolve_scope(&window, host.as_ref())?, Operation::Clear),
         Action::Record {
             id,
             command,
@@ -447,6 +475,7 @@ pub async fn terminal_history(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::fs;
     #[test]
     fn local_highlighting_does_not_enable_recording() {
         let local = Recording::new(scope(None), "local-tag".into(), false);
@@ -464,6 +493,10 @@ mod tests {
             "curl -H something",
             "mysql -pSomething",
             "psql postgres://host",
+            "df -h /private",
+            "df -h /var/log/api_token",
+            "df -h /;pwd",
+            "df -h /tmp/customer",
             "ls ~/.ssh",
             "cat /tmp/auth.pem",
             "ls /tmp/a;pwd",
@@ -481,6 +514,11 @@ mod tests {
         }
         for line in [
             "pwd",
+            "df -h /",
+            "df -hi /var/log",
+            "ip route show",
+            "ss -tunlp",
+            "vm_stat",
             "ls -la",
             "uname -a",
             "git status",
@@ -492,6 +530,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg(target_os = "linux")]
     fn login_and_host_key_partition_history_even_when_aliases_match() {
         use zterminal_protocol::owner::{Method, Profile};
         let mut host = SavedHost {

@@ -3,7 +3,7 @@ import type { SavedHost } from "../owner";
 // A leaf is the ID of a tab. Moving a view never restarts its session.
 export type ResourceKind = "terminal" | "files" | "database";
 export type ToolKind = "books" | "tasks" | "settings" | "help";
-type View = { kind: ResourceKind | ToolKind } | { kind: "shell"; target: SavedHost | null }
+type View = { kind: ResourceKind | ToolKind } | { kind: "shell"; target: SavedHost | null; historyShell?: boolean }
   | { kind: "sftp"; target: SavedHost };
 export type TabKind = View["kind"];
 export type Tab = { id: string; host: string; number: number } & View;
@@ -87,8 +87,8 @@ export function connect(ws: Workspace, host: string, kind: ResourceKind | ToolKi
 export function connectFiles(ws: Workspace, target: SavedHost): Workspace {
   return attach(ws, "ssh:" + target.id, { kind: "sftp", target });
 }
-export function connectShell(ws: Workspace, target: SavedHost | null): Workspace {
-  return attach(ws, target ? "ssh:" + target.id : "pty:local", { kind: "shell", target });
+export function connectShell(ws: Workspace, target: SavedHost | null, historyShell = false): Workspace {
+  return attach(ws, target ? "ssh:" + target.id : "pty:local", { kind: "shell", target, ...(historyShell && { historyShell }) });
 }
 function attach(ws: Workspace, host: string, view: View): Workspace {
   const { kind } = view;

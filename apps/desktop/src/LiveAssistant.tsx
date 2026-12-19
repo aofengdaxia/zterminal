@@ -1,7 +1,7 @@
 import { useLayoutEffect, useRef, useState } from "react";
 import type { Terminal } from "@xterm/xterm";
 import { Check, Copy, History, Settings, X } from "lucide-react";
-import { modelError, modelRequest, type Turn } from "./liveModel";
+import { modelError, modelRequest, type Conclusion, type Turn } from "./liveModel";
 import { AssistantExplanation, ExplainAction, Thinking } from "./AssistantExplanation";
 import { questionForExplanation, suggestionOrigin, type Origin } from "./explainOutput";
 import { inlineReply } from "./inlineReply";
@@ -12,6 +12,7 @@ import "./live-assistant.css";
 export type Ask = { initial?: string; diagnostic?: { question: string; revision: string; intent?: string } };
 type Props = {
   open?: Ask;
+  conclusion?: Conclusion;
   term?: Terminal;
   canSuggest?: () => boolean;
   focused: boolean;
@@ -52,7 +53,8 @@ function anchor(node: HTMLElement, term: Terminal) {
   node.style.top = Math.max(0, Math.round(top - lift)) + "px";
 }
 
-export function LiveAssistant({ open, term, canSuggest, focused, close, settings, context, insert, forgetOrigin }: Props) {
+export function LiveAssistant({ conclusion, open, term, canSuggest, focused, close, settings, context, insert, forgetOrigin }: Props) {
+  const [attached, attach] = useState<Conclusion>();
   const [draft, edit] = useState("");
   const [history, remember] = useState<Turn[]>([]);
   const [revision, update] = useState<string>();
@@ -96,6 +98,7 @@ export function LiveAssistant({ open, term, canSuggest, focused, close, settings
   }, [showing, command]);
 
   useLayoutEffect(() => {
+    attach(undefined);
     edit(open?.initial ?? "");
     setQuestion("");
     expand(undefined);
@@ -139,6 +142,7 @@ export function LiveAssistant({ open, term, canSuggest, focused, close, settings
 
   function clear() {
     request.current++;
+    attach(undefined);
     remember([]);
     forgetOrigin();
     setQuestion("");
@@ -165,10 +169,13 @@ export function LiveAssistant({ open, term, canSuggest, focused, close, settings
     inform("");
     try {
       const previous = automatic && automatic !== revision ? [] : history.slice(-6);
-      const response = await modelRequest({ op: "ask", question, history: previous, revision: automatic ?? revision,
+      const quote = !automatic && attached === conclusion ? attached : undefined;
+      const response = await modelRequest({ op: "ask", question, history: previous, revision: automatic ?? revision ?? quote?.revision,
+        ...(quote && {quote}),
         automatic: !!automatic, context: context?.() });
       if (request.current !== current) return;
       if (response.kind !== "answer") throw "model_response";
+      attach(undefined);
       const turn = { question, answer: response.answer };
       // A recovered question carries only its fixed topic. Never reuse
       // raw terminal text or an unrelated diagnostic as a question.
@@ -266,6 +273,14 @@ export function LiveAssistant({ open, term, canSuggest, focused, close, settings
       <button onClick={close} title="返回终端 (Esc)" aria-label="收起 AI"><X /></button>
     </div>
     <div className="ai-response" aria-live="polite" data-notes={!!reply && !showPast && !pending && !error}>
+      {conclusion && (!revision || revision === conclusion.revision) && !pending && !showPast && !open.diagnostic &&
+        !showing && !latest && <div className="ai-quote">
+          <button aria-pressed={attached === conclusion} title="只随这一次提问发送，不附带终端原文"
+            onClick={() => {attach(attached === conclusion ? undefined : conclusion); field.current?.focus();}}>
+            {attached === conclusion ? "已引用 · 移除" : "引用刚才的结论"}
+          </button>
+          <span>{new Date(conclusion.at).toLocaleTimeString()} · {conclusion.text}</span>
+        </div>}
       {/* Keep the same, already requested explanation when switching views. */}
       {command && detail && <div className="ai-command-detail" hidden={!showing || detail === "closed"}>
         <div className="ai-comment" onClick={e => {

@@ -7,7 +7,7 @@ import type { ModelSettings } from "./modelSettings";
 import { useState } from "react";
 import { AuthorizedHosts } from "../AuthorizedHosts";
 import { localShell, localTerminalSupported, macHostsSupported, ownerSupported } from "../owner";
-import { newTabShortcut } from "../newTabShortcut";
+import { findShortcut, newTabShortcut } from "../newTabShortcut";
 
 export function Preferences({
   size,
@@ -84,7 +84,11 @@ export function Help() {
             「真实终端」中提交的命令会在对应主机执行。
             {localShell() === "zsh" && <>试着输入 <code>ls -lah ./</code>，观察命令、选项和路径的颜色。</>}
           </p>
+          <p>从齿轮菜单选择「搜索终端」，检索当前窗格的滚动内容，回车和 Shift 回车切换匹配，Esc 返回。</p>
           {localShell() !== "PowerShell" && <>
+            <h3>命令历史</h3>
+            <p>点终端右上角的时钟，可按会话或主机查找、回填和清空记录。筛选后只保留最多 300 条。回填后按回车才执行。前导空格、隐藏输入和未能确认的命令不会完整保存。</p>
+            {macHostsSupported() && <p>在时钟面板选择「启用本次历史」。如果 SSH 使用普通 Shell，可新开 Bash 历史标签，原连接保持不变。需要 Bash 4.4 以上的标准单行提示符。启用历史不会打开 AI 诊断。</p>}
             <h3>连接远程主机</h3>
             <p>从「＋ → 远程主机」或「＋ → 文件传送」新建主机。取一个容易记住的名称，
               填写地址、端口和用户名，在系统窗口输入密码或选择私钥。两处共用已保存的主机。</p>
@@ -193,6 +197,7 @@ export function Help() {
       <div className="keys">
         {(macHostsSupported() ? [
           ["新建标签", newTabShortcut.label],
+          ["搜索终端", findShortcut.label],
           ["在空提示符提问", "中文 / ?"],
           ["随时打开提问", "⌘ I"],
           ["执行可见建议", "Enter"],
@@ -203,6 +208,7 @@ export function Help() {
           ["收起助手，返回终端", "Esc"],
         ] : live ? [
           ["新建标签", newTabShortcut.label],
+          ["搜索终端", findShortcut.label],
           ["交给当前 Shell 处理", "Ctrl K"],
         ] : [
           ["新建标签", newTabShortcut.label],

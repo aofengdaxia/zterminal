@@ -1,4 +1,5 @@
 import type { IMarker, Terminal } from "@xterm/xterm";
+import type { Completed } from "./bashPrompt";
 import { echoPrompt, emptyPrompt } from "./echoPrompt.ts";
 
 // Data from a PTY, including OSC markers, is untrusted. Automatic error
@@ -116,11 +117,31 @@ type Attempt = {
 // Arm only on a user's Enter. Reading the displayed line at C also covers
 // the final characters of a command whose SSH echo arrived after Enter.
 export function monitorShell(term: Terminal, tag: string, remote: boolean, report: (question: string, intent?: string) => void,
-  boundary?: (type: "C" | "D", exitCode?: number) => void) {
+  boundary?: (type: "C" | "D", exitCode?: number) => void, completed?: (entry: Completed) => void) {
   let system: string | undefined, role = "", place = "", hasStart = true;
   let attempt: Attempt | undefined;
   let timer: number | undefined;
   let running = false;
+  // Record a visible command only after a user submission AND a matching
+  // preexec/exit pair. No keystrokes, hidden input or terminal output.
+  let submitted: { marker: IMarker; column: number } | undefined;
+  let echoed: string | undefined;
+  let index = 0;
+  function dropSubmission() {
+    submitted?.marker.dispose();
+    submitted = undefined;
+    echoed = undefined;
+  }
+  function takeEcho() {
+    if (!submitted || submitted.marker.isDisposed) return;
+    const { marker, column } = submitted;
+    const b = term.buffer.active;
+    const line = b.getLine(marker.line);
+    if (!line || line.isWrapped || b.getLine(marker.line + 1)?.isWrapped) return;
+    for (let x = column; x < term.cols; x++) if (line.getCell(x)?.isInvisible()) return;
+    const value = line.translateToString(true, column);
+    if (value && value.length <= 512 && !/^\s/u.test(value)) return value;
+  }
   function reset() {
     window.clearTimeout(timer);
     attempt?.marker.dispose();
@@ -173,6 +194,9 @@ export function monitorShell(term: Terminal, tag: string, remote: boolean, repor
       system = platform(parts);
       hasStart = parts[3] !== "bash" || !/^(?:3\.|4\.[0-3]$)/.test(parts[4]);
     } else if (type === "C" && !parts.length) {
+      const line = !running && hasStart ? takeEcho() : undefined;
+      dropSubmission();
+      echoed = line;
       running = true;
       boundary?.("C");
       if (attempt && !attempt.start) {
@@ -181,6 +205,10 @@ export function monitorShell(term: Terminal, tag: string, remote: boolean, repor
       } else reset();
     } else if (type === "D" && system && parts.length === 3 && /^\d{1,3}$/.test(parts[0]) &&
         ["root", "user"].includes(parts[1]) && locations.has(parts[2])) {
+      if (running && echoed && Number(parts[0]) <= 255) {
+        completed?.({index: ++index, command: echoed, cwd: "…", code: Number(parts[0])});
+      }
+      dropSubmission();
       running = false;
       boundary?.("D", Number(parts[0]));
       role = parts[1];
@@ -189,11 +217,19 @@ export function monitorShell(term: Terminal, tag: string, remote: boolean, repor
     } else reset();
     return true;
   });
-  const switched = term.buffer.onBufferChange(reset);
-  const resized = term.onResize(reset);
+  function invalidate() { reset(); dropSubmission(); }
+  const switched = term.buffer.onBufferChange(invalidate);
+  const resized = term.onResize(() => {reset(); if (submitted) dropSubmission();});
   return {
     context() {
       return [remote ? "SSH" : "本机", system, role, place].filter(Boolean).join(" · ");
+    },
+    submitted() {
+      if (!system || !role || running || !hasStart) return;
+      dropSubmission();
+      const line = echoPrompt(term);
+      const marker = line && term.registerMarker(0);
+      if (line && marker) submitted = {marker, column: line.positions[0]};
     },
     atShell: () => !running,
     integrated: () => !!system,
@@ -206,6 +242,6 @@ export function monitorShell(term: Terminal, tag: string, remote: boolean, repor
       if (marker) attempt = { marker, column: line.positions[0], followUp, description: command && describeCommand(command) };
     },
     reset,
-    dispose() { reset(); osc.dispose(); switched.dispose(); resized.dispose(); },
+    dispose() { invalidate(); osc.dispose(); switched.dispose(); resized.dispose(); },
   };
 }

@@ -268,3 +268,8 @@
   .ai-thinking small, .ai-pulse { display: none; }
   .ai-thinking { gap: 6px; font-size: 13px; }
 }
+
+.ai-quote { display: flex; align-items: baseline; flex-wrap: wrap; gap: 4px 8px; font-size: 12px; color: #a5b6af; }
+.ai-quote span { overflow-wrap: anywhere; }
+.ai-quote button { color: #d2c7ff; border: 1px solid #525174; }
+.ai-quote button[aria-pressed=true] { color: #dbffee; background: #224239; border-color: #427e67; }

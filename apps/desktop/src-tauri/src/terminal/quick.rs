@@ -54,6 +54,23 @@ pub struct Profile {
     environment: String,
 }
 
+#[cfg(target_os = "macos")]
+pub(super) fn history_scope(window: &tauri::WebviewWindow, target: &Target) -> Result<String> {
+    let book = store::open(window)?;
+    let host = &book.record(target)?.host;
+    if host.fingerprint.is_empty() {
+        return Err("not_trusted");
+    }
+    let p = &host.profile;
+    Ok(super::history::scope_fields(
+        &host.id,
+        &p.login,
+        &p.address,
+        p.port,
+        &host.fingerprint,
+    ))
+}
+
 #[derive(Clone, Serialize, Deserialize)]
 pub struct Host {
     id: String,

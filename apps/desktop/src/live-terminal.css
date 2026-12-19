@@ -155,3 +155,24 @@
   .ssh-details code, .ssh-details p { font-size: 12px; margin-top: 6px; }
   .ssh-actions, .ssh-details > button { margin-top: 10px; }
 }
+
+.live-find {
+  position: absolute;
+  z-index: 5;
+  top: 8px;
+  right: 10px;
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  padding: 5px 8px;
+  width: min(354px, calc(100% - 20px));
+  border: 1px solid #49495f;
+  border-radius: 8px;
+  background: #1b1e29;
+  box-shadow: 0 6px 18px #0004;
+}
+.live-find input { min-width: 0; flex: 1; padding: 5px; font-size: 13px; }
+.live-find small { color: #c8bddf; white-space: nowrap; font-size: 11px; }
+.live-find button { padding: 4px; border-radius: 4px; }
+.live-find button:hover { background: #373549; }
+.live-find svg { width: 15px; height: 15px; flex: none; }

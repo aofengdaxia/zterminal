@@ -130,6 +130,7 @@ fn main() {
             terminal::terminal_input,
             terminal::terminal_read,
             terminal::close_terminal,
+            terminal::history::terminal_history,
             terminal::quick::model::bridge::mac_model,
             terminal::quick::bridge::mac_hosts,
             terminal::quick::bridge::mac_open_files,

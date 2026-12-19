@@ -14,3 +14,11 @@ export const newTabShortcut = macHostsSupported() ? {
   aria: "Control+k Meta+k",
   matches: (e: KeyboardEvent) => (e.ctrlKey || e.metaKey) && !e.shiftKey && e.key.toLowerCase() === "k",
 };
+
+export const findShortcut = macHostsSupported() ? {
+  label: "⌘ F",
+  matches: (e: KeyboardEvent) => e.metaKey && !e.ctrlKey && !e.altKey && !e.shiftKey && e.key.toLowerCase() === "f",
+} : {
+  label: "Ctrl Shift F",
+  matches: (e: KeyboardEvent) => e.ctrlKey && e.shiftKey && !e.metaKey && !e.altKey && e.key.toLowerCase() === "f",
+};

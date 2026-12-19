@@ -63,6 +63,10 @@ impl Drop for Vault {
 
 impl Vault {
     pub(super) fn open(base: &Path) -> Result<Self> {
+        Self::open_directory(base, DIRECTORY)
+    }
+
+    pub(crate) fn open_directory(base: &Path, name: &str) -> Result<Self> {
         DirBuilder::new()
             .recursive(true)
             .mode(0o700)
@@ -75,24 +79,35 @@ impl Vault {
                 .into(),
             0o022,
         )?;
-        match fs::mkdirat(&parent, DIRECTORY, Mode::RWXU) {
+        match fs::mkdirat(&parent, name, Mode::RWXU) {
             Ok(()) | Err(Errno::EXIST) => (),
             Err(_) => return Err(IO),
         }
         // Pin all reads, temporary files and renames to this checked directory.
         let dir = directory(
-            fs::openat(&parent, DIRECTORY, flags, Mode::empty())
+            fs::openat(&parent, name, flags, Mode::empty())
                 .map_err(|_| UNSAFE)?
                 .into(),
             0o077,
         )?;
         let lock = file(&dir, "vault.lock", OFlags::RDWR | OFlags::CREATE)?.ok_or(IO)?;
-        lock.try_lock().map_err(|_| "login_busy")?;
+        if name == "history-v1" {
+            lock.lock().map_err(|_| IO)?;
+        } else {
+            lock.try_lock().map_err(|_| "login_busy")?;
+        }
         Ok(Self { dir, lock })
     }
 
     pub(super) fn read(&self, name: &str) -> Result<Option<File>> {
         file(&self.dir, name, OFlags::RDONLY)
+    }
+
+    pub(crate) fn remove(&self, name: &str) -> Result<()> {
+        match fs::unlinkat(&self.dir, name, AtFlags::empty()) {
+            Ok(()) | Err(Errno::NOENT) => Ok(()),
+            Err(_) => Err(IO),
+        }
     }
 
     // The caller holds the catalog lock and has checked BOTH encrypted files.

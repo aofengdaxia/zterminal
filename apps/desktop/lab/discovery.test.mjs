@@ -1217,6 +1217,7 @@ async function macShell(t, host = "private-mac") {
     window.isTauri = true;
     window.keys = [];
     window.asks = [];
+    window.histories = [];
     window.explanations = [];
     window.diagnostics = false;
     const frames = [{ kind: "ready" }];
@@ -1242,6 +1243,17 @@ async function macShell(t, host = "private-mac") {
         const bytes = new TextDecoder().decode(Uint8Array.from(args.frame.bytes));
         window.keys.push(bytes);
         if (bytes !== "\r") emit(bytes.replace(/^\x1b\[200~/, "").replace(/\x1b\[201~\r?$/, ""));
+      }
+      if(command==="terminal_history") {
+        const a=args.action;
+        if(a.op==="list") return window.histories;
+        if(a.op==="record") {
+          const entry={...a, time:Date.now(),session:tag};
+          window.histories.unshift(entry);
+          return [entry];
+        }
+        if(a.op==="clear") window.histories=[];
+        return [];
       }
       if (command !== "mac_model") return;
       const r = args.request;
@@ -2317,3 +2329,89 @@ for (const shell of ["Bash", "zsh"]) {
     assert.deepEqual(await page.evaluate(()=>window.keys),[0,0]);
   });
 }
+
+test("Mac real terminal history is opt-in, scoped, refill-only and searchable separately from scrollback", async t=>{
+  const page=await macShell(t);
+  const pane=page.locator(".pane.current");
+  const rows=pane.locator(".xterm-rows");
+  await rows.getByText(/dev@private/).first().waitFor();
+  const clock=pane.getByTitle("命令历史",{exact:true});
+  const field=pane.locator(".xterm-helper-textarea");
+  async function df() {
+    await field.focus();
+    await page.keyboard.insertText("df -h /");
+    await page.waitForFunction(()=>document.querySelector(".xterm-rows").innerText.trim().endsWith("df -h /"));
+    await page.keyboard.press("Enter");
+    await page.evaluate(()=>window.finishStep(0,"AVAILABLE 92G"));
+    await page.waitForFunction(()=>document.querySelector(".xterm-rows").innerText.trim().endsWith("~ %"));
+  }
+  await df();
+  assert.equal(await page.evaluate(()=>window.histories.length),0);
+  await clock.click();
+  await pane.getByText("启用本次历史").click();
+  await pane.getByText(/zsh · 历史/).waitFor();
+  await page.keyboard.press("Escape");
+  await df();
+  await page.waitForFunction(()=>window.histories.length===1);
+  await field.focus();
+  const before=await page.evaluate(()=>window.keys.length);
+  await page.keyboard.press("Meta+f");
+  const search=pane.getByLabel("搜索终端内容");
+  await search.fill("available");
+  await pane.locator(".live-find small").getByText(/\/2$/).waitFor();
+  await search.press("Enter");
+  await search.press("Shift+Enter");
+  await search.fill("no-real-lines");
+  await pane.locator(".live-find").getByText("无匹配").waitFor();
+  await search.press("Escape");
+  await clock.click();
+  await pane.getByText("这台主机",{exact:true}).click();
+  await pane.getByLabel("搜索历史命令").fill("df -h");
+  await pane.getByLabel("填入终端").click();
+  await page.waitForFunction(n=>window.keys.length>n,before);
+  assert.deepEqual(await page.evaluate(n=>window.keys.slice(n),before),["\x1b[200~df -h /\x1b[201~"]);
+  await clock.click();
+  await pane.getByText("这台主机",{exact:true}).click();
+  await pane.getByTitle("清空这台主机的本机记录").click();
+  await pane.getByText("确认清空",{exact:true}).click();
+  await pane.getByText("这台主机还没有本机记录").waitFor();
+  assert.equal(await page.evaluate(()=>window.asks.length),0);
+});
+
+test("Mac links a reviewed conclusion to one question, never to ordinary history or a changed model", async t=>{
+  const page=await macShell(t);
+  const pane=page.locator(".pane.current");
+  const ask=pane.getByLabel("向 AI 提问",{exact:true});
+  await pane.locator(".xterm-rows").getByText(/dev@private/).first().waitFor();
+  await pane.locator(".xterm-helper-textarea").focus();
+  await page.keyboard.insertText("根目录");
+  await ask.press("Enter");
+  await pane.getByText("执行并解读").waitFor();
+  await page.keyboard.press("Enter");
+  await ask.waitFor({state:"detached"});
+  await page.evaluate(()=>window.finishStep(0,"root-volume 67Gi unused"));
+  await pane.getByRole("note").getByText(/根分区还剩/).waitFor();
+  await page.keyboard.press("Escape");
+  await page.keyboard.insertText("够放 80G 的备份吗");
+  const quote=pane.getByText("引用刚才的结论");
+  await quote.click();
+  await pane.getByText("已引用 · 移除").click();
+  await quote.click();
+  await ask.press("Enter");
+  await page.waitForFunction(()=>window.asks.length===2);
+  const q=await page.evaluate(()=>window.asks[1]);
+  assert.equal(q.quote.revision,"v1");
+  assert.ok(q.quote.at>0);
+  assert.match(q.quote.text,/67 GiB/);
+  assert.doesNotMatch(JSON.stringify(q),/root-volume/);
+  await page.keyboard.press("Escape");
+  await page.keyboard.insertText("继续");
+  await ask.press("Enter");
+  await page.waitForFunction(()=>window.asks.length===3);
+  assert.doesNotMatch(JSON.stringify(await page.evaluate(()=>window.asks[2])),/67 GiB|quote/);
+  await page.evaluate(()=>window.announce());
+  await ask.waitFor({state:"detached"});
+  await page.keyboard.press("Meta+i");
+  await ask.waitFor();
+  assert.equal(await quote.count(),0);
+});

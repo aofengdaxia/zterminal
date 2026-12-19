@@ -187,6 +187,25 @@ fn automatic_diagnostics_require_explicit_consent_for_this_revision() {
     assert!(saved.authorize(true, &[], Some("two")).is_err());
     assert!(saved.authorize(true, &[], Some("one")).is_ok());
     assert!(INSTRUCTION.contains("followUp"));
+    let quote = |text: &str, version: &str| Quote {
+        at: 5,
+        revision: version.into(),
+        text: text.into(),
+    };
+    let msg = saved
+        .quote(quote("剩余 67 GiB", "one"), false, 30, "够放 80G 吗".into())
+        .unwrap();
+    assert!(msg.contains("67 GiB") && msg.ends_with("够放 80G 吗"));
+    for (value, automatic, now) in [
+        (quote("67", "one"), true, 30),
+        (quote("67", "one"), false, 900_006),
+        (quote("67", "two"), false, 30),
+        (quote("fixture", "one"), false, 30),
+        (quote("abc\nxyz", "one"), false, 30),
+        (quote("token=test", "one"), false, 30),
+    ] {
+        assert!(saved.quote(value, automatic, now, "test".into()).is_err());
+    }
 }
 
 #[tokio::test]

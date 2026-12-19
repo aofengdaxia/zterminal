@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { History } from "lucide-react";
-import type { SavedHost } from "./owner";
+import { macHostsSupported, type SavedHost } from "./owner";
 import type { Completed } from "./bashPrompt";
 import { CommandHistory } from "./preview/CommandHistory";
 import { historyLimit, type CommandRecord } from "./preview/model";
@@ -12,6 +12,8 @@ const changed = new EventTarget();
 const unavailable = "无法读写本机历史，请检查数据目录和文件完整性";
 
 export function useLiveHistory(host: SavedHost | null) {
+  const mac = macHostsSupported();
+  const target = mac && host ? {host_id: host.id, revision: host.revision} : host;
   const [visible, open] = useState(false);
   const [records, list] = useState<CommandRecord[]>([]);
   const [shell, remember] = useState<ShellEntry[]>([]);
@@ -30,7 +32,7 @@ export function useLiveHistory(host: SavedHost | null) {
     async function refresh() {
       const version = ++latest;
       try {
-        const entries = await invoke<Entry[]>("terminal_history", { action: { op: "list", host } });
+        const entries = await invoke<Entry[]>("terminal_history", { action: { op: "list", host: target } });
         if (closed || version !== latest) return;
         list(entries.map((r) => ({ ...r, source: "manual", failed: r.code !== 0 })));
       } catch {
@@ -45,6 +47,13 @@ export function useLiveHistory(host: SavedHost | null) {
     };
   }, [host, visible]);
 
+  useEffect(() => {
+    function cleared(e: Event) {
+      if ((e as CustomEvent).detail === host?.id) remember([]);
+    }
+    changed.addEventListener("cleared", cleared);
+    return () => changed.removeEventListener("cleared", cleared);
+  }, [host]);
   function begin(tag: string | null, localId?: number) {
     generation.current++;
     markFailure(false);
@@ -68,6 +77,7 @@ export function useLiveHistory(host: SavedHost | null) {
     }
   }
   async function record(id: number, tag: string, { index, ...entry }: Completed) {
+    if (current.current !== tag) return;
     const run = generation.current;
     try {
       const [saved] = await invoke<Entry[]>("terminal_history", { action: { op: "record", id, ...entry } });
@@ -82,7 +92,7 @@ export function useLiveHistory(host: SavedHost | null) {
     }
   }
 
-  function button(name: string, fill: (text: string) => boolean, focus: () => void, integrated: boolean) {
+  function button(name: string, fill: (text: string) => boolean, focus: () => void, integrated: boolean, newBash?: () => void) {
     function close() {
       open(false);
       focus();
@@ -90,18 +100,20 @@ export function useLiveHistory(host: SavedHost | null) {
     return visible ? (
       <CommandHistory
         sessionId={session} hostName={name} records={records} persistent
-        live={{ entries: shell, notice: notice || (writeFailed ? unavailable : session ? "" : "本次未启用 Bash 历史，可查看以往记录"),
-          enable: integrated && local.current && !enabling ? enableLocal : undefined }}
+        live={{ entries: shell, notice: notice || (writeFailed ? unavailable : session ? "" : newBash ? "需 Bash 4.4+，新标签不影响当前会话" : "本次未启用历史，可查看以往记录"),
+          enable: integrated && local.current && !enabling ? enableLocal : newBash ? () => { close(); newBash(); } : undefined,
+          enableLabel: newBash ? "新开 Bash 历史标签" : undefined }}
         shell={[]} hasDraft={false} onClose={close}
         onFill={(command) => {
           if (fill(command)) close();
-          else report("请先回到空白的 Bash 提示符，再填入命令");
+          else report("请先回到支持粘贴的空白提示符，再填入命令");
         }}
         clear={async () => {
           try {
-            await invoke("terminal_history", { action: { op: "clear", host } });
+            await invoke("terminal_history", { action: { op: "clear", host: target } });
             report("");
             markFailure(false);
+            changed.dispatchEvent(new CustomEvent("cleared", {detail: host?.id}));
             changed.dispatchEvent(new Event("update"));
             return true;
           } catch { return false; }
@@ -112,5 +124,5 @@ export function useLiveHistory(host: SavedHost | null) {
         aria-haspopup="dialog" onClick={() => { report(""); open(true); }}><History /></button>
     );
   }
-  return { begin, record, button, visible, enabled: !!session, recording: () => !!current.current };
+  return { begin, enableLocal, record, button, visible, enabled: !!session, recording: () => !!current.current };
 }

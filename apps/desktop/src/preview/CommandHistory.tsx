@@ -40,7 +40,7 @@ export type HistoryContext = {
 };
 type Props = HistoryContext & {
   shell: string[];
-  live?: { entries: { command: string; index: number }[]; notice: string; enable?: () => void };
+  live?: { entries: { command: string; index: number }[]; notice: string; enable?: () => void; enableLabel?: string };
   hasDraft: boolean;
   onFill: (command: string) => void;
   onClose: () => void;
@@ -299,13 +299,13 @@ export function CommandHistory({
               ? "无法清除本机存储，请检查存储权限"
               : live?.notice ? live.notice
               : !local
-                ? live ? "本次 Bash 新增的已筛选记录，未读取旧历史文件" : "模拟 Shell 的 history，未导入本机记录"
+                ? live ? "本次 Shell 新增的已筛选记录，未读取旧历史文件" : "模拟 Shell 的 history，未导入本机记录"
                 : persistent
                   ? "本机记录 · 每台主机保留 " + historyLimit + " 条"
                   : "仅本次打开期间保留"}
           </span>
           {scope === "session" && live?.enable && (
-            <button onClick={live.enable}>启用本次历史</button>
+            <button onClick={live.enable}>{live.enableLabel ?? "启用本次历史"}</button>
           )}
           {scope === "host" && records.length > 0 && (
             <button title="清空这台主机的本机记录" onClick={() => request({ type: "clear" })}>

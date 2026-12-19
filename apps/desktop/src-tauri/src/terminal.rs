@@ -1,6 +1,6 @@
 //! Only the packaged main window may start or drive a real shell.
 //! PTY bytes go to xterm. Optional diagnostics use bounded categories only.
-#[cfg(target_os = "linux")]
+#[cfg(unix)]
 pub mod history;
 #[cfg(target_os = "linux")]
 mod linux;
@@ -22,7 +22,9 @@ use tokio::sync::{mpsc, oneshot};
 use zterminal_protocol::terminal::{Event, Input, Size};
 
 struct Session {
-    #[cfg(target_os = "linux")]
+    #[cfg(target_os = "macos")]
+    target: Option<Target>,
+    #[cfg(unix)]
     recording: Option<history::Recording>,
     input: mpsc::Sender<Input>,
     output: Arc<tokio::sync::Mutex<mpsc::Receiver<Event>>>,
@@ -60,9 +62,14 @@ pub async fn open_terminal(
     target: Option<Target>,
     size: Size,
     compatible: Option<bool>,
+    history_shell: Option<bool>,
 ) -> Result<Opened, String> {
     packaged(&window)?;
     let compatible = compatible.unwrap_or(false);
+    let history_shell = history_shell.unwrap_or(false);
+    if history_shell && (!cfg!(target_os = "macos") || target.is_none()) {
+        return Err("invalid_frame".into());
+    }
     if !size.valid() || (compatible && (!cfg!(target_os = "macos") || target.is_none())) {
         return Err("invalid_frame".into());
     }
@@ -78,8 +85,8 @@ pub async fn open_terminal(
     let (bash, tag) = {
         use ring::rand::{SecureRandom, SystemRandom};
         // Local zsh always reports coarse context. SSH runs the fixed Bash
-        // launcher only if the saved model explicitly opts into diagnostics.
-        if target.is_none() || quick::model::bridge::diagnostics(&window) {
+        // launcher for explicit history tabs or opted-in diagnostics.
+        if target.is_none() || history_shell || quick::model::bridge::diagnostics(&window) {
             let mut marker = [0; 16];
             SystemRandom::new()
                 .fill(&mut marker)
@@ -112,6 +119,15 @@ pub async fn open_terminal(
         live.insert(
             id,
             Session {
+                #[cfg(target_os = "macos")]
+                target: target.as_ref().map(|t| Target {
+                    host_id: t.host_id.clone(),
+                    revision: t.revision.clone(),
+                }),
+                #[cfg(target_os = "macos")]
+                recording: tag
+                    .clone()
+                    .map(|tag| history::Recording::new(String::new(), tag, false)),
                 #[cfg(target_os = "linux")]
                 recording: tag
                     .clone()

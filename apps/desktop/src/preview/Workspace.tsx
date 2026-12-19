@@ -1,5 +1,5 @@
 import { liveDatabases } from "../database/client";
-import { newTabShortcut } from "../newTabShortcut";
+import { findShortcut, newTabShortcut } from "../newTabShortcut";
 import { useEffect, useRef, useState } from "react";
 import {
   ArrowUpRight,
@@ -267,6 +267,9 @@ export function TabStrip({
               <ToolButton key={kind} kind={kind} open={openTool} />
             ))}
             <hr />
+            {active.kind === "shell" && (
+              <button onClick={search}><Search />搜索终端<kbd>{findShortcut.label}</kbd></button>
+            )}
             {active.kind === "terminal" && (
               <>
                 <button onClick={search}>

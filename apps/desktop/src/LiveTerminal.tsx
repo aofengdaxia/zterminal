@@ -4,9 +4,10 @@ import { trackOutput, type Origin, type OutputExcerpt } from "./explainOutput";
 import { OutputNote } from "./AssistantExplanation";
 import { attachOutputColors } from "./outputColors";
 import { monitorShell } from "./terminalContext";
-import { modelRequest } from "./liveModel";
+import { modelRequest, type Conclusion } from "./liveModel";
 import { singleLine } from "./inlineReply";
 import { invoke } from "@tauri-apps/api/core";
+import { TerminalFind } from "./TerminalFind";
 import { FitAddon } from "@xterm/addon-fit";
 import { Terminal } from "@xterm/xterm";
 import { BookOpenText, GripVertical, RefreshCw, Sparkles, Unplug } from "lucide-react";
@@ -30,10 +31,14 @@ type Props = {
   focus: number;
   begin: BeginDrag;
   tabId: string;
+  historyShell?: boolean;
+  newBash: () => void;
+  search: boolean;
+  closeSearch: () => void;
   settings: () => void;
 };
 
-export default function LiveTerminal({ target, fontSize, focus, begin, tabId, settings }: Props) {
+export default function LiveTerminal({ target, fontSize, focus, begin, tabId, settings, historyShell, newBash, search, closeSearch }: Props) {
   const screen = useRef<HTMLDivElement>(null);
   const view = useRef<{ term: Terminal; fit: () => void; fill: (text: string) => boolean; canSuggest: () => boolean; suggest: (text: string, run: boolean, followUp: boolean, origin?: Origin) => boolean; output?: ReturnType<typeof trackOutput>; context: () => string; explainOutput: () => void; stop: () => void } | null>(null);
   const [attempt, retry] = useState<{ compatible: boolean; previous?: string }>({ compatible: false });
@@ -44,7 +49,17 @@ export default function LiveTerminal({ target, fontSize, focus, begin, tabId, se
   const [connected, connect] = useState(false);
   const assistant = macHostsSupported();
   const [asking, ask] = useState<Ask & { output?: OutputExcerpt }>();
+  const [conclusion, remember] = useState<Conclusion>();
+  const [modelGeneration, resetModel] = useState(0);
   const note = asking?.output;
+  useEffect(() => {
+    if (note) remember(undefined);
+  }, [note]);
+  useEffect(() => {
+    if (!conclusion) return;
+    const timer = window.setTimeout(() => remember(undefined), Math.max(0, conclusion.at + 900000 - Date.now()));
+    return () => window.clearTimeout(timer);
+  }, [conclusion]);
   const editor = note ? undefined : asking;
   const askingNow = useRef(asking);
   askingNow.current = asking;
@@ -53,7 +68,7 @@ export default function LiveTerminal({ target, fontSize, focus, begin, tabId, se
   const [disconnecting, confirm] = useState(false);
   const history = useLiveHistory(target);
   const browsing = useRef(false);
-  browsing.current = history.visible;
+  browsing.current = history.visible || search;
   const p = target?.profile;
   const name = p ? [p.alias, p.login + "@" + p.address + ":" + p.port].join(" · ")
     : "本机 · " + localShell();
@@ -114,7 +129,7 @@ export default function LiveTerminal({ target, fontSize, focus, begin, tabId, se
         setDiagnosing(!!diagnostics);
       } catch { /* A missing profile must never prevent normal shell use. */ }
     };
-    const changed = () => { output?.forget(); ask(undefined); void readPolicy(); };
+    const changed = () => { remember(undefined); resetModel(g => g+1); output?.forget(); ask(undefined); void readPolicy(); };
     if (assistant) window.addEventListener("zt-model-saved", changed);
     const pending: Input[] = [];
     const encoder = new TextEncoder();
@@ -160,13 +175,21 @@ export default function LiveTerminal({ target, fontSize, focus, begin, tabId, se
     }
     view.current = {
       term, fit, canSuggest, explainOutput, output,
-      fill: (text) => ready && !writing && !pending.length && !!prompt?.fill(text),
+      fill: (text) => {
+        if (!assistant) return ready && !writing && !pending.length && !!prompt?.fill(text);
+        if (inFlight.current || !canSuggest() || !singleLine(text) || askingNow.current ||
+            !node.closest(".pane.current")) return false;
+        inserting = true;
+        try { term.paste(text); } finally { inserting = false; }
+        return true;
+      },
       context: () => monitor?.context() ?? (target ? "SSH · 系统未知" : "本机 · macos · zsh"),
       suggest(command, run, followUp, origin) {
         if (!canSuggest() || !singleLine(command) || !node.closest(".pane.current")) return false;
         if (run) {
           // One user Enter, one frame, no replay. Never use this path in a
           // response callback, on a PTY event, or after the prompt changes.
+          if (history.recording()) monitor?.submitted();
           const linked = output?.begin(origin);
           // A question-linked explanation replaces the optional diagnostic
           // follow-up. One accepted command should cause only one request.
@@ -232,6 +255,7 @@ export default function LiveTerminal({ target, fontSize, focus, begin, tabId, se
       connect(false);
       confirm(false);
       ended(true);
+      remember(undefined);
       ask(undefined);
     }
     async function flush() {
@@ -285,6 +309,7 @@ export default function LiveTerminal({ target, fontSize, focus, begin, tabId, se
         if (initial !== undefined) { output?.reset(); monitor?.reset(); ask({ initial }); return; }
       }
       if (s === "\r" && !askingNow.current && node.contains(document.activeElement)) {
+        if (history.recording()) monitor?.submitted();
         const linked = output?.begin();
         if (diagnostics && !linked) monitor?.arm();
         else monitor?.reset();
@@ -348,6 +373,7 @@ export default function LiveTerminal({ target, fontSize, focus, begin, tabId, se
         measure(`${size.cols} × ${size.rows}`);
         const opened = await invoke<{ id: number; tag: string | null }>("open_terminal", {
           target: target && { host_id: target.id, revision: target.revision },
+          ...(historyShell && {historyShell: true}),
           ...(attempt.compatible && { compatible: true }),
           size,
         });
@@ -355,6 +381,7 @@ export default function LiveTerminal({ target, fontSize, focus, begin, tabId, se
         if (closed) return release();
         const tag = opened.tag;
         if (assistant && tag) {
+          history.begin(tag, opened.id);
           monitor = monitorShell(term, tag, !!target, (question, intent) => {
             if (!diagnostics || closed || !ready || askingNow.current || awaitingEcho ||
                 !node.contains(document.activeElement) || !node.closest(".pane.current")) return;
@@ -362,7 +389,8 @@ export default function LiveTerminal({ target, fontSize, focus, begin, tabId, se
           }, (type, code) => {
             inFlight.current = type === "C";
             output?.event(type, code);
-          });
+            if (type === "D") detect(true);
+          }, entry => completed.push(entry));
           void readPolicy();
         } else if (tag) {
           history.begin(tag, target ? undefined : opened.id);
@@ -383,6 +411,7 @@ export default function LiveTerminal({ target, fontSize, focus, begin, tabId, se
               display(null);
               ready = true;
               connect(true);
+              if (assistant && historyShell && tag) void history.enableLocal();
               term.options.disableStdin = false;
               show("已连接");
               fit();
@@ -426,7 +455,7 @@ export default function LiveTerminal({ target, fontSize, focus, begin, tabId, se
       clearOutput?.();
       term.dispose();
     };
-  }, [target, attempt, assistant]);
+  }, [target, attempt, assistant, historyShell]);
 
   useLayoutEffect(() => {
     if (!view.current) return;
@@ -436,9 +465,9 @@ export default function LiveTerminal({ target, fontSize, focus, begin, tabId, se
 
   useLayoutEffect(() => {
     if (!view.current) return;
-    if (focus >= 0 && !history.visible && !notice && !done && !editor) view.current.term.focus();
+    if (focus >= 0 && !search && !history.visible && !notice && !done && !editor) view.current.term.focus();
     else view.current.term.blur();
-  }, [fontSize, focus, attempt, history.visible, notice, done, asking]);
+  }, [fontSize, focus, search, attempt, history.visible, notice, done, asking]);
 
   const label = notice && !notice.code ? phases[notice.phase] : status;
   function reconnect(compatible = attempt.compatible, previous = attempt.previous) {
@@ -451,16 +480,18 @@ export default function LiveTerminal({ target, fontSize, focus, begin, tabId, se
         onClick={note ? () => ask(undefined) : undefined} />
       {notice && <ConnectionStatus key={notice.phase} notice={notice} name={name}
         attempt={attempt} cancel={() => view.current?.stop()} retry={reconnect} />}
-      {terminalSupported() && history.button(name, (text) => view.current?.fill(text) ?? false,
-        () => view.current?.term.focus(), connected && integrated)}
-      {connected && !editor && (note || focus >= 0) && view.current?.output &&
-        <OutputNote term={view.current.term} output={note} settings={settings}
+      {search && view.current && <TerminalFind key={tabId + attempt.compatible} term={view.current.term} close={closeSearch} />}
+      {!search && !editor && (terminalSupported() || assistant) && history.button(name, (text) => view.current?.fill(text) ?? false,
+        () => view.current?.term.focus(), connected && integrated,
+        assistant && connected && target && !integrated && !historyShell ? newBash : undefined)}
+      {connected && !editor && !search && (note || focus >= 0) && view.current?.output &&
+        <OutputNote remember={remember} term={view.current.term} output={note} settings={settings}
           locate={note ? view.current.output.actionPosition : view.current.output.hintPosition}
           explain={view.current.explainOutput} close={() => ask(undefined)} />}
-      {assistant && connected && <LiveAssistant open={editor} term={view.current?.term} canSuggest={view.current?.canSuggest} focused={focus >= 0}
+      {assistant && connected && <LiveAssistant key={modelGeneration} conclusion={conclusion} open={editor} term={view.current?.term} canSuggest={view.current?.canSuggest} focused={focus >= 0}
         close={() => ask(undefined)} settings={settings}
         context={view.current?.context}
-        forgetOrigin={() => view.current?.output?.forget()}
+        forgetOrigin={() => {remember(undefined); view.current?.output?.forget();}}
         insert={(command, run, followUp, origin) => view.current?.suggest(command, run, followUp, origin) ?? false} />}
       {disconnecting && <div className="live-disconnect" role="dialog" aria-label="确认断开">
         <span>断开与 {name} 的连接？{target ? "远端作业可能继续运行，结果需要核对。" : "前台程序可能被中断。"}重连会新建会话。</span>
@@ -473,7 +504,7 @@ export default function LiveTerminal({ target, fontSize, focus, begin, tabId, se
         <GripVertical />
         <strong>{attempt.compatible ? "SSH · 兼容" : p ? "SSH" : "PTY"}</strong>
         <span title={name}>{name}</span>
-        {connected && integrated && <small>{history.enabled ? "Bash · 历史" : "Bash · 高亮"}</small>}
+        {connected && integrated && <small>{(target ? "Bash" : localShell()) + (history.enabled ? " · 历史" : " · 高亮")}</small>}
         <small>{dimensions}</small>
         <span role="status" data-ended={done} data-pending={!!notice && !notice.code} title={label}>{label}</span>
         {assistant && connected && !asking && <button className="live-explain" aria-label="解读输出"

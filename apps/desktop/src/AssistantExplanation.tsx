@@ -1,9 +1,9 @@
-import { useEffect, useLayoutEffect, useRef, useState } from "react";
+import { useEffect, useEffectEvent, useLayoutEffect, useRef, useState } from "react";
 import { BookOpenText, LoaderCircle, X } from "lucide-react";
-import { modelError, modelRequest } from "./liveModel";
+import { modelError, modelRequest, type Conclusion } from "./liveModel";
 import type { Terminal } from "@xterm/xterm";
 import { emptyPrompt } from "./echoPrompt";
-import { privateText, type Origin, type OutputExcerpt, type trackOutput } from "./explainOutput";
+import { privateText, questionForExplanation, type Origin, type OutputExcerpt, type trackOutput } from "./explainOutput";
 
 export function Thinking({ label }: { label: string }) {
   const [seconds, elapsed] = useState(0);
@@ -37,9 +37,9 @@ type Locate = ReturnType<typeof trackOutput>["actionPosition"];
 
 // The hint, progress indicator and answer use the same comment and anchor.
 // Keep all three outside xterm, including when a full line needs extra room.
-export function OutputNote({ term, locate, output, close, settings, explain }: {
+export function OutputNote({ term, locate, output, close, settings, explain, remember }: {
   term: Terminal; locate: Locate; output?: OutputExcerpt; close: () => void;
-  settings: () => void; explain: () => void;
+  settings: () => void; explain: () => void; remember: (value: Conclusion) => void;
 }) {
   const note = useRef<HTMLDivElement>(null);
   useLayoutEffect(() => {
@@ -130,7 +130,7 @@ export function OutputNote({ term, locate, output, close, settings, explain }: {
     }}>
     <div className="ai-comment" aria-live="polite">
       {output.localAnswer ? <OutputAnswer text={output.localAnswer} /> : output.text
-        ? <AssistantExplanation target="output" text={output.text} exitCode={output.exitCode} origin={output.origin} restore={output.restore} settings={settings} />
+        ? <AssistantExplanation remember={remember} target="output" text={output.text} exitCode={output.exitCode} origin={output.origin} restore={output.restore} settings={settings} />
         : <div className="ai-detail" role="status">{output.note}</div>}
     </div>
     <button onMouseDown={e => e.preventDefault()} onClick={close} title="收起解读 (Esc)" aria-label="收起解读"><X /></button>
@@ -152,6 +152,7 @@ function OutputAnswer({ text }: { text: string }) {
 }
 
 type Props = {
+  remember?: (value: Conclusion) => void;
   target: "command" | "output";
   text: string;
   revision?: string;
@@ -163,10 +164,17 @@ type Props = {
 
 // Explanation text never passes through the executable suggestion parser,
 // enters recent turns, or replaces the current command.
-export function AssistantExplanation({ target, text, revision, origin, exitCode, restore, settings }: Props) {
+export function AssistantExplanation({ target, text, revision, origin, exitCode, restore, settings, remember }: Props) {
   const question = origin?.question;
   const command = target === "output" ? origin?.command : undefined;
   const version = origin?.revision ?? revision;
+  const offer = useEffectEvent((answer: string, revision?: string) => {
+    if (target !== "output" || !revision || !remember || privateText(answer)) return;
+    // Quote only the short, masked conclusion, never restored IPs or raw output.
+    const line = answer.split(/\n|(?<=[。！？])/,1)[0].slice(0,240);
+    const text = questionForExplanation("", line);
+    if (text) remember({text, revision, at: Date.now()});
+  });
   const [answer, display] = useState("");
   const [error, fail] = useState("");
   useEffect(() => {
@@ -187,6 +195,7 @@ export function AssistantExplanation({ target, text, revision, origin, exitCode,
         if (!live) return;
         if (reply.kind !== "explanation" || !reply.text.trim()) throw "model_response";
         display(reply.text.trim());
+        offer(reply.text.trim(), reply.revision ?? version);
       } catch (reason) {
         if (live) fail(modelError(reason));
       }

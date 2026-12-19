@@ -1,6 +1,6 @@
 import { LiveDatabase } from "./database/LiveDatabase";
 import { PaneCloseScope, useCloseGuard } from "./CloseGuard";
-import { newTabShortcut } from "./newTabShortcut";
+import { findShortcut, newTabShortcut } from "./newTabShortcut";
 import { liveDatabases } from "./database/client";
 import { lazy, Suspense, useEffect, useRef, useState } from "react";
 import { TaskWorkspace } from "./OwnerTasks";
@@ -138,8 +138,8 @@ export function App() {
     find(undefined);
     close();
   }
-  function openShell(host: SavedHost | null) {
-    setWorkspace(connectShell(ws, host));
+  function openShell(host: SavedHost | null, historyShell = false) {
+    setWorkspace(connectShell(ws, host, historyShell));
     find(undefined);
     close();
   }
@@ -298,7 +298,15 @@ export function App() {
   }, [dialog, guard.prompt]);
   useEffect(() => {
     function keys(e: KeyboardEvent) {
-      if (dialog || guard.prompt || e.isComposing || active.kind === "shell") return;
+      if (dialog || guard.prompt || e.isComposing) return;
+      if (active.kind === "shell") {
+        if (findShortcut.matches(e) && !document.querySelector('.pane.current [role="dialog"],.pane.current .ai-prompt')) {
+          e.preventDefault();
+          e.stopPropagation();
+          find(active.id);
+        }
+        return;
+      }
       if (e.key === "Escape") {
         if (search) find(undefined);
         else if (zoom) setZoom(false);
@@ -320,8 +328,9 @@ export function App() {
         find(active.id);
       }
     }
-    window.addEventListener("keydown", keys);
-    return () => window.removeEventListener("keydown", keys);
+    const capture = active.kind === "shell";
+    window.addEventListener("keydown", keys, capture);
+    return () => window.removeEventListener("keydown", keys, capture);
   }, [dialog, guard.prompt, active, search, zoom, demo.sessions]);
 
   function page(tab: Tab) {
@@ -329,7 +338,8 @@ export function App() {
     if (tab.kind === "sftp") return <RemoteFiles host={tab.target} tasks={() => openTool("tasks")} />;
     if (tab.kind === "shell") return (
       <Suspense fallback={<p role="status">正在加载终端…</p>}>
-        <LiveTerminal target={tab.target} fontSize={fontSize} settings={() => openTool("settings")}
+        <LiveTerminal target={tab.target} historyShell={tab.historyShell} newBash={() => openShell(tab.target,true)}
+          search={search === id} closeSearch={() => { find(undefined); refocus(); }} fontSize={fontSize} settings={() => openTool("settings")}
           focus={active.id === id && !dialog && !guard.prompt ? focus : -1} begin={begin} tabId={id} />
       </Suspense>
     );
