@@ -5,6 +5,8 @@ mod close;
 mod database;
 #[cfg(any(target_os = "linux", target_os = "macos"))]
 mod file_drop;
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+mod health;
 #[cfg(target_os = "linux")]
 mod owner;
 mod terminal;
@@ -105,6 +107,7 @@ fn main() {
             terminal::terminal_input,
             terminal::terminal_read,
             terminal::history::terminal_history,
+            health::desktop_health,
             terminal::close_terminal,
             owner::files::desktop_transfer,
             file_drop::watch_drops,
@@ -131,6 +134,7 @@ fn main() {
             terminal::terminal_read,
             terminal::close_terminal,
             terminal::history::terminal_history,
+            health::desktop_health,
             terminal::quick::model::bridge::mac_model,
             terminal::quick::bridge::mac_hosts,
             terminal::quick::bridge::mac_open_files,

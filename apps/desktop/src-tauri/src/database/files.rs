@@ -231,7 +231,7 @@ pub async fn import(w: &WebviewWindow, db: &mut Db, table: &Table, details: &str
 
 // Only trusted, absolute install locations. Do not invoke a shell or look up
 // user-supplied executables in the working directory or PATH.
-fn tool(name: &str) -> Result<PathBuf> {
+pub(super) fn tool(name: &str) -> Result<PathBuf> {
     let mut roots = Vec::new();
     #[cfg(test)]
     if let Some(path) = std::env::var_os("ZT_DB_FIXTURES") {
@@ -255,7 +255,11 @@ fn tool(name: &str) -> Result<PathBuf> {
     roots
         .into_iter()
         .map(|dir| dir.join(name))
-        .find(|path| path.is_file())
+        .find(|path| {
+            use std::os::unix::fs::PermissionsExt;
+            path.metadata()
+                .is_ok_and(|m| m.is_file() && m.permissions().mode() & 0o111 != 0)
+        })
         .ok_or_else(|| {
             let package = if name.starts_with("pg_") {
                 "libpq"

@@ -613,7 +613,7 @@ export function App() {
         </Modal>
       )}
       {dialog?.type === "diagnostics" && (
-        <Modal title="本机服务" close={close}>
+        <Modal title={live ? "本机自检" : "本机服务"} close={close}>
           <Diagnostics />
         </Modal>
       )}

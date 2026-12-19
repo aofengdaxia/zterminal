@@ -34,6 +34,8 @@ import {
   type Task,
   type Draft,
 } from "./model";
+import { Health } from "../Health";
+import { localShell, localTerminalSupported } from "../owner";
 import { readStatus, type Diagnostic } from "../service";
 const Console = lazy(() => import("../Console"));
 
@@ -519,6 +521,11 @@ export function NewHost({ add, hosts }: { add: (host: Host) => void; hosts: Host
 }
 
 export function Diagnostics() {
+  if (localTerminalSupported() && localShell() !== "PowerShell") return <Health />;
+  return <VersionInfo />;
+}
+
+function VersionInfo() {
   const [info, setInfo] = useState<Diagnostic>({ state: "checking", detail: "正在检查本机服务…" });
   const [attempt, reload] = useState(0);
   useEffect(() => {

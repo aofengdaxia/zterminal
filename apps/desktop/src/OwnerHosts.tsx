@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from "react";
 import { ArrowLeft, FolderClosed, KeyRound, Pencil, Plus, RefreshCw, Search, Server, SquareTerminal, Trash2, UserCheck } from "lucide-react";
 import { macHosts, macHostsSupported, manage, message, localTerminalSupported, type SavedHost, type Profile } from "./owner";
+import { Health } from "./Health";
 import { OwnerAudit } from "./OwnerAudit";
 import { OwnerAccess } from "./OwnerAccess";
 import "./owner.css";
@@ -230,6 +231,10 @@ export function OwnerHosts({ files, openShell, openFiles }: Props) {
       {!draft && !mac && items && <button className="audit-link" disabled={!!busy} onClick={() => showAudit(true)}>审计记录</button>}
       {busy && <p role="status">{busy}</p>}
       {error && <p role="alert">{error}</p>}
+      {live && !mac && !items && !busy && error && <details>
+        <summary>本机自检与配置帮助</summary>
+        <Health retry={() => void refresh()} />
+      </details>}
       {notice && <p role="status" className="success">{notice}</p>}
     </section>
   );

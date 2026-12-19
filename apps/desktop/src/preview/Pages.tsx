@@ -51,10 +51,10 @@ export function Preferences({
           </select>
         </div>
         <div className="preference">
-          <span>后台版本</span>
+          <span>{localTerminalSupported() && localShell() !== "PowerShell" ? "连接与备份工具" : "后台版本"}</span>
           <button className="secondary" onClick={diagnose}>
             <Server />
-            本机服务
+            {localTerminalSupported() && localShell() !== "PowerShell" ? "本机自检" : "本机服务"}
           </button>
         </div>
       </div>

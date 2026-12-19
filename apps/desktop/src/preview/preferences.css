@@ -376,3 +376,10 @@
 .model-diagnostics { display: flex; align-items: flex-start; gap: 9px; font-size: 13px; cursor: pointer; }
 .model-diagnostics input { margin: 2px 0 0; accent-color: var(--accent); width: 15px; height: 15px; flex: none; }
 .model-diagnostics small { display: block; color: var(--sub); font-size: 12px; margin-top: 4px; line-height: 1.55; }
+
+.desktop-health { max-height: 54vh; overflow: auto; padding: 8px 3px; font-size: 13px; line-height: 1.65; }
+.desktop-health p { margin: 4px 0 10px; overflow-wrap: anywhere; color: #b9bfd0; }
+.desktop-health ol { margin: 5px 0 10px; padding-left: 24px; }
+.desktop-health summary { cursor: pointer; color: #bfaeff; }
+.desktop-health code { white-space: normal; overflow-wrap: anywhere; }
+.desktop-health strong { display: block; color: #e3e3ef; }

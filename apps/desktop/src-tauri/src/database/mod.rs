@@ -1,6 +1,13 @@
 //! Native database sessions are scoped to the packaged window, separate from the AI.
 mod driver;
 mod files;
+
+pub(crate) fn missing_tools() -> Vec<&'static str> {
+    ["pg_dump", "pg_restore", "mysql", "mysqldump"]
+        .into_iter()
+        .filter(|tool| files::tool(tool).is_err())
+        .collect()
+}
 mod native;
 mod profiles;
 mod tables;

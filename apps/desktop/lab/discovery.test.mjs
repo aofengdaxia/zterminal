@@ -2415,3 +2415,34 @@ test("Mac links a reviewed conclusion to one question, never to ordinary history
   await ask.waitFor();
   assert.equal(await quote.count(),0);
 });
+
+test("first-run diagnostics explain missing Linux prerequisites and retry the host list",async t=>{
+  const page=await createPage(t);
+  await page.addInitScript(()=>{
+    Object.defineProperty(navigator,"userAgent",{value:"Linux"});
+    window.isTauri=true;
+    let state=0;
+    window.__TAURI_INTERNALS__={invoke: async cmd=>{
+      if(cmd==="open_terminal")return {id:1,tag:null};
+      if(cmd==="terminal_read")return new Promise(()=>{});
+      if(cmd==="manage_hosts")return state>=4?{kind:"hosts",hosts:[]}:{kind:"error",code:"owner_disabled"};
+      if(cmd==="desktop_health")return {owner:["not_found","identity","locked","ready"][state++]??"ready",missing:["pg_dump","mysql"]};
+    }};
+  });
+  await visit(page,"http://zt.invalid",true);
+  await page.getByTitle("新建标签",{exact:true}).click();
+  await page.getByText("本机自检与配置帮助").click();
+  const info=page.getByLabel("本机自检");
+  await info.getByText("未发现认证服务安装",{exact:true}).waitFor();
+  await info.getByText("查看 Linux 配置步骤").click();
+  await info.getByText(/zterminald --owner-service/).first().waitFor();
+  for(const next of ["账号配置或身份不匹配","认证账号的密钥库已锁定","还没有保存的 SSH 主机"]){
+    await info.getByRole("button",{name:"重新检查"}).click();
+    await page.getByText(next,{exact:true}).waitFor();
+  }
+  await page.keyboard.press("Escape");
+  await page.getByRole("dialog").waitFor({state:"detached"});
+  await menu(page,"设置");
+  await page.getByRole("button",{name:"本机自检"}).click();
+  await page.getByText(/pg_dump、mysql/).waitFor();
+});
