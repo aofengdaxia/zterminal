@@ -296,7 +296,7 @@ function Workbench({ session, disconnect }: { session: Session; disconnect: () =
         </div>
         <div className="db-server-info">
           <span>
-            {engines[profile.engine]} · {profile.tunnel ? "SSH 隧道" : profile.tls ? "TLS" : "直连"}
+            {engines[profile.engine]} · {profile.tunnel ? "SSH 隧道" : profile.custom_ca ? "TLS · 自定义 CA" : profile.tls ? "TLS" : "未加密"}
           </span>
           <small title={sessionName}>{sessionName}</small>
           <label className="db-engine">

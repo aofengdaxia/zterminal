@@ -11,6 +11,7 @@ export type Profile = {
   database: string;
   user: string;
   tls: boolean;
+  custom_ca?: boolean;
   tunnel: { host_id: string; revision: string } | null;
 };
 export type Connection = { id: string; profile: Profile };
@@ -58,6 +59,10 @@ export function request<T = void>(request: Request) {
   return invoke<T>("database_request", { request });
 }
 export function errorText(reason: unknown) {
+  if (reason === "tls_unavailable")
+    return "当前数据库端口不支持 TLS。请核对端口或在服务端开启 TLS，连接已停止。";
+  if (reason === "tls_unknown_issuer")
+    return "TLS 证书颁发机构不受信任。请检查服务器证书链，或使用数据库提供方的 CA 证书。";
   return typeof reason === "string" ? reason : "数据库操作失败，请检查连接后重试。";
 }
 export function closeSession(id: string) {

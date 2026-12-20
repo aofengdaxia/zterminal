@@ -1,5 +1,5 @@
 //! Short-lived connections and the text protocol preserve decimals, dates and BIGINTs.
-use super::{Engine, Result, profiles::Profile};
+use super::{Credentials, Engine, Result, profiles::Profile};
 use futures_util::TryStreamExt;
 use serde::Serialize;
 use sqlx::{
@@ -23,6 +23,54 @@ pub struct Grid {
 pub enum Db {
     Pg(Box<PgConnection>),
     My(Box<MySqlConnection>),
+}
+
+// SQLx reports an explicit refusal as Tls, but a rustls handshake error
+// usually arrives inside Io. Never expose raw alerts, addresses or PEM data.
+fn tls_hint(error: &sqlx::Error) -> Option<&'static str> {
+    use rustls::{AlertDescription, CertificateError as Cert, Error as Tls};
+
+    const HANDSHAKE: &str = "TLS 握手失败。请核对数据库端口、服务器支持的 TLS 版本和证书配置。";
+    let tls = match error {
+        sqlx::Error::Tls(e) => {
+            // Both drivers use this exact static error when the server rejects TLS.
+            if e.to_string() == "server does not support TLS" {
+                return Some("tls_unavailable");
+            }
+            if e.is::<rustls::pki_types::InvalidDnsNameError>() {
+                return Some("TLS 主机名无效。请使用数据库域名或 IP，端口请单独填写。");
+            }
+            match e.downcast_ref::<Tls>() {
+                Some(error) => error,
+                None => return Some(HANDSHAKE),
+            }
+        }
+        sqlx::Error::Io(e) => e.get_ref()?.downcast_ref::<Tls>()?,
+        _ => return None,
+    };
+    Some(match tls {
+        Tls::InvalidCertificate(cert) => match cert {
+            Cert::UnknownIssuer => "tls_unknown_issuer",
+            Cert::NotValidForName | Cert::NotValidForNameContext { .. } => {
+                "TLS 证书与服务器地址不匹配。请填写证书覆盖的数据库域名，使用 IP 时证书须包含该 IP。"
+            }
+            Cert::Expired | Cert::ExpiredContext { .. } => {
+                "TLS 证书已过期。请核对本机时间，并联系管理员更新证书。"
+            }
+            Cert::NotValidYet | Cert::NotValidYetContext { .. } => {
+                "TLS 证书尚未生效。请核对本机时间和证书有效期。"
+            }
+            Cert::Revoked => "TLS 证书已被吊销，请联系管理员更换证书。",
+            _ => "TLS 证书无效。请检查服务器证书链、证书用途及签名。",
+        },
+        Tls::AlertReceived(AlertDescription::CertificateRequired) => {
+            "TLS 服务器要求客户端证书。当前仅支持验证服务器证书，暂不支持双向 TLS。"
+        }
+        Tls::AlertReceived(AlertDescription::ProtocolVersion) => {
+            "TLS 协议版本不兼容。请确认服务器支持 TLS 1.2 或 1.3。"
+        }
+        _ => HANDSHAKE,
+    })
 }
 
 fn db_error(err: sqlx::Error) -> String {
@@ -55,8 +103,8 @@ fn db_error(err: sqlx::Error) -> String {
             .unwrap_or_default();
         return format!("{hint} · SQLSTATE {code}{position}");
     }
-    if matches!(err, sqlx::Error::Tls(_)) {
-        return "TLS 校验失败，请检查证书、主机名和 TLS 设置。".into();
+    if let Some(hint) = tls_hint(&err) {
+        return hint.into();
     }
     "无法连接数据库或读取结果，请检查地址、端口、白名单与 TLS。若执行了写入，请先核对结果。".into()
 }
@@ -109,10 +157,16 @@ fn my_bytes(row: &sqlx::mysql::MySqlRow, i: usize) -> Result<&[u8]> {
 }
 
 impl Db {
-    pub async fn open(p: &Profile, password: &str) -> Result<Self> {
+    pub async fn open(p: &Profile, credentials: &Credentials) -> Result<Self> {
+        credentials.check(p)?;
+        let password = &credentials.password;
         let open = async {
             if p.engine.pg() {
-                PgConnectOptions::new_without_pgpass()
+                let mut options = PgConnectOptions::new_without_pgpass();
+                if let Some(ca) = &credentials.ca_pem {
+                    options = options.ssl_root_cert_from_pem(ca.as_bytes().to_vec());
+                }
+                options
                     .host(&p.host)
                     .port(p.port)
                     .username(&p.user)
@@ -129,7 +183,11 @@ impl Db {
                     .await
                     .map(|c| Self::Pg(Box::new(c)))
             } else {
-                MySqlConnectOptions::new()
+                let mut options = MySqlConnectOptions::new();
+                if let Some(ca) = &credentials.ca_pem {
+                    options = options.ssl_ca_from_pem(ca.as_bytes().to_vec());
+                }
+                options
                     .host(&p.host)
                     .port(p.port)
                     .username(&p.user)
@@ -270,13 +328,13 @@ impl Db {
     }
 }
 
-pub async fn cancel(p: &Profile, password: &str, pid: u64) -> Result<()> {
+pub async fn cancel(p: &Profile, credentials: &Credentials, pid: u64) -> Result<()> {
     let sql = if p.engine.pg() {
         format!("SELECT pg_cancel_backend({pid})")
     } else {
         format!("KILL QUERY {pid}")
     };
-    Db::open(p, password).await?.execute(&sql).await?;
+    Db::open(p, credentials).await?.execute(&sql).await?;
     Ok(())
 }
 

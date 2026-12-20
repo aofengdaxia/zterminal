@@ -2058,11 +2058,12 @@ async function databasePage(t) {
         ready.add(id);
         return {kind:"ready"};
       }
-      if(cmd==="mac_hosts")return {kind:"hosts",hosts:[{id:"local",revision:"rev",profile:{alias:"开发机"}}]};
+      if(cmd==="mac_hosts")return {kind:"hosts",hosts:[{id:"local",revision:"rev",profile:{alias:"开发机",address:"db.example.test"}}]};
       if(cmd==="manuals" && r.op==="list")return [];
       if(cmd!=="database_request")return;
       window.calls.push(r);
-      if(r.op==="list")return [];
+      if(r.op==="list")return window.savedDatabases ?? [];
+      if(["open","connect"].includes(r.op) && window.dbFailure)throw window.dbFailure;
       if(r.op==="connect")return {id:"session-"+(++session),profile:r.profile,catalog};
       if(r.op==="stop")return stop?.("已请求停止。");
       const job=r.job;
@@ -2085,6 +2086,92 @@ async function databasePage(t) {
   await page.locator(".live-footer").getByText("已连接").waitFor();
   return page;
 }
+
+test("database TLS errors keep verification on and offer CA or an explicit SSH route", async (t) => {
+  const page = await databasePage(t);
+  const images = process.env.ZT_DB_SCREENSHOTS;
+  const button = (name) => page.getByRole("button", { name, exact: true });
+  const tls = page.getByLabel("TLS 设置");
+  const error = page.locator(".db-connect [role=alert]");
+  const attempts = () => page.evaluate(() => window.calls.filter((r) => ["open", "connect"].includes(r.op)));
+  const fail = (code) =>
+    page.evaluate((code) => {
+      window.dbFailure = code;
+    }, code);
+  await page.evaluate(() => {
+    window.savedDatabases = [
+      {
+        id: "stored",
+        profile: {
+          name: "报表",
+          host: "db.example.test",
+          engine: "mysql",
+          port: 3306,
+          database: "app",
+          user: "reader",
+          tls: true,
+          tunnel: null,
+        },
+      },
+    ];
+  });
+  await page.getByTitle("新建标签", { exact: true }).click();
+  await button("数据库管理").click();
+  assert.equal(await tls.inputValue(), "verify");
+  await fail("tls_unavailable");
+  await page.getByLabel("用户名").fill("reader");
+  await button("连接数据库").click();
+  await error.getByText(/确认是本机数据库/).waitFor();
+  assert.equal(await tls.inputValue(), "verify");
+  await page.locator(".db-profile strong").getByText("报表").click();
+  await button("复制此连接并调整设置").click();
+  assert.equal(await page.getByLabel("服务器地址").inputValue(), "db.example.test");
+  await button("连接数据库").click();
+  await error.getByText(/当前数据库端口不支持 TLS/).waitFor();
+  assert.equal(await tls.inputValue(), "verify");
+  if (images) await page.screenshot({ path: images + "/tls-ssh.png", animations: "disabled" });
+  await error.getByRole("button", { name: /开发机/ }).click();
+  assert.equal(await page.getByLabel("连接方式").inputValue(), "local");
+  assert.equal(await page.getByLabel(/数据库地址/).inputValue(), "127.0.0.1");
+  assert.equal(await tls.count(), 0);
+  assert.equal((await attempts()).length, 3);
+  await page.getByLabel("连接方式").selectOption("");
+  assert.equal(await tls.inputValue(), "verify");
+  assert.equal(await page.getByLabel("服务器地址").inputValue(), "db.example.test");
+  await button("PostgreSQL").click();
+  await page.getByLabel("服务器地址").fill("pg.example.test");
+  await fail("tls_unknown_issuer");
+  await button("连接数据库").click();
+  await error.getByText(/颁发机构不受信任/).waitFor();
+  if (images) await page.screenshot({ path: images + "/tls-ca.png", animations: "disabled" });
+  await button("使用自定义 CA 证书").click();
+  assert.equal(await tls.inputValue(), "custom");
+  assert.equal((await attempts()).length, 4);
+  await page.setViewportSize({ width: 540, height: 480 });
+  await fail("TLS 证书与服务器地址不匹配。");
+  await button("连接数据库").click();
+  await error.getByText(/服务器地址不匹配/).waitFor();
+  assert.equal(await tls.inputValue(), "custom");
+  const custom = (await attempts()).at(-1);
+  assert.equal(custom.profile.custom_ca, true);
+  assert.equal(custom.profile.tls, true);
+  assert.equal(custom.save, false);
+  assert.ok(!JSON.stringify(custom).match(/password|ca_pem|path/));
+  assert.equal(
+    await page.locator('.db-connect input[type="password"], .db-connect input[type=file]').count(),
+    0,
+  );
+  await tls.selectOption("off");
+  await page.getByText(/连接未加密/).waitFor();
+  await page.getByLabel("连接方式").selectOption("local");
+  await page.getByLabel("连接方式").selectOption("");
+  assert.equal(await tls.inputValue(), "verify");
+  await tls.selectOption("custom");
+  await fail(null);
+  await button("连接数据库").click();
+  await page.getByText(/TLS · 自定义 CA/).waitFor({ state: "attached" });
+  assert.ok((await attempts()).every((a) => a.op === "open" || a.profile.tls));
+});
 
 test("live database connects in the desktop, reviews row edits, runs SQL and scopes writes", async t => {
   const page = await databasePage(t);

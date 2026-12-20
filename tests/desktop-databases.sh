@@ -22,8 +22,30 @@ printf "CREATE USER 'ztreader'@'%%' IDENTIFIED BY '%s';\nGRANT SELECT ON ztlab.*
 unset password
 # The containing directory stays 0700. The container's unprivileged user reads these copies.
 chmod 0644 "$lab/pg.sql" "$lab/my.sql"
+# A private test CA with only an IP SAN exercises both trust and hostname checks.
+# The CA key stays outside the containers and all keys are discarded with the fixture.
+openssl req -x509 -newkey rsa:2048 -nodes -days 1 -subj '/CN=zt-test-ca' \
+  -addext 'basicConstraints=critical,CA:TRUE' -keyout "$lab/ca.key" -out "$lab/ca.pem" 2>/dev/null
+openssl req -newkey rsa:2048 -nodes -subj '/CN=127.0.0.1' \
+  -keyout "$lab/server.key" -out "$lab/server.csr" 2>/dev/null
+printf '%s\n' 'subjectAltName=IP:127.0.0.1' 'basicConstraints=critical,CA:FALSE' 'extendedKeyUsage=serverAuth' >"$lab/server.ext"
+openssl x509 -req -in "$lab/server.csr" -CA "$lab/ca.pem" -CAkey "$lab/ca.key" -CAcreateserial \
+  -days 1 -extfile "$lab/server.ext" -out "$lab/server.pem"
+cat >"$lab/pg-tls.sh" <<'PG_TLS'
+install -m 600 /tmp/zt-server.key "$PGDATA/server.key"
+install -m 644 /tmp/zt-server.pem "$PGDATA/server.crt"
+echo 'ssl = on' >> "$PGDATA/postgresql.conf"
+PG_TLS
+chmod 0644 "$lab"/{ca.pem,server.key,server.pem,pg-tls.sh}
 pg=$(docker create --env-file "$lab/pg.env" -p 127.0.0.1::5432 postgres:17-bookworm)
-my=$(docker create --env-file "$lab/my.env" -p 127.0.0.1::3306 mysql:8.4)
+my=$(docker create --env-file "$lab/my.env" -p 127.0.0.1::3306 mysql:8.4 \
+  --ssl-ca=/tmp/zt-ca.pem --ssl-cert=/tmp/zt-server.pem --ssl-key=/tmp/zt-server.key)
+for container in "$pg" "$my"; do
+  docker cp "$lab/server.key" "$container:/tmp/zt-server.key"
+  docker cp "$lab/server.pem" "$container:/tmp/zt-server.pem"
+done
+docker cp "$lab/ca.pem" "$my:/tmp/zt-ca.pem"
+docker cp "$lab/pg-tls.sh" "$pg:/docker-entrypoint-initdb.d/tls.sh"
 docker cp "$lab/pg.sql" "$pg:/docker-entrypoint-initdb.d/reader.sql"
 docker cp "$lab/my.sql" "$my:/docker-entrypoint-initdb.d/reader.sql"
 docker start "$pg" "$my" >/dev/null

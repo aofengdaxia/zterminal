@@ -26,6 +26,8 @@ pub struct Profile {
     pub database: String,
     pub user: String,
     pub tls: bool,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub custom_ca: bool,
     pub tunnel: Option<Tunnel>,
 }
 
@@ -52,6 +54,7 @@ impl Profile {
                 .bytes()
                 .all(|b| b.is_ascii_alphanumeric() || b".-_:".contains(&b))
             || self.host.starts_with('-')
+            || (self.custom_ca && !self.tls)
             || (self.tunnel.is_some() && (self.tls || !cfg!(target_os = "macos")))
         {
             return Err("请检查名称、地址、端口、数据库、账号及隧道设置。".into());
@@ -84,9 +87,27 @@ pub struct Saved {
 #[derive(Serialize, Deserialize)]
 pub struct Record {
     pub saved: Saved,
-    pub password: String,
+    #[serde(flatten)]
+    pub credentials: Credentials,
 }
-impl Drop for Record {
+
+// Only the encrypted store and native database clients see these fields.
+// Flattening preserves the existing password field in connections.v1.
+#[derive(Serialize, Deserialize, Clone)]
+pub struct Credentials {
+    pub password: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ca_pem: Option<String>,
+}
+impl Credentials {
+    pub fn check(&self, profile: &Profile) -> Result<()> {
+        if profile.custom_ca != self.ca_pem.is_some() || (profile.custom_ca && !profile.tls) {
+            return Err("连接的 CA 配置不完整，请重新选择证书。".into());
+        }
+        Ok(())
+    }
+}
+impl Drop for Credentials {
     fn drop(&mut self) {
         self.password.zeroize();
     }

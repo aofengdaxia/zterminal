@@ -15,7 +15,7 @@ mod tables;
 mod tests;
 
 use driver::Db;
-use profiles::{Profile, Record, Saved, Store};
+use profiles::{Credentials, Profile, Record, Saved, Store};
 use serde::{Deserialize, Serialize};
 type Error = String;
 type Result<T> = std::result::Result<T, Error>;
@@ -191,7 +191,7 @@ impl Session {
             session.tunnel = Some(task);
         }
         session.check(window)?;
-        let mut db = Db::open(&session.endpoint, &session.record.password).await?;
+        let mut db = Db::open(&session.endpoint, &session.record.credentials).await?;
         let data = timeout(Duration::from_secs(20), tables::catalog(&mut db))
             .await
             .map_err(|_| "读取数据库列表超时。")??;
@@ -256,13 +256,13 @@ impl Session {
                 return files::archive(
                     window,
                     &profile,
-                    &self.record.password,
+                    &self.record.credentials,
                     &details,
                     matches!(job, Job::Restore {}),
                 )
                 .await;
             }
-            let mut db = Db::open(&profile, &self.record.password).await?;
+            let mut db = Db::open(&profile, &self.record.credentials).await?;
             if matches!(job, Job::Sql { .. } | Job::Data { .. } | Job::Export { .. }) {
                 running.store(db.server_id().await?, Ordering::Relaxed);
             }
@@ -323,7 +323,7 @@ impl Session {
         if pid != 0 {
             let _ = timeout(
                 Duration::from_secs(4),
-                driver::cancel(&profile, &self.record.password, pid),
+                driver::cancel(&profile, &self.record.credentials, pid),
             )
             .await;
         }
@@ -378,13 +378,24 @@ pub async fn database_request(
         Request::Connect { profile, save } => {
             profile.validate()?;
             remember = save;
+            let ca_pem = if profile.custom_ca {
+                let path = native::choose(
+                    &window,
+                    "选择数据库 CA 证书（PEM 格式，不含私钥）".into(),
+                    false,
+                )
+                .await?;
+                Some(files::read_ca(&path)?)
+            } else {
+                None
+            };
             let password = native::password(&window, &profile, save).await?;
             Record {
                 saved: Saved {
                     id: profiles::id()?,
                     profile,
                 },
-                password,
+                credentials: Credentials { password, ca_pem },
             }
         }
         Request::Open { key } => load()?
@@ -455,7 +466,7 @@ pub async fn database_request(
         let r = &session.record;
         store.records.push(Record {
             saved: r.saved.clone(),
-            password: r.password.clone(),
+            credentials: r.credentials.clone(),
         });
         store.persist()?;
     }

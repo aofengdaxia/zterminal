@@ -155,7 +155,41 @@
 .db-setup-foot p svg {
   color: var(--accent);
 }
-.db-connect form p[role="alert"],
+.db-security {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(232px, 100%), 1fr));
+  gap: 14px;
+}
+.db-security select {
+  min-width: 0;
+  text-overflow: ellipsis;
+}
+.db-connect-error {
+  display: grid;
+  gap: 6px;
+  padding: 10px 12px;
+  border: 1px solid #633b45;
+  background: #2c1f29;
+  border-radius: 8px;
+  font-size: 12px;
+  line-height: 1.6;
+  overflow-wrap: anywhere;
+}
+.db-connect-error button {
+  white-space: normal;
+  text-align: left;
+  max-width: 100%;
+  justify-self: start;
+  padding: 5px 9px;
+  background: #39325a;
+  color: #e2dfff;
+  border-radius: 5px;
+}
+.db-connect-error button:hover {
+  background: #4c4275;
+}
+.db-connect-error strong,
+.db-connect form p.db-danger,
 .db-live [role="alert"],
 .db-danger {
   color: #ff949d;

@@ -2,6 +2,8 @@
 
 面向维护者、Codex 和 Claude Code 的跨平台终端项目。桌面、CLI 和 MCP 共用 Rust 后台。Linux 桌面另有独立的 SSH 认证服务。
 
+**[Build 29 · 数据库 TLS 连接排查](docs/database.md#build-29-连接排查)**　MySQL、PostgreSQL 可选用自定义 CA 证书，继续验证服务器身份。连接失败时分别提示端口拒绝 TLS、证书不受信任、地址不匹配或有效期异常。Mac 可使用已保存的 SSH 主机访问同机数据库。
+
 **[Build 28 · 从 Shell 打开文件](docs/build28.md)**　双击终端输出中的完整路径，或右键选「在右侧打开」。Mac SSH 标签按 ⌘ O 可输入路径或浏览当前主机。文件传送左右两栏均可右键打开、传送、重命名和删除。
 
 **[Build 27 · 从终端排查到配置生效](docs/build27.md)**　Mac 可从结果注释继续排查，关联同一主机的多份配置并核对 AI 修改。终端底部「配置」可定位 Nginx 和 PHP-FPM 默认文件，保存后可单独检查、确认重载或回退。Linux 版支持本机配置与多版本恢复。

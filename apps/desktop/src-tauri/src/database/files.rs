@@ -1,7 +1,7 @@
 //! Files stay in the native process. Exports are published without replacing
 //! existing files; CSV import appends in a single transaction.
 use super::{
-    Db, Engine, Profile, Result, native,
+    Credentials, Db, Engine, Profile, Result, native,
     tables::{self, Cell, Schema, Table},
 };
 use serde_json::{Value, json};
@@ -29,6 +29,54 @@ fn source(path: &Path) -> Result<File> {
     }
     Ok(file)
 }
+// Reject mixed PEM files (especially client private keys). Only the selected
+// certificates, never their original filename, go into the encrypted store.
+pub(super) fn read_ca(path: &Path) -> Result<String> {
+    use rustls::{
+        RootCertStore,
+        pki_types::{CertificateDer, pem::PemObject},
+    };
+    const INVALID: &str = "请选择只含 CA 证书的 PEM 文件，不要选择私钥、客户端密钥包或其他文件。";
+    const LIMIT: u64 = 256 * 1024;
+    let mut bytes = Zeroizing::new(Vec::new());
+    source(path)?
+        .take(LIMIT + 1)
+        .read_to_end(&mut bytes)
+        .map_err(|_| IO)?;
+    if bytes.len() as u64 > LIMIT {
+        return Err("CA 证书文件不能超过 256 KiB。".into());
+    }
+    let text = std::str::from_utf8(&bytes).map_err(|_| INVALID)?;
+    let mut inside = false;
+    let mut count = 0;
+    for line in text.lines() {
+        match (inside, line) {
+            (false, "-----BEGIN CERTIFICATE-----") => inside = true,
+            (true, "-----END CERTIFICATE-----") => {
+                inside = false;
+                count += 1;
+            }
+            (_, "") => (),
+            (true, data)
+                if data
+                    .bytes()
+                    .all(|b| b.is_ascii_alphanumeric() || b"+/=".contains(&b)) => {}
+            _ => return Err(INVALID.into()),
+        }
+    }
+    if inside || count == 0 {
+        return Err(INVALID.into());
+    }
+    let mut roots = RootCertStore::empty();
+    for cert in CertificateDer::pem_slice_iter(&bytes) {
+        roots.add(cert.map_err(|_| INVALID)?).map_err(|_| INVALID)?;
+    }
+    if roots.len() != count {
+        return Err(INVALID.into());
+    }
+    Ok(text.to_owned())
+}
+
 fn dest(dir: &Path) -> Result<NamedTempFile> {
     if !dir.symlink_metadata().is_ok_and(|m| m.is_dir()) {
         return Err(IO.into());
@@ -269,7 +317,14 @@ pub(super) fn tool(name: &str) -> Result<PathBuf> {
             format!("未找到 {name}。请安装与服务器版本兼容的 {package} 客户端工具。")
         })
 }
-pub async fn transfer(p: &Profile, password: &str, restore: bool, file: File) -> Result<()> {
+pub async fn transfer(
+    p: &Profile,
+    credentials: &Credentials,
+    restore: bool,
+    file: File,
+) -> Result<()> {
+    credentials.check(p)?;
+    let password = &credentials.password;
     let pg = p.engine == Engine::Postgres;
     let bin = match (pg, restore) {
         (true, false) => "pg_dump",
@@ -295,10 +350,28 @@ pub async fn transfer(p: &Profile, password: &str, restore: bool, file: File) ->
         "/usr/local/etc/ca-certificates/cert.pem",
     ]
     .into_iter()
-    .find(|path| Path::new(path).is_file());
+    .find(|path| Path::new(path).is_file())
+    .map(PathBuf::from);
+    // Give each official client the same additional CA as the SQL session.
+    // The private temporary directory lives until the child process exits.
+    let ca = if let Some(pem) = &credentials.ca_pem {
+        let bundle = private.path().join("roots.pem");
+        let mut file = File::create_new(&bundle).map_err(|_| IO)?;
+        if let Some(path) = ca {
+            let mut system = File::open(path).map_err(|_| IO)?;
+            std::io::copy(&mut system, &mut file).map_err(|_| IO)?;
+        }
+        writeln!(file, "\n{pem}").map_err(|_| IO)?;
+        Some(bundle)
+    } else {
+        ca
+    };
     if pg {
         if p.tls {
-            cmd.env("PGSSLROOTCERT", ca.unwrap_or("system"));
+            cmd.env(
+                "PGSSLROOTCERT",
+                ca.unwrap_or_else(|| PathBuf::from("system")),
+            );
         }
         let pass = Zeroizing::new(format!(
             "*:*:*:*:{}\n",
@@ -342,7 +415,9 @@ pub async fn transfer(p: &Profile, password: &str, restore: bool, file: File) ->
         if p.tls
             && let Some(path) = ca
         {
-            cmd.arg(format!("--ssl-ca={path}"));
+            let mut flag = std::ffi::OsString::from("--ssl-ca=");
+            flag.push(path);
+            cmd.arg(flag);
         }
         if restore {
             cmd.args(["--binary-mode", "--local-infile=0", "--batch"]);
@@ -387,7 +462,7 @@ pub async fn transfer(p: &Profile, password: &str, restore: bool, file: File) ->
 pub async fn archive(
     w: &WebviewWindow,
     p: &Profile,
-    pass: &str,
+    credentials: &Credentials,
     details: &str,
     restore: bool,
 ) -> Result<Value> {
@@ -413,16 +488,16 @@ pub async fn archive(
             "恢复到此库",
         )
         .await?;
-        let mut db = Db::open(p, pass).await?;
+        let mut db = Db::open(p, credentials).await?;
         if !tables::catalog(&mut db).await?.relations.is_empty() {
             return Err("该数据库已有表或视图。请新建空库并切换后再恢复。".into());
         }
-        transfer(p, pass, true, file).await?;
+        transfer(p, credentials, true, file).await?;
         Ok(json!({"message":"恢复完成，请刷新核对表结构与数据。"}))
     } else {
         let dir = native::choose(w, format!("{details}\n选择数据库备份的保存目录"), true).await?;
         let tmp = dest(&dir)?;
-        transfer(p, pass, false, tmp.reopen().map_err(|_| IO)?).await?;
+        transfer(p, credentials, false, tmp.reopen().map_err(|_| IO)?).await?;
         if !tmp.as_file().metadata().is_ok_and(|m| m.len() > 0) {
             return Err("备份未产生数据，未发布。".into());
         }

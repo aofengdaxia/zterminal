@@ -79,13 +79,15 @@ pub async fn password(window: &WebviewWindow, profile: &Profile, save: bool) -> 
             profile.display(),
             if profile.tunnel.is_some() {
                 "通过已验证的 SSH 主机连接"
+            } else if profile.custom_ca {
+                "校验 TLS 证书及主机名，额外信任所选 CA"
             } else if profile.tls {
                 "校验 TLS 证书及主机名"
             } else {
                 "未启用 TLS，仅限可信网络"
             },
             if save {
-                "保存连接与密码到本机加密目录"
+                "保存连接、密码及所选 CA 到本机加密目录"
             } else {
                 "仅本次使用密码"
             }

@@ -25,6 +25,8 @@ zterminal-bridge = { path = "../../bridge", default-features = false }
 toml_edit = "0.25.22"
 jsonc-parser = "0.34.2"
 nix = { version = "0.31", features = ["user"] }
+# Use the same rustls types as SQLx to classify handshake failures without exposing raw errors.
+rustls = { version = "0.23.49", default-features = false, features = ["std", "ring", "tls12"] }
 sqlx = { version = "0.8.6", default-features = false, features = ["runtime-tokio", "tls-rustls-ring-webpki", "postgres", "mysql"] }
 csv = "1.4"
 futures-util = "0.3"

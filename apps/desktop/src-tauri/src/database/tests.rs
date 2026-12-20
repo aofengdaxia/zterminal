@@ -1,7 +1,7 @@
 use super::*;
 use driver::Row;
 use tables::{Cell, Edit, Page, Table};
-fn fixture(engine: Engine) -> (Profile, String) {
+fn fixture(engine: Engine) -> (Profile, Credentials) {
     let source = std::path::PathBuf::from(
         std::env::var_os("ZT_DB_FIXTURES").expect("use isolated test containers"),
     );
@@ -18,13 +18,20 @@ fn fixture(engine: Engine) -> (Profile, String) {
         user: "ztuser".into(),
         database: "ztlab".into(),
         tls: false,
+        custom_ca: false,
         tunnel: None,
     };
     let password = std::fs::read_to_string(source.join("fixture"))
         .unwrap()
         .trim()
         .to_owned();
-    (profile, password)
+    (
+        profile,
+        Credentials {
+            password,
+            ca_pem: None,
+        },
+    )
 }
 fn cell(index: usize, v: &str) -> Cell {
     Cell {
@@ -39,12 +46,53 @@ fn change(before: &Row, value: &str) -> Edit {
     }
 }
 
+async fn verified(profile: &Profile, password: &Credentials) -> (Profile, Credentials) {
+    let mut secure = profile.clone();
+    secure.tls = true;
+    let error = Db::open(&secure, password)
+        .await
+        .err()
+        .expect("private CA must be unknown");
+    assert_eq!(error, "tls_unknown_issuer");
+
+    let fixtures = std::path::PathBuf::from(std::env::var_os("ZT_DB_FIXTURES").unwrap());
+    let ca = files::read_ca(&fixtures.join("ca.pem")).unwrap();
+    let mixed = fixtures.join("mixed.pem");
+    std::fs::write(&mixed, format!("{ca}\n-----BEGIN PRIVATE KEY-----\n")).unwrap();
+    assert!(files::read_ca(&mixed).is_err());
+    secure.custom_ca = true;
+    let mut credentials = password.clone();
+    credentials.ca_pem = Some(ca);
+    let mut mismatched = secure.clone();
+    mismatched.host = "localhost".into();
+    let error = Db::open(&mismatched, &credentials)
+        .await
+        .err()
+        .expect("SAN covers only 127.0.0.1");
+    assert!(error.contains("服务器地址不匹配"), "{error}");
+    let mut db = Db::open(&secure, &credentials).await.unwrap();
+    let sql = if profile.engine.pg() {
+        "SELECT ssl::text FROM pg_stat_ssl WHERE pid = pg_backend_pid()"
+    } else {
+        "SHOW SESSION STATUS LIKE 'Ssl_cipher'"
+    };
+    let grid = db.rows(sql, 1).await.unwrap();
+    let value = grid.rows[0].last().unwrap().as_deref().unwrap();
+    if profile.engine.pg() {
+        assert_eq!(value, "true");
+    } else {
+        assert!(!value.is_empty());
+    }
+    (secure, credentials)
+}
+
 #[tokio::test]
 #[ignore = "requires disposable MySQL 8 and PostgreSQL 17 databases"]
 async fn real_databases() {
     for engine in [Engine::Postgres, Engine::Mysql] {
         let (profile, pass) = fixture(engine);
         println!("Testing {engine:?}");
+        let (secure, credentials) = verified(&profile, &pass).await;
         let open = || Db::open(&profile, &pass);
         let mut db = open().await.unwrap();
         let table = Table {
@@ -98,7 +146,7 @@ async fn real_databases() {
         let begin = std::time::Instant::now();
         let (res, ()) = tokio::join!(sleepy.console(slow, false), async {
             tokio::time::sleep(Duration::from_millis(300)).await;
-            driver::cancel(&profile, &pass, pid).await.unwrap();
+            driver::cancel(&secure, &credentials, pid).await.unwrap();
         });
         assert!(
             // MySQL SLEEP can return 1 on interruption instead of failing the statement.
@@ -264,13 +312,13 @@ async fn real_databases() {
                 .is_err()
         );
         let dump = tempfile::NamedTempFile::new().unwrap();
-        files::transfer(&profile, &pass, false, dump.reopen().unwrap())
+        files::transfer(&secure, &credentials, false, dump.reopen().unwrap())
             .await
             .unwrap();
         assert!(dump.as_file().metadata().unwrap().len() > 0);
         db.execute("DROP TABLE zt_rows").await.unwrap();
         assert!(tables::catalog(&mut db).await.unwrap().relations.is_empty());
-        files::transfer(&profile, &pass, true, dump.reopen().unwrap())
+        files::transfer(&secure, &credentials, true, dump.reopen().unwrap())
             .await
             .unwrap();
         assert_eq!(
@@ -301,8 +349,106 @@ fn sample_profile() -> Profile {
         database: "demo".into(),
         user: "tester".into(),
         tls: true,
+        custom_ca: false,
         tunnel: None,
     }
+}
+
+#[tokio::test]
+async fn tls_refusal_does_not_send_login_or_fall_back_to_plaintext() {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    for engine in [Engine::Postgres, Engine::Mysql] {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let mut profile = sample_profile();
+        profile.engine = engine;
+        profile.host = "127.0.0.1".into();
+        profile.port = listener.local_addr().unwrap().port();
+        let server = tokio::spawn(async move {
+            let (mut stream, _) = listener.accept().await.unwrap();
+            if engine.pg() {
+                let mut request = [0; 8];
+                stream.read_exact(&mut request).await.unwrap();
+                assert_eq!(request, [0, 0, 0, 8, 4, 210, 22, 47]);
+                stream.write_all(b"N").await.unwrap();
+            } else {
+                // MySQL protocol 10 greeting without CLIENT_SSL.
+                let mut greeting = b"\x0a8.4.0\0\x01\0\0\0abcdefgh\0\x01\x02\x21".to_vec();
+                greeting.extend([0; 15]);
+                stream
+                    .write_all(&(greeting.len() as u32).to_le_bytes())
+                    .await
+                    .unwrap();
+                stream.write_all(&greeting).await.unwrap();
+            }
+            assert_eq!(stream.read(&mut [0; 8]).await.unwrap(), 0);
+            assert!(
+                timeout(Duration::from_millis(100), listener.accept())
+                    .await
+                    .is_err()
+            );
+        });
+        let auth = Credentials {
+            password: "fake".into(),
+            ca_pem: None,
+        };
+        let result = timeout(Duration::from_secs(3), Db::open(&profile, &auth))
+            .await
+            .unwrap();
+        let error = result.err().expect("must stop before authentication");
+        assert_eq!(error, "tls_unavailable", "{engine:?}");
+        timeout(Duration::from_secs(3), server)
+            .await
+            .unwrap()
+            .unwrap();
+    }
+}
+
+#[test]
+fn ca_is_native_only_and_legacy_profiles_keep_their_settings() {
+    let original = json!({"saved":{"id":"old","profile":sample_profile()},"password":"example"});
+    assert!(original["saved"]["profile"].get("custom_ca").is_none());
+    let mut record: Record = serde_json::from_value(original.clone()).unwrap();
+    assert_eq!(json!(record), original);
+    let profile = &mut record.saved.profile;
+    assert!(profile.tls && !profile.custom_ca);
+    profile.custom_ca = true;
+    assert!(record.credentials.check(profile).is_err());
+    profile.tls = false;
+    assert!(profile.validate().is_err());
+    profile.tls = true;
+    record.credentials.ca_pem = Some("native-only".into());
+    assert!(record.credentials.check(profile).is_ok());
+    let mut request = json!({"op":"connect","profile":profile,"save":true});
+    assert!(serde_json::from_value::<Request>(request.clone()).is_ok());
+    request["profile"]["ca_pem"] = json!("untrusted");
+    assert!(serde_json::from_value::<Request>(request).is_err());
+    assert!(!json!(record.saved).to_string().contains("native-only"));
+    let dir = tempfile::tempdir().unwrap();
+    let mut store = Store::load(dir.path()).unwrap();
+    store.records.push(record);
+    store.persist().unwrap();
+    drop(store);
+    let store = Store::load(dir.path()).unwrap();
+    let saved = store.get("old").unwrap();
+    assert!(saved.saved.profile.custom_ca);
+    assert_eq!(saved.credentials.ca_pem.as_deref(), Some("native-only"));
+}
+
+#[test]
+fn reject_mixed_malformed_or_oversized_ca_input() {
+    let tmp = tempfile::NamedTempFile::new().unwrap();
+    for input in [
+        "",
+        "ca.pem",
+        "-----BEGIN PRIVATE KEY-----\nsecret\n-----END PRIVATE KEY-----",
+        "-----BEGIN CERTIFICATE-----\nZm9v\n-----END CERTIFICATE-----",
+    ] {
+        std::fs::write(tmp.path(), input).unwrap();
+        let error = files::read_ca(tmp.path()).unwrap_err();
+        assert!(!error.contains("secret") && !error.contains("ca.pem"));
+    }
+    tmp.as_file().set_len(256 * 1024 + 1).unwrap();
+    assert!(files::read_ca(tmp.path()).unwrap_err().contains("256 KiB"));
 }
 
 #[test]
@@ -316,7 +462,10 @@ fn saved_login_is_native_and_missing_key_preserves_ciphertext() {
                 id: "example".into(),
                 profile: sample_profile(),
             },
-            password: secret.clone(),
+            credentials: Credentials {
+                password: secret.clone(),
+                ca_pem: None,
+            },
         });
         store.persist().unwrap();
     }
@@ -327,7 +476,7 @@ fn saved_login_is_native_and_missing_key_preserves_ciphertext() {
     {
         let store = Store::load(dir.path()).unwrap();
         let record = store.get("example").unwrap();
-        assert!(secret == record.password);
+        assert!(secret == record.credentials.password);
         assert!(!json!(record.saved).to_string().contains(&secret));
     }
     let key = path.join(crate::vault::KEY);
