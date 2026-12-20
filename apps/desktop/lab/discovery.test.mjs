@@ -2592,6 +2592,25 @@ async function pairingPage(t, platform) {
       if(command==="mac_hosts" || command==="manage_hosts")return {kind:"hosts",hosts:[host]};
       if(command==="read_access")return {host,grants:[],accounts:{12003:"ztdeploy"}};
       if(command==="review_upload_digest")return {bytes:123,sha256:"a".repeat(64)};
+      if(command==="mcp_clients"){
+        const r=args.request;
+        window.requests.push(r);
+        if(r.code && !r.code.startsWith("501:502:"))throw "mcp_wrong_account";
+        if(window.blocked && r.action!=="scan")throw "cancelled";
+        if(window.offline && r.action==="install")throw "mcp_pair_unavailable";
+        const clients=[
+          ["codex","Codex"],["claude","Claude Code"],["qoder","Qoder"],["trae","TRAE"],
+          ["trae_cn","TRAE CN"],["cursor","Cursor"],["windsurf","Windsurf"],["antigravity","Antigravity"],
+          ["vscode","VS Code"],["gemini","Gemini CLI"],["desktop","Claude Desktop"],
+        ].map(([id,name])=>{
+          const state={cursor:"registered",gemini:"missing",desktop:"missing",trae_cn:"missing",vscode:"conflict"}[id]??"available";
+          return {id,name,state};
+        });
+        return {uid:502,installed:!window.noHelper, json:'{"mcpServers":{"zterminal":{"command":"zterminal-mcp"}}}',
+          toml:"[mcp_servers.zterminal]",vscode:'{"servers":{"zterminal":{}}}',
+          clients:r.action==="scan"?clients:clients.filter(c=>r.clients.includes(c.id)).map(c=>({...c,
+            state:r.action==="remove"?"removed":c.id==="trae"?"changed":"added"}))};
+      }
       if(command==="executor_settings"){
         const r=args.request;
         window.requests.push(r);
@@ -2628,6 +2647,80 @@ async function pairingPage(t, platform) {
   return page;
 }
 
+test("MCP settings only write selected clients, preserve conflicts and handle partial success and cancellation",async t=>{
+  const page=await pairingPage(t,"Macintosh");
+  const button=name=>page.getByRole("button",{name,exact:true});
+  const check=name=>page.getByRole("checkbox",{name,exact:true});
+  const latest=()=>page.evaluate(()=>window.requests.at(-1));
+  assert.equal(await page.evaluate(()=>window.requests.length),0);
+  await button("MCP 接入").click();
+  await check("Codex").waitFor();
+  assert.deepEqual(await latest(),{action:"scan",clients:[],code:"",files:"none"});
+  assert.ok(await check("全选可注册项").isChecked());
+  assert.equal(await check("Cursor").count(),0);
+  assert.equal(await check("VS Code").count(),0);
+  await page.getByText("已有不同的同名配置，已保留").waitFor();
+  if(process.env.ZT_SCREEN_DIR){
+    await page.setViewportSize({width:1100,height:800});
+    await page.screenshot({path:process.env.ZT_SCREEN_DIR+"/mcp.png"});
+  }
+  await check("全选可注册项").uncheck();
+  assert.equal(await button("一键注册").isDisabled(),true);
+  await check("Codex").check();
+  await check("TRAE").check();
+  await page.evaluate(()=>window.blocked=true);
+  await button("一键注册（2）").click();
+  await page.getByText("已取消，未修改配置。").waitFor();
+  assert.ok(await check("Codex").isChecked());
+  await page.evaluate(()=>window.blocked=false);
+  await button("一键注册（2）").click();
+  await page.getByText(/已注册 1 个客户端，跳过 1 项/).waitFor();
+  assert.deepEqual(await latest(),{action:"install",clients:["codex","trae"],code:"",files:"none"});
+  await page.getByText(/配置正在使用或已变化/).waitFor();
+  await button("移除 Codex").click();
+  await page.getByText("已移除",{exact:true}).waitFor();
+  assert.deepEqual(await latest(),{action:"remove",clients:["codex"],code:"",files:"none"});
+  assert.equal(await check("Codex").isChecked(),false);
+  await page.setViewportSize({width:540,height:570});
+  assert.ok(await page.locator(".preferences").evaluate(el=>el.scrollWidth<=el.clientWidth+1));
+  await page.getByText("其他客户端与手动配置").click();
+  await button("复制MCP 配置").click();
+  assert.ok(JSON.parse(await page.evaluate(()=>window.copied.at(-1))).mcpServers.zterminal);
+  await button("VS Code").click();
+  await button("复制MCP 配置").click();
+  assert.ok(JSON.parse(await page.evaluate(()=>window.copied.at(-1))).servers.zterminal);
+  await page.evaluate(()=>window.noHelper=true);
+  await button("重新检测").click();
+  await page.getByText(/未找到可信的 zterminal-mcp/).waitFor();
+  assert.equal(await page.getByRole("button",{name:/一键注册/}).count(),0);
+});
+
+test("MCP paired mode requires a matching assistant and never falls back after a failed probe",async t=>{
+  const page=await pairingPage(t,"Linux");
+  const button=name=>page.getByRole("button",{name,exact:true});
+  await button("MCP 接入").click();
+  await button("已配对执行机").click();
+  const code=page.getByLabel("MCP 接入码");
+  await code.fill("501:503:deploy");
+  await page.getByText(/接入码属于其他系统账号/).waitFor();
+  assert.equal(await page.getByRole("button",{name:/一键注册/}).count(),0);
+  await code.fill("501:502:deploy");
+  await page.getByLabel("文件工具").selectOption("both");
+  await page.getByText("可注册",{exact:true}).first().waitFor();
+  await page.setViewportSize({width:540,height:780});
+  assert.ok(await page.locator(".preferences").evaluate(el=>el.scrollWidth<=el.clientWidth+1));
+  if(process.env.ZT_SCREEN_DIR)await page.screenshot({path:process.env.ZT_SCREEN_DIR+"/mcp-narrow.png"});
+  await page.evaluate(()=>window.offline=true);
+  await button("一键注册（6）").click();
+  await page.getByText(/执行机验证失败，尚未写入/).waitFor();
+  const last=await page.evaluate(()=>window.requests.at(-1));
+  assert.deepEqual(last,{action:"install",code:"501:502:deploy",files:"both",clients:["codex","claude","qoder","trae","windsurf","antigravity"]});
+  assert.ok(await page.getByLabel("Codex",{exact:true}).isChecked());
+  await button("本机服务").click();
+  await page.getByText("可注册",{exact:true}).first().waitFor();
+  assert.deepEqual(await page.evaluate(()=>window.requests.at(-1)),{action:"scan",clients:[],code:"",files:"none"});
+});
+
 test("paired executor settings test native trust, lifecycle, scoped visibility and MCP configuration", async t=>{
   const page=await pairingPage(t,"Macintosh");
   const button=name=>page.getByRole("button",{name,exact:true});
@@ -2649,6 +2742,7 @@ test("paired executor settings test native trust, lifecycle, scoped visibility a
     await page.screenshot({path:process.env.ZT_SCREEN_DIR+"/form.png"});
   }
   await button("连接并核对身份").click();
+  assert.equal(await page.getByRole("textbox",{name:"MCP 接入码",exact:true}).inputValue(),"501:502:deploy");
   await button("复制受限公钥").click();
   assert.match(await page.evaluate(()=>window.copied[0]),/^restrict,command=/);
   const submitted=await page.evaluate(()=>window.requests.filter(r=>r.op==="enroll").at(-1));

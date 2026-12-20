@@ -22,6 +22,8 @@ tempfile = "3"
 [target.'cfg(any(target_os = "macos", target_os = "linux"))'.dependencies]
 zterminal-core = { path = "../../../crates/core" }
 zterminal-bridge = { path = "../../bridge", default-features = false }
+toml_edit = "0.25.22"
+jsonc-parser = "0.34.2"
 nix = { version = "0.31", features = ["user"] }
 sqlx = { version = "0.8.6", default-features = false, features = ["runtime-tokio", "tls-rustls-ring-webpki", "postgres", "mysql"] }
 csv = "1.4"

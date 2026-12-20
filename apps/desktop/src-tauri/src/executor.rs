@@ -1,5 +1,6 @@
 //! Native, packaged desktop only. The assistant never runs under the
 //! desktop/broker UID. There is no generic SSH, shell or administrator RPC.
+pub mod registration;
 use nix::unistd::{Uid, User};
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -189,6 +190,18 @@ fn select(base: &Path, s: &Selection) -> Result<Pair> {
 
 fn mcp() -> (&'static str, bool) {
     use std::os::unix::fs::MetadataExt;
+    // An assistant account can run a Mac bundle installed by the desktop
+    // account. Trust its sibling only in the very bundle we are running.
+    let bundled_owner = |path: &str, owner: u32| {
+        cfg!(target_os = "macos")
+            && std::env::current_exe().is_ok_and(|exe| {
+                exe == Path::new(path).with_file_name("zterminal")
+                    && path.starts_with("/Applications/zterminal.app/Contents/MacOS/")
+                    && exe
+                        .symlink_metadata()
+                        .is_ok_and(|m| m.is_file() && m.uid() == owner)
+            })
+    };
     let default = "/usr/local/bin/zterminal-mcp";
     for path in [
         #[cfg(target_os = "macos")]
@@ -199,7 +212,7 @@ fn mcp() -> (&'static str, bool) {
     ] {
         if Path::new(path).symlink_metadata().is_ok_and(|m| {
             m.is_file()
-                && (m.uid() == 0 || m.uid() == uid())
+                && (m.uid() == 0 || m.uid() == uid() || bundled_owner(path, m.uid()))
                 && m.mode() & 0o022 == 0
                 && m.mode() & 0o001 != 0
         }) {

@@ -2,6 +2,8 @@
 
 面向维护者、Codex 和 Claude Code 的跨平台终端项目。桌面、CLI 和 MCP 共用 Rust 后台。Linux 桌面另有独立的 SSH 认证服务。
 
+**[一键注册 MCP](docs/build25.md)**　Mac 和 Linux 安装版中，用运行 IDE 的账号打开「齿轮 → 设置 → MCP 接入」。可为检测到的 Codex、Claude Code、Qoder、Cursor、TRAE、Windsurf、Antigravity 等客户端批量添加工具。注册只修改当前用户配置。远程操作请先配对执行机，再用独立助手账号输入接入码。
+
 **把真实操作保存成自己的手册。** [Build 23 试用指南](docs/build23.md)介绍如何从终端历史和已完成任务整理步骤，用一句话找回、换参数、逐步核验。Mac 和 Linux 打包版中，从终端右上角时钟启用本次历史，运行 `df -h /` 和 `uptime` 后点「整理为手册」。下次从「齿轮 → 操作手册」搜索。命令逐条填入，按回车才会执行。
 
 **从 Mac 或 Linux 把获批任务交给常在线 Linux 执行机。** [配对与客户端配置](docs/paired-executor.md)涵盖 Codex 和 Claude Code。用 `zterminal tasks deliver` 或 `zterminal_deliver` 一次提交文件和固定检查，按原请求 ID 查回两个步骤的结果。助手不需要操作桌面或获取目标机凭据。[Build 22 桌面接入指南](docs/build22.md)介绍「设置 → 执行机与助手」的配对、测试、代理控制和 MCP 配置。Linux 执行机的维护者可在「设置 → 主机授权」赋权。Mac 测试包内含 MCP，待真机验证。

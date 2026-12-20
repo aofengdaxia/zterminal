@@ -11,6 +11,7 @@ import { findShortcut, newTabShortcut } from "../newTabShortcut";
 
 const ExecutorSettings = lazy(() => import("../ExecutorSettings").then(m => ({default: m.ExecutorSettings})));
 const LocalPermissions = lazy(() => import("../ExecutorSettings").then(m => ({default: m.LocalPermissions})));
+const McpSettings = lazy(() => import("../McpSettings"));
 
 export function Preferences({
   size,
@@ -41,10 +42,12 @@ export function Preferences({
       </div>
       {paired && <nav className="settings-nav" aria-label="设置分类">
         <button aria-pressed={section==="general"} onClick={()=>switchTo("general")}>模型与终端</button>
+        <button aria-pressed={section==="mcp"} onClick={()=>switchTo("mcp")}>MCP 接入</button>
         <button aria-pressed={section==="executor"} onClick={()=>switchTo("executor")}>执行机与助手</button>
         {ownerSupported() && <button aria-pressed={section==="permissions"} onClick={()=>switchTo("permissions")}>主机授权</button>}
       </nav>}
       {paired && <Suspense fallback={<p role="status">正在打开设置…</p>}>
+        {section==="mcp" && <McpSettings/>}
         {section==="executor" && <ExecutorSettings/>}
         {ownerSupported() && section==="permissions" && <LocalPermissions/>}
       </Suspense>}
@@ -115,8 +118,9 @@ export function Help() {
             <h3>操作手册</h3>
             <p>开启本次历史后，从时钟点「整理为手册」。成功采纳的 AI 建议会按会话预选，也可补选手动命令和已完成任务。手册独立加密保存在本机，清空历史不会删除已保存的手册。</p>
             <p>从「齿轮 → 操作手册」搜索，例如「按上次的方法巡检磁盘」。选择开启历史的同类终端，核对参数和目标后逐步填入，回车才执行。文件和后台任务须另行操作并确认。</p>
-            <h3>执行机与助手</h3>
-            <p>「设置 → 执行机与助手」可以配对常在线 Linux 执行机。助手要用独立的系统账号。把受限公钥交给执行机管理员安装后，测试连接、启动代理并复制 Codex 或 Claude Code 配置。执行机维护者在 Linux 的「设置 → 主机授权」中按接收账号授权。</p>
+            <h3>MCP 接入与执行机</h3>
+            <p>用运行 IDE 的系统账号打开「设置 → MCP 接入」。勾选检测到的客户端，点击「一键注册」，确认后重启客户端。注册只添加工具入口，不会共享本机保存的 SSH 主机或凭据。</p>
+            <p>远程操作需先用桌面账号在「设置 → 执行机与助手」配对 Linux 执行机。安装受限公钥、测试连接并启动代理后，复制 MCP 接入码。在独立助手账号的「MCP 接入」里选择「已配对执行机」并粘贴接入码。执行机维护者在 Linux 的「设置 → 主机授权」中按接收账号授权。</p>
             <p>关闭桌面不影响已经启动的代理。停止代理后，已受理的任务仍在执行机运行。电脑重启后需要重新启动代理。</p>
             <h3>文件传送</h3>
             {macHostsSupported() ? <>

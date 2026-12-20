@@ -1,5 +1,7 @@
 # zterminal 功能实现清单
 
+[Build 25](build25.md) 在 Mac、Linux 的「设置 → MCP 接入」加入用户级客户端检测、批量注册和移除。Linux 打包版已验证 Codex 实际调用本机状态工具，Claude Code 和 Qoder CLI 在临时目录中通过连接测试。其余客户端仅验证配置写入与界面流程。
+
 核查日期为 2026-12-20。[Build 23](build23.md) 将桌面操作手册接入真实记录，支持本机保存、检索、版本对比和逐步执行。[Build 22](build22.md) 提供桌面配对、授权核对及 Codex 和 Claude Code 配置生成。保留[无头工具](paired-executor.md)入口。
 
 [Build 19 使用体验与优化建议](product-review-build19.md) · [原始功能定义](features.md) · [验收条件](requirements.md#6-试点验收清单) · [开发路线图](roadmap.md) · [无头任务试用指南](headless-tasks.md)

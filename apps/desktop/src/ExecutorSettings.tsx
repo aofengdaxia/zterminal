@@ -42,7 +42,7 @@ const errors: Record<string,string> = {
 const failure = (e: unknown) => errors[String(e)] ?? "无法完成配对操作，请核对桌面版本后重试。";
 const request = <T,>(value: object) => invoke<T>("executor_settings", { request: value });
 
-function CopyBlock({ label, text }: { label: string; text: string }) {
+export function CopyBlock({ label, text }: { label: string; text: string }) {
   const [notice, setNotice] = useState("");
   const field = useRef<HTMLTextAreaElement>(null);
   async function copy() {
@@ -62,7 +62,7 @@ function CopyBlock({ label, text }: { label: string; text: string }) {
     <div className="exec-row"><strong>{label}</strong>
       <button type="button" className="secondary" onClick={() => void copy()} aria-label={"复制" + label}>
         {notice === "已复制" ? <Check/> : <Copy/>}{notice || "复制"}</button></div>
-    <textarea aria-label={label} readOnly spellCheck={false} value={text} rows={Math.min(9,text.split("\n").length+2)}
+    <textarea aria-label={label} readOnly spellCheck={false} value={text} rows={text.includes("\n") ? Math.min(9,text.split("\n").length+2) : 1}
       onFocus={e=>e.currentTarget.select()}/>
   </div>;
 }
@@ -86,22 +86,29 @@ function UploadReview() {
   </details>;
 }
 
+export function FileTools({ value, change, disabled }: { value: Toolset; change: (v:Toolset)=>void; disabled?:boolean }) {
+  return <label className="exec-files">文件工具
+    <select value={value} disabled={disabled} onChange={e=>change(e.target.value as Toolset)}>
+      <option value="none">不启用</option><option value="upload">仅上传</option>
+      <option value="download">仅下载</option><option value="both">上传与下载</option>
+    </select>
+  </label>;
+}
+
 function Configuration({ pair }: { pair: Pair }) {
   const [client, choose] = useState<Client>("Codex");
   const [files, allow] = useState<Toolset>("none");
   return <section className="exec-card">
     <h3><Server/>连接 AI 助手</h3>
+    <CopyBlock label="MCP 接入码" text={[pair.broker_uid,pair.assistant_uid,pair.name].join(":")}/>
+    <p>启动代理后，在运行 IDE 的助手账号（UID {pair.assistant_uid}）打开「设置 → MCP 接入 → 已配对执行机」，粘贴接入码即可批量注册。接入码只标明账号和配对名，不含密钥。</p>
+    <strong>手动配置单个客户端</strong>
     <div className="exec-row">
       <div className="exec-choices" role="group" aria-label="客户端">
         {(["Codex", "Claude Code"] as const).map(c => <button key={c} aria-pressed={client===c}
           onClick={()=>choose(c)}>{c}</button>)}
       </div>
-      <label className="exec-files">文件工具
-        <select value={files} onChange={e=>allow(e.target.value as Toolset)}>
-          <option value="none">不启用</option><option value="upload">仅上传</option>
-          <option value="download">仅下载</option><option value="both">上传与下载</option>
-        </select>
-      </label>
+      <FileTools value={files} change={allow}/>
     </div>
     {files !== "none" && <p>同版 MCP 在助手主目录中准备
       {files !== "download" && <code> zt-out（发件）</code>}{files !== "upload" && <code> zt-in（收件）</code>}。
