@@ -245,7 +245,7 @@ export function MacFileManager({ host, session, reconnect, tasks }: {
         {busy ? <LoaderCircle className="fm-spin" /> : dragging ? (dragging === "local" ? <ArrowUpFromLine /> : <ArrowDownToLine />) : <ArrowLeftRight />}
         <span title={task ? "任务 ID · " + task : ""}>{task && task.slice(0, 6) + " · "}
           {error || (busy && stopping) || (progress ? (phases[progress.phase] ?? busy) + " · " + formatSize(progress.bytes) + " / " + formatSize(progress.total)
-          : busy || result || "将本机或 Finder 文件拖到右侧上传，拖回左侧下载")}</span>
+          : busy || result || "拖到右侧上传，拖回左侧下载 · 右键查看更多操作")}</span>
         {progress && <progress aria-label="文件传送进度" max={progress.total || 1} value={progress.bytes} />}
         {busy && task && progress && progress.phase !== "publishing" && !stopping && (confirm ? <>
           <button onClick={() => ask(false)}>返回</button>

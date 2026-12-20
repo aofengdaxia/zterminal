@@ -4,6 +4,7 @@ import { macHostsSupported, message, terminalSupported, type SavedHost } from ".
 
 export type DraftFile = { id: string; name: string; text: string; crlf: boolean; demo?: boolean };
 export type Origin =
+  | { op: "address"; host: SavedHost | null; initial?: string }
   | { op: "pick" }
   | { op: "locate"; host: SavedHost | null }
   | { op: "path"; path: string }
@@ -13,8 +14,7 @@ export type Origin =
 export type Open = (origin: Origin, options?: { line?: number; beside?: boolean; question?: string }) => void;
 export const OpenDocument = createContext<Open>(() => {});
 export const supported = () => macHostsSupported() || terminalSupported();
-export const editable = (name: string) =>
-  /\.(?:ini|conf|config|properties|json|toml|ya?ml|md|markdown|html?|txt)$/i.test(name);
+export { editable } from "./paths";
 export const shortcut = macHostsSupported() ? "⌘ O" : "Ctrl Shift O";
 export const request = <T = void>(request: object) => invoke<T>("document", { request });
 
@@ -29,7 +29,7 @@ export const samples: Record<string, string> = {
     '<!doctype html>\n<html lang="zh-CN">\n  <head><title>服务状态</title></head>\n  <body>\n    <h1>服务状态</h1>\n    <p>所有服务均已启动。</p>\n  </body>\n</html>\n',
 };
 
-export function loadFile(origin: Exclude<Origin, { op: "locate" }>) {
+export function loadFile(origin: Exclude<Origin, { op: "locate" | "address" }>) {
   if (origin.op === "demo")
     return Promise.resolve<DraftFile>({
       id: "demo-" + origin.name,

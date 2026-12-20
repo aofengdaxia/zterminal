@@ -64,12 +64,14 @@ import { modelLabel, type ModelSettings } from "./preview/modelSettings";
 import type { ManualRequest } from "./manuals";
 
 const ManualLibrary=lazy(()=>import("./ManualLibrary"));
+const OpenByPath = lazy(() => import("./editor/OpenByPath"));
 const Finder = lazy(() => import("./editor/Finder"));
 const DocumentEditor = lazy(() => import("./editor/DocumentEditor"));
 const LiveTerminal = lazy(() => import("./LiveTerminal"));
 
 type DialogState =
   | { type: "documents" }
+  | { type: "address"; host: SavedHost | null; initial?: string }
   | { type: "locate"; host: SavedHost | null; goal?: string }
   | { type: "diagnostics" }
   | { type: "new" | "hosts"; kind: ResourceKind }
@@ -182,7 +184,28 @@ export function App() {
       refocus();
     } finally { opening.current = false; }
   }
+  function showFile(file: DraftFile, target: SavedHost | null, path: string, options?: Parameters<Open>[1]) {
+    setWorkspace((old) =>
+      openDocument(
+        old,
+        {
+          kind: "editor",
+          target,
+          file,
+          location: target ? path : file.name,
+          line: options?.line,
+          question: options?.question,
+        },
+        options?.beside,
+      ),
+    );
+    toast("");
+    find(undefined);
+    setZoom(false);
+    refocus();
+  }
   const openFile: Open = async (origin, options) => {
+    if (origin.op === "address") { setDialog({type:"address", host:origin.host, initial:origin.initial}); return; }
     if (origin.op === "locate") { setDialog({type:"locate", host:origin.host, goal:options?.question}); return; }
     if (!live && origin.op === "pick") { setDialog({type:"documents"}); return; }
     if (opening.current) return;
@@ -191,14 +214,8 @@ export function App() {
     if (origin.op === "remote") toast("正在打开远程文档…");
     try {
       const file = await loadFile(origin);
-      const target = origin.op === "remote" ? origin.host : null;
-      const location = origin.op === "remote" ? origin.path : file.name;
-      setWorkspace(old => openDocument(old, { kind: "editor", target, file, location,
-        line: options?.line, question: options?.question }, options?.beside));
-      toast("");
-      find(undefined);
-      setZoom(false);
-      refocus();
+      if (origin.op === "remote") showFile(file, origin.host, origin.path, options);
+      else showFile(file, null, file.name, options);
     } catch (e) {
       toast(e === "cancelled" ? "" : problem(e));
     } finally { opening.current = false; }
@@ -355,7 +372,11 @@ export function App() {
           && !document.querySelector('.pane.current [role="dialog"]')) {
         e.preventDefault();
         e.stopPropagation();
-        if (!e.repeat) openFile({op:"pick"});
+        if (!e.repeat) {
+          if (macHostsSupported() && active.kind === "shell" && active.target)
+            openFile({op:"address",host:active.target});
+          else openFile({op:"pick"});
+        }
         return;
       }
       if (e.defaultPrevented || e.isComposing || e.keyCode === 229 || e.altKey ||
@@ -366,7 +387,7 @@ export function App() {
     }
     window.addEventListener("keydown", newTab, true);
     return () => window.removeEventListener("keydown", newTab, true);
-  }, [dialog, guard.prompt]);
+  }, [dialog, guard.prompt, active]);
   useEffect(() => {
     function keys(e: KeyboardEvent) {
       if (dialog || guard.prompt || e.isComposing || active.kind === "editor") return;
@@ -705,6 +726,19 @@ export function App() {
           <Diagnostics />
         </Modal>
       )}
+      {dialog?.type === "address" && <Suspense fallback={null}>
+        <OpenByPath host={dialog.host} initial={dialog.initial} close={close}
+          opened={(file,address,beside) => {
+            close();
+            showFile(file,dialog.host,address.path,{line:address.line,beside});
+          }}
+          browse={() => {
+            if (!dialog.host) return openFile({op:"pick"});
+            const existing = tabs.find(t=>t.kind === "sftp" && sameTarget(t.target,dialog.host));
+            if (existing) select(existing.id);
+            else openFiles(dialog.host);
+          }}/>
+      </Suspense>}
       {dialog?.type === "locate" && <Suspense fallback={null}>
         <Finder host={dialog.host} goal={dialog.goal} close={close}
           open={(files,goal) => void openFound(dialog.host, files, goal)} />

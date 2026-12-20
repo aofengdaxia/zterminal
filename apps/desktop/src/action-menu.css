@@ -1,0 +1,60 @@
+.action-menu {
+  position: fixed;
+  z-index: 90;
+  width: min(222px, calc(100vw - 12px));
+  max-height: calc(100dvh - 12px);
+  overflow: auto;
+  padding: 5px;
+  border-radius: 10px;
+  border: 1px solid #404354;
+  background: #20232e;
+  color: var(--text);
+  box-shadow:
+    0 12px 32px #0007,
+    0 2px 5px #0003;
+  user-select: none;
+  font-size: 13px;
+}
+.action-caption {
+  font: 11px/1.6 var(--mono);
+  color: var(--sub);
+  padding: 4px 9px 6px;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+  overflow: hidden;
+}
+.action-menu [role="separator"] {
+  height: 1px;
+  margin: 4px 6px;
+  background: #383d4e;
+}
+.action-menu button {
+  padding: 0 10px;
+  width: 100%;
+  height: 31px;
+  justify-content: flex-start;
+  gap: 10px;
+  border-radius: 5px;
+  color: inherit;
+}
+.action-menu button:not(:disabled):is(:hover, :focus-visible) {
+  background: #37354e;
+  outline: none;
+}
+.action-menu svg {
+  width: 15px;
+  height: 15px;
+  color: #b6b1dd;
+}
+.action-menu kbd {
+  color: var(--sub);
+  font: 11px var(--mono);
+  margin-left: auto;
+}
+.action-menu .danger,
+.action-menu .danger svg {
+  color: #ff999f;
+}
+.action-menu .danger:not(:disabled):is(:hover, :focus-visible) {
+  background: #492b38;
+}

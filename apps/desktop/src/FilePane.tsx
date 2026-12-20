@@ -1,6 +1,7 @@
+import { ActionMenu, type MenuPoint, type MenuAction } from "./ActionMenu";
 import { editable, OpenDocument } from "./editor/client";
 import { useContext, useEffect, useState, type PointerEvent } from "react";
-import { ArrowDownToLine, ArrowRight, ArrowUp, ArrowUpFromLine, Check, ChevronLeft, ChevronRight, Eye, EyeOff,
+import { Columns2, Copy, ArrowDownToLine, ArrowRight, ArrowUp, ArrowUpFromLine, Check, ChevronLeft, ChevronRight, Eye, EyeOff,
   File, FileArchive, FileCode, FileImage, FileText, Folder, FolderOpen, Home, Link, Monitor,
   PencilLine, RefreshCw, Search, Server, Trash2, X } from "lucide-react";
 import type { Action, FolderView, Row, Side } from "./MacFileManager";
@@ -46,21 +47,34 @@ export function FilePane({ session, folder, host, busy, activeDrop, uploadable, 
   const [hidden, toggle] = useState(false);
   const [selected, select] = useState<Row>();
   const [rename, edit] = useState<string>();
+  const [menu, setMenu] = useState<{ at: MenuPoint; entry?: Row }>();
+  const [copyNotice, reportCopy] = useState("");
+  useEffect(() => {
+    if (!copyNotice) return;
+    const timer = setTimeout(() => reportCopy(""), 2400);
+    return () => clearTimeout(timer);
+  }, [copyNotice]);
   useEffect(() => {
     select(undefined);
     edit(undefined);
   }, [dir]);
-  useEffect(() => { search(undefined); }, [dir?.path]);
+  useEffect(() => {
+    search(undefined);
+  }, [dir?.path]);
 
   const current = dir?.path ?? home;
   const disabled = busy || loading;
+  useEffect(() => {
+    setMenu(undefined);
+  }, [dir, disabled, query, hidden]);
   const writable = local || current !== "/";
   const rows = dir?.entries.filter(row => (hidden || !row.name.startsWith(".") || query?.startsWith(".")) &&
     row.name.toLowerCase().includes(query?.toLowerCase() ?? ""));
   const focused = selected && rows?.includes(selected) ? selected : undefined;
-  const canChange = rename === undefined && !!focused && writable && !disabled && ["file", "directory"].includes(focused.kind);
+  const changeable = (entry: Row) => writable && (!local || !!entry.token) && ["file", "directory"].includes(entry.kind);
+  const canChange = rename === undefined && !!focused && !disabled && changeable(focused);
   const openable = (entry: Row) => entry.kind === "directory" ||
-    (entry.kind === "file" && writable && entry.bytes !== null);
+    (entry.kind === "file" && writable && entry.bytes !== null && (!local || !!entry.token));
   const movable = (entry: Row) => entry.kind === "file" && entry.bytes !== null && entry.bytes <= 1073741824 &&
     writable && (local ? uploadable && !!entry.token : true);
   const openDocument = useContext(OpenDocument);
@@ -73,8 +87,85 @@ export function FilePane({ session, folder, host, busy, activeDrop, uploadable, 
     } else void act(side, entry, { op: "preview" });
   }
   function choose(entry: Row) {
+    setMenu(undefined);
     edit(undefined);
     select(entry);
+  }
+  function context(at: MenuPoint, entry?: Row) {
+    if (disabled || !dir) return;
+    edit(undefined);
+    select(entry);
+    setMenu({ at, entry });
+  }
+  function showHidden() {
+    toggle(!hidden);
+    select(undefined);
+    edit(undefined);
+  }
+  async function copy(value: string) {
+    try {
+      await navigator.clipboard.writeText(value);
+      reportCopy("已复制");
+    } catch {
+      reportCopy("复制失败");
+    }
+  }
+  function menuItems(entry?: Row): MenuAction[] {
+    if (!entry)
+      return [
+        local
+          ? { label: "选择本机目录", icon: FolderOpen, run: () => void read(null, [], true) }
+          : { label: "上传文件", icon: ArrowUpFromLine, disabled: !uploadable, run: upload },
+        { label: "刷新目录", icon: RefreshCw, run: () => void refresh() },
+        { label: hidden ? "隐藏以点开头的文件" : "显示隐藏文件", icon: hidden ? EyeOff : Eye, run: showHidden },
+      ];
+    const isDocument = entry.kind === "file" && editable(entry.name);
+    const items: MenuAction[] = [
+      {
+        label: entry.kind === "file" && !isDocument ? "快速查看" : "打开",
+        icon: entry.kind === "directory" ? FolderOpen : isDocument ? FileCode : Eye,
+        shortcut: "↵",
+        disabled: !openable(entry),
+        run: () => open(entry),
+      },
+    ];
+    if (isDocument)
+      items.push({
+        label: "在右侧打开",
+        icon: Columns2,
+        shortcut: "⌥ ↵",
+        disabled: !openable(entry),
+        run: () => open(entry, true),
+      });
+    if (entry.kind === "file")
+      items.push({
+        label: local ? "上传" : "下载",
+        icon: local ? ArrowUpFromLine : ArrowDownToLine,
+        disabled: !movable(entry),
+        run: () => transfer(side, entry, false),
+      });
+    items.push({ label: "复制名称", icon: Copy, separate: true, run: () => void copy(entry.name) });
+    if (!local)
+      items.push({ label: "复制远程路径", icon: Link, run: () => void copy(joinPath(current, entry.name)) });
+    items.push(
+      {
+        label: "重命名",
+        icon: PencilLine,
+        shortcut: "F2",
+        disabled: !changeable(entry),
+        run: () => edit(entry.name),
+      },
+      {
+        label: "删除",
+        icon: Trash2,
+        danger: true,
+        separate: true,
+        shortcut: "⌘ ⌫",
+        disabled: !changeable(entry),
+        run: () => void act(side, entry, { op: "delete" }),
+      },
+    );
+    return items;
   }
   return (
     <section data-file-side={side} className="fm-pane" aria-label={label + "文件"} aria-busy={loading}>
@@ -84,7 +175,7 @@ export function FilePane({ session, folder, host, busy, activeDrop, uploadable, 
         {!local && <span className="fm-protocol">SFTP</span>}
         <div className="fm-tools">
           <button disabled={disabled} aria-pressed={hidden} title={hidden ? "隐藏以点开头的文件" : "显示隐藏文件"}
-            onClick={() => { toggle(!hidden); select(undefined); edit(undefined); }}>{hidden ? <Eye /> : <EyeOff />}</button>
+            onClick={showHidden}>{hidden ? <Eye /> : <EyeOff />}</button>
           <button title="筛选本页" aria-pressed={query !== undefined}
             onClick={() => search(query === undefined ? "" : undefined)}><Search /></button>
           {local ? <button title="选择本机目录" aria-label="选择目录" className="fm-pick" disabled={disabled}
@@ -112,7 +203,12 @@ export function FilePane({ session, folder, host, busy, activeDrop, uploadable, 
         {!local && <button disabled={busy} onClick={reconnect}>重新连接</button>}
         <button title="关闭提示" onClick={clear}><X /></button>
       </div>}
-      <div className="fm-list" key={current + ":" + pages.length}>
+      <div className="fm-list" key={current + ":" + pages.length}
+        onContextMenu={e=>{
+          if((e.target as Element).closest(".fm-row"))return;
+          e.preventDefault();
+          context({x:e.clientX,y:e.clientY,trigger:e.currentTarget});
+        }}>
         <div className="fm-head fm-grid"><span>名称</span><span>大小</span><span>修改时间</span></div>
         {rows?.map(entry => {
           const folder = entry.kind === "directory";
@@ -121,7 +217,13 @@ export function FilePane({ session, folder, host, busy, activeDrop, uploadable, 
           const canDrag = movable(entry) && (local || downloadable);
           const canSend = movable(entry) && !disabled;
           return (
-            <div className={"fm-row" + (selected ? " selected" : "")} key={entry.name}>
+            <div className={"fm-row" + (selected ? " selected" : "")} key={entry.name}
+              onContextMenu={e=>{
+                const trigger=e.currentTarget.querySelector<HTMLButtonElement>(".fm-entry");
+                if(!trigger)return; // Keep the native text menu in the rename field.
+                e.preventDefault();
+                context({x:e.clientX,y:e.clientY,trigger},entry);
+              }}>
               {selected && rename !== undefined ?
                 <form className="fm-rename" onSubmit={e => {
                   e.preventDefault();
@@ -141,17 +243,23 @@ export function FilePane({ session, folder, host, busy, activeDrop, uploadable, 
                   <button type="button" title="取消重命名" onClick={() => edit(undefined)}><X /></button>
                 </form> : <>
                   <button className="fm-entry fm-grid" title={entry.name + " · " + tip} aria-label={entry.name}
-                    aria-pressed={selected} disabled={disabled} draggable={false}
+                    aria-pressed={selected} aria-haspopup="menu" aria-expanded={menu?.entry === entry} disabled={disabled} draggable={false}
                     onPointerDown={e => {
-                      if (e.button !== 0) return;
+                      if (e.button !== 0 || e.ctrlKey) return;
                       choose(entry);
                       if (canDrag) begin(e, side, entry);
                     }}
                     onClick={() => choose(entry)} onDoubleClick={e => open(entry, e.altKey)}
                     onKeyDown={e => {
                       if (e.nativeEvent.isComposing || disabled) return;
+                      if (e.key === "ContextMenu" || (e.shiftKey && e.key==="F10")) {
+                        e.preventDefault();
+                        const {left,bottom}=e.currentTarget.getBoundingClientRect();
+                        context({x:left+24,y:bottom,trigger:e.currentTarget},entry);
+                        return;
+                      }
                       if (e.key === "Enter") { e.preventDefault(); open(entry, e.altKey); }
-                      if (e.key === "F2" && writable && openable(entry)) { e.preventDefault(); select(entry); edit(entry.name); }
+                      if (e.key === "F2" && changeable(entry)) { e.preventDefault(); select(entry); edit(entry.name); }
                       if ((e.key === "Delete" || (e.key === "Backspace" && e.metaKey)) && canChange && selected) {
                         e.preventDefault();
                         void act(side, entry, { op: "delete" });
@@ -177,6 +285,9 @@ export function FilePane({ session, folder, host, busy, activeDrop, uploadable, 
         </div>}
         {dir?.truncated && <p className="fm-truncated">部分名称无法显示，或已达到目录扫描上限。</p>}
       </div>
+      {menu && !disabled && (!menu.entry || menu.entry === focused) &&
+        <ActionMenu at={menu.at} title={label+" · "+(menu.entry?.name??"当前目录")} actions={menuItems(menu.entry)}
+          close={()=>setMenu(undefined)}/>}
       <footer className="fm-actions">
         <button aria-label="打开" title="打开选中项" disabled={disabled || rename !== undefined || !focused || !openable(focused)} onClick={() => focused && open(focused)}>
           <FolderOpen /><span>打开</span>
@@ -187,6 +298,7 @@ export function FilePane({ session, folder, host, busy, activeDrop, uploadable, 
         <button aria-label="删除" title="删除选中项" className="fm-delete" disabled={!canChange} onClick={() => focused && void act(side, focused, { op: "delete" })}>
           <Trash2 /><span>删除</span>
         </button>
+        {copyNotice && <span role="status">{copyNotice}</span>}
         <div className="fm-pages">
           {pages.length > 0 || dir?.next ? <>
             <button title="上一页" disabled={disabled || !pages.length} onClick={() => void read(current, pages.slice(0, -1))}><ChevronLeft /></button>

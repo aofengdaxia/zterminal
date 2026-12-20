@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { describe, detect, locateSettings, replacement } from "../src/editor/understand.ts";
-import { documentIntent, documentPaths } from "../src/editor/paths.ts";
+import { documentAddress, documentIntent, documentPaths, documentLinks, openPath } from "../src/editor/paths.ts";
 import { workspace, openDocument, measure } from "../src/preview/layout.ts";
 
 test("recognizes common configuration settings and document structure offline", () => {
@@ -102,4 +102,51 @@ test("linked edits are scoped to unique directives, and a stale participant bloc
   bindings.delete("php.ini");
   assert.throws(()=>reviewBatch(batch,bindings,true));
   assert.equal(applied.length,2);
+});
+
+test("explicit paths accept quoted spaces and line numbers, ls entries only prefill a dialog", () => {
+  const path = "/srv/测试 目录/php.ini";
+  assert.deepEqual(documentAddress('"' + path + '":14:2'), { path, line: 14 });
+  assert.deepEqual(documentAddress(path + ":2"), { path, line: 2 });
+  for (const bad of [
+    "php.ini",
+    "https://example.org/x.md",
+    "/etc/../x.md",
+    "/etc/./x.conf",
+    "//x.ini",
+    "/etc/a\nfile.md",
+    "/etc/file.sh",
+  ]) {
+    assert.equal(documentAddress(bad), undefined);
+  }
+  const links = documentPaths('quoted "' + path + '":12   php.ini   ./nginx.conf   https://example.org/x.html', true);
+  assert.deepEqual(
+    links.map((d) => d.path),
+    [path, "php.ini", "nginx.conf"],
+  );
+  assert.equal(links[0].line, 12);
+  const calls = [];
+  const host = { id: "saved", revision: "v2" };
+  openPath((...args) => calls.push(args), host, links[1]);
+  assert.deepEqual(calls, [[{ op: "address", host, initial: "php.ini" }]]);
+  assert.equal(documentIntent("打开 php.ini"), undefined);
+});
+
+test("terminal link detection excludes hidden cells, mouse-driven programs and alternate screens", () => {
+  const text = "/etc/php.ini";
+  let hidden = false;
+  const line = {
+    getCell: (i) => ({ isInvisible: () => hidden && i === 3, getWidth: () => 1, getChars: () => text[i] }),
+  };
+  const buffer = { type: "normal", getLine: (i) => (i === 0 ? line : undefined) };
+  const term = { cols: text.length, buffer: { active: buffer }, modes: { mouseTrackingMode: "none" } };
+  assert.equal(documentLinks(term, 1)[0].path, text);
+  hidden = true;
+  assert.deepEqual(documentLinks(term, 1), []);
+  hidden = false;
+  buffer.type = "alternate";
+  assert.deepEqual(documentLinks(term, 1), []);
+  buffer.type = "normal";
+  term.modes.mouseTrackingMode = "vt200";
+  assert.deepEqual(documentLinks(term, 1), []);
 });

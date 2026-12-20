@@ -1,6 +1,7 @@
 import { OpenDocument, supported as documentsSupported } from "./editor/client";
 import { serviceGoal } from "./editor/workflow";
-import { registerDocuments } from "./editor/paths";
+import { documentAddress, documentUnderPointer, openPath, registerDocuments, type DocumentAddress } from "./editor/paths";
+import { ActionMenu, type MenuPoint } from "./ActionMenu";
 import { useContext, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { ManualGuide } from "./ManualGuide";
 import { ManualSession } from "./manualRuntime";
@@ -16,7 +17,7 @@ import { invoke } from "@tauri-apps/api/core";
 import { TerminalFind } from "./TerminalFind";
 import { FitAddon } from "@xterm/addon-fit";
 import { Terminal } from "@xterm/xterm";
-import { BookOpenText, FileSearch, GripVertical, RefreshCw, Sparkles, Unplug } from "lucide-react";
+import { BookOpenText, Columns2, Copy, FileCode2, FileSearch, FolderOpen, GripVertical, RefreshCw, Sparkles, Unplug } from "lucide-react";
 import { attachPrompt, type Completed } from "./bashPrompt";
 import { useLiveHistory } from "./LiveHistory";
 import { ConnectionStatus, failureTitle, phases, type ConnectionNotice, type Phase } from "./ConnectionStatus";
@@ -82,6 +83,26 @@ export default function LiveTerminal({ target, fontSize, focus, begin, tabId, se
   const browsing = useRef(false);
   browsing.current = history.visible || search;
   const openFile = useContext(OpenDocument);
+  const canOpen = documentsSupported() && (!target || assistant);
+  const [pathMenu, setPathMenu] = useState<{ at: MenuPoint; address: DocumentAddress }>();
+  useEffect(() => {
+    if (!connected || focus < 0 || search || editor) setPathMenu(undefined);
+  }, [connected, focus, search, editor]);
+  function pathAt(event: { clientX: number; clientY: number }) {
+    const term = view.current?.term;
+    return canOpen && connected && term ? documentUnderPointer(term, event) : undefined;
+  }
+  async function copyPath(path: string) {
+    try {
+      await navigator.clipboard.writeText(path);
+    } catch {
+      show("复制失败");
+    }
+  }
+  function enterPath() {
+    const selected = view.current?.term.getSelection() ?? "";
+    openFile({ op: "address", host: target, initial: documentAddress(selected) ? selected.trim() : undefined });
+  }
   const locateFiles = (question = "") => {
     ask(undefined);
     openFile({op:"locate",host:target},{question});
@@ -124,7 +145,7 @@ export default function LiveTerminal({ target, fontSize, focus, begin, tabId, se
     const clearOutput = assistant ? attachOutputColors(term) : undefined;
     const clearColors = target && assistant ? attachEchoColors(term) : undefined;
     // The terminal peer cannot write the desktop clipboard or add clickable links.
-    if (documentsSupported() && (!target || macHostsSupported())) registerDocuments(term, target, openFile);
+    if (canOpen) registerDocuments(term, target, openFile, assistant);
     term.parser.registerOscHandler(52, () => true);
     term.parser.registerOscHandler(8, () => true);
     let closed = false;
@@ -525,7 +546,43 @@ export default function LiveTerminal({ target, fontSize, focus, begin, tabId, se
   return (
     <>
       <div ref={screen} className="live-screen" inert={!!editor} aria-hidden={notice ? true : undefined}
-        onClick={note ? () => ask(undefined) : undefined} />
+        onMouseDownCapture={e=>{
+          // Keep xterm's Alt-click cursor movement out of the PTY when opening beside the shell.
+          if(e.button===0 && e.altKey && pathAt(e))e.stopPropagation();
+        }}
+        onClick={e=>{
+          if(note)ask(undefined);
+          if(e.altKey && (assistant ? e.metaKey : e.ctrlKey)) {
+            const address=pathAt(e);
+            if(address)openPath(openFile,target,address,true);
+          }
+        }}
+        onDoubleClickCapture={e=>{
+          if(e.button!==0 || e.metaKey || e.ctrlKey || e.shiftKey)return;
+          const address=pathAt(e);
+          if(!address)return;
+          e.preventDefault();
+          view.current?.term.clearSelection();
+          openPath(openFile,target,address,e.altKey);
+        }}
+        onContextMenuCapture={e=>{
+          const term=view.current?.term;
+          const address=pathAt(e);
+          if(!term||!address)return;
+          e.preventDefault();
+          e.stopPropagation();
+          setPathMenu({at:{x:e.clientX,y:e.clientY,trigger:term.textarea ?? e.currentTarget},address});
+        }} />
+      {pathMenu && <ActionMenu at={pathMenu.at} title={pathMenu.address.path.split("/").at(-1)!}
+        close={()=>setPathMenu(undefined)} actions={pathMenu.address.path.startsWith("/") ? [
+          {label:"打开文件",icon:FileCode2,run:()=>openPath(openFile,target,pathMenu.address)},
+          {label:"在右侧打开",icon:Columns2,run:()=>openPath(openFile,target,pathMenu.address,true)},
+          {label:"复制路径",icon:Copy,separate:true,run:()=>void copyPath(pathMenu.address.path)}
+        ] : [
+          {label:"补全路径并打开",icon:FileCode2,run:()=>openPath(openFile,target,pathMenu.address)},
+          {label:"复制名称",icon:Copy,run:()=>void copyPath(pathMenu.address.path)},
+        ]}/>}
+
       {notice && <ConnectionStatus key={notice.phase} notice={notice} name={name}
         attempt={attempt} cancel={() => view.current?.stop()} retry={reconnect} />}
       {search && view.current && <TerminalFind key={tabId + attempt.compatible} term={view.current.term} close={closeSearch} />}
@@ -559,7 +616,10 @@ export default function LiveTerminal({ target, fontSize, focus, begin, tabId, se
         {connected && integrated && <small>{(target ? "Bash" : localShell()) + (history.enabled ? " · 历史" : " · 高亮")}</small>}
         <small>{dimensions}</small>
         <span role="status" data-ended={done} data-pending={!!notice && !notice.code} title={label}>{label}</span>
-        {connected && !asking && documentsSupported() && (!target || assistant) &&
+        {connected && !asking && canOpen && <button className="live-explain" aria-label="打开文件"
+          title={target?"打开远程文件 · ⌘ O · 也可双击完整路径":"输入路径或选择本机文件 · 也可双击完整路径"}
+          onMouseDown={e=>e.preventDefault()} onClick={enterPath}><FolderOpen/><small>打开文件</small></button>}
+        {connected && !asking && canOpen &&
           <button className="live-explain" aria-label="定位服务配置" title="定位服务配置 · Nginx / PHP-FPM"
             onClick={()=>locateFiles()}><FileSearch/><small>配置</small></button>}
         {assistant && connected && !asking && <button className="live-explain" aria-label="解读输出"

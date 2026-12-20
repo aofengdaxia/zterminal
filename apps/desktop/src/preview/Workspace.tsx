@@ -120,6 +120,7 @@ export function TabStrip({
 }) {
   const [menu, setMenu] = useState(false);
   const menuBox = useRef<HTMLDivElement>(null);
+  const remoteFileHost = active.kind === "shell" && macHostsSupported() ? active.target : null;
   const rail = useRef<HTMLDivElement>(null);
   const selected = useRef<HTMLDivElement>(null);
   const [overflow, setOverflow] = useState(false);
@@ -276,9 +277,14 @@ export function TabStrip({
               <Plus />
               新建标签<kbd>{newTabShortcut.label}</kbd>
             </button>
+            {remoteFileHost && (
+              <button onClick={() => openDocument({op:"address",host:remoteFileHost})}>
+                <FilePenLine />打开远程文件<kbd>{shortcut}</kbd>
+              </button>
+            )}
             {(supported() || !localTerminalSupported()) && (
               <button onClick={() => openDocument({op:"pick"})}><FilePenLine />
-                {supported() ? <>打开本地文档<kbd>{shortcut}</kbd></> : "文档编辑示例"}
+                {supported() ? <>打开本地文档{!remoteFileHost && <kbd>{shortcut}</kbd>}</> : "文档编辑示例"}
               </button>
             )}
             {tools.slice(0, 2).map((kind) => (

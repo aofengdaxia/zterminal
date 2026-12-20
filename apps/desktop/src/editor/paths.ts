@@ -1,17 +1,46 @@
-import type { Terminal, ILink } from "@xterm/xterm";
+import type { Terminal, ILink, IBufferCellPosition } from "@xterm/xterm";
 import type { Open } from "./client";
 import type { SavedHost } from "../owner";
 
-// Match absolute Unix paths only. Do not guess a shell cwd from its prompt or
-// turn URL components, relative paths or terminal control sequences into links.
-export function documentPaths(text: string) {
+export type DocumentAddress = { path: string; line: number };
+export const editable = (name: string) =>
+  /\.(?:ini|conf|config|properties|json|toml|ya?ml|md|markdown|html?|txt)$/i.test(name);
+
+// Explicitly submitted paths can contain spaces. Do not expand anything
+// (including ~, environment variables or shell escapes) in the live shell.
+export function documentAddress(input: string): DocumentAddress | undefined {
+  if (/[\p{Cc}\p{Cf}]/u.test(input)) return;
+  const value = input.trim().replace(/^(["'])(.*)\1$/u, "$2");
+  const match = value.match(/^(.*?):([1-9]\d{0,5})(?::\d+)?$/u);
+  const path = (match?.[1] ?? value).replace(/^(["'])(.*)\1$/u, "$2");
+  if (
+    !path.startsWith("/") ||
+    !editable(path) ||
+    path.length > 4096 ||
+    path
+      .slice(1)
+      .split("/")
+      .some((s) => !s || s === "." || s === "..")
+  )
+    return;
+  return { path, line: Number(match?.[2] ?? 1) };
+}
+
+// A bare name from ls is useful only as an editable hint. Never guess a
+// working directory from the prompt, and never turn a URL into a file.
+export function documentPaths(text: string, includeNames = false) {
   const pattern =
-    /(?:^|[\s("'\x60=，：（])((?:\/[\p{L}\p{N}_.@+-]+)+\.(?:ini|conf|config|properties|json|toml|ya?ml|md|markdown|html?|txt))(?::([1-9]\d{0,5})(?::\d+)?)?(?=$|[\s)"'\x60,;:，。；）])/giu;
+    /(?:^|[\s(\x60=，：（])("[^"\r\n]+"|'[^'\r\n]+'|[\/\p{L}\p{N}_.@+-]+)(:[1-9]\d{0,5}(?::\d+)?)?(?=$|[\s)\x60,;:，。；）])/gu;
   return [...text.matchAll(pattern)].flatMap((match) => {
-    const path = match[1];
-    if (path.split("/").some((p) => p === ".." || p === ".")) return [];
-    const offset = match[0].indexOf("/");
-    return [{ path, line: Number(match[2]) || 1, index: match.index! + offset, text: match[0].slice(offset) }];
+    const token = match[1] + (match[2] ?? "");
+    const absolute = documentAddress(token);
+    const relative =
+      includeNames && !absolute && !match[1].startsWith("/")
+        ? documentAddress("/" + match[1].replace(/^(["'])(.*)\1$/u, "$2").replace(/^\.\//, "") + (match[2] ?? ""))
+        : undefined;
+    if (!absolute && !relative) return [];
+    const address = absolute ?? { path: relative!.path.slice(1), line: relative!.line };
+    return [{ ...address, index: match.index! + match[0].length - token.length, text: token }];
   });
 }
 
@@ -37,28 +66,84 @@ export function documentIntent(question: string) {
   };
 }
 
-export function registerDocuments(term: Terminal, host: SavedHost | null, open: Open) {
+type DocumentLink = DocumentAddress & { text: string; range: ILink["range"] };
+
+// xterm reports one-based physical coordinates, while a printed path can
+// wrap to the next row. Keep the cell map for wide characters and scrollback.
+export function documentLinks(term: Terminal, y: number): DocumentLink[] {
+  const buffer = term.buffer.active;
+  if (buffer.type !== "normal" || term.modes.mouseTrackingMode !== "none") return [];
+  const limit = Math.min(64, Math.ceil(4096 / term.cols) + 2);
+  let first = y - 1;
+  while (first > 0 && buffer.getLine(first)?.isWrapped && y - first <= limit) first--;
+  if (first < 0 || buffer.getLine(first)?.isWrapped) return [];
+  const positions: IBufferCellPosition[] = [];
+  let text = "";
+  for (let row = first; row < first + limit; row++) {
+    const line = buffer.getLine(row);
+    if (!line) return [];
+    const next = buffer.getLine(row + 1);
+    for (let x = 0; x < term.cols; x++) {
+      const cell = line.getCell(x);
+      if (!cell?.getWidth()) continue;
+      if (cell.isInvisible()) return [];
+      // A CJK character may wrap before the final empty cell.
+      if (x === term.cols - 1 && !cell.getChars() && next?.isWrapped && next.getCell(0)?.getWidth() === 2) continue;
+      const chars = cell.getChars() || " ";
+      for (let j = 0; j < chars.length; j++) positions.push({ x: x + 1, y: row + 1 });
+      text += chars;
+    }
+    if (!next?.isWrapped) break;
+    if (row === first + limit - 1) return [];
+  }
+  return documentPaths(text, true).flatMap(({ path, index, text, line }) => {
+    const start = positions[index],
+      end = positions[index + text.length - 1];
+    if (!start || !end || start.y > y || end.y < y) return [];
+    return [{ path, line, text, range: { start, end } }];
+  });
+}
+
+export function documentUnderPointer(term: Terminal, event: { clientX: number; clientY: number }) {
+  const grid = term.element?.querySelector(".xterm-screen")?.getBoundingClientRect();
+  if (!grid || !grid.width || !grid.height) return;
+  const x = Math.floor(((event.clientX - grid.left) * term.cols) / grid.width) + 1;
+  const row = Math.floor(((event.clientY - grid.top) * term.rows) / grid.height);
+  if (x < 1 || x > term.cols || row < 0 || row >= term.rows) return;
+  const y = term.buffer.active.viewportY + row + 1;
+  return documentLinks(term, y).find(
+    ({ range }) => (y > range.start.y || x >= range.start.x) && (y < range.end.y || x <= range.end.x),
+  );
+}
+
+export function openPath(open: Open, host: SavedHost | null, address: DocumentAddress, beside = false) {
+  const { path, line } = address;
+  if (!path.startsWith("/")) {
+    open({ op: "address", host, initial: path + (line > 1 ? ":" + line : "") });
+    return;
+  }
+  open(host ? { op: "remote", host, path } : { op: "path", path }, { line, beside });
+}
+
+export function registerDocuments(term: Terminal, host: SavedHost | null, open: Open, mac: boolean) {
   return term.registerLinkProvider({
     provideLinks(y, callback) {
-      const row = term.buffer.active.getLine(y - 1);
-      if (!row) return callback(undefined);
-      // xterm cells, unlike string offsets, account for double-width CJK.
-      let text = "";
-      const positions: number[] = [];
-      for (let i = 0; i < row.length; i++) {
-        const cell = row.getCell(i);
-        if (!cell?.getWidth()) continue;
-        const ch = cell.getChars() || " ";
-        for (let j = 0; j < ch.length; j++) positions.push(i + 1);
-        text += ch;
-      }
       callback(
-        documentPaths(text).map(({ path, index, text, line }): ILink => ({
+        documentLinks(term, y).map(({ path, line, text, range }): ILink => ({
           text,
-          range: { start: { x: positions[index], y }, end: { x: positions[index + text.length - 1], y } },
+          range,
+          hover() {
+            if (term.element)
+              term.element.title = !path.startsWith("/")
+                ? "双击补全文件路径"
+                : "双击打开 · 右键查看更多 · " + (mac ? "⌥" : "Alt") + " 双击在右侧打开";
+          },
+          leave() {
+            term.element?.removeAttribute("title");
+          },
           activate(event) {
-            if (!(event.metaKey || event.ctrlKey)) return;
-            open(host ? { op: "remote", host, path } : { op: "path", path }, { line, beside: event.altKey });
+            if (event.button !== 0 || !(mac ? event.metaKey : event.ctrlKey)) return;
+            openPath(open, host, { path, line }, event.altKey);
           },
         })),
       );

@@ -1,0 +1,49 @@
+.path-dialog {
+  font-size: 13px;
+}
+.path-dialog svg {
+  width: 15px;
+  height: 15px;
+  flex: none;
+}
+.path-origin,
+.path-dialog button {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+.path-origin {
+  color: var(--green);
+  gap: 8px;
+}
+.path-origin strong {
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.path-origin small {
+  white-space: nowrap;
+  color: var(--sub);
+}
+.path-dialog label {
+  color: var(--sub);
+}
+.path-dialog input {
+  font: 13px/1.6 var(--mono);
+}
+.path-dialog p {
+  color: var(--sub);
+  font-size: 12px;
+  line-height: 1.7;
+}
+.path-dialog [role="alert"] {
+  color: #ffb3a6;
+}
+.path-dialog .path-browse {
+  color: var(--accent);
+  margin-right: auto;
+  padding: 7px 2px;
+}
+.path-dialog .modal-actions button {
+  padding-inline: 9px;
+}

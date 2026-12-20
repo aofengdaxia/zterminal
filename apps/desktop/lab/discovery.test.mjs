@@ -1700,6 +1700,7 @@ test("Mac file manager scopes typed paths, preview, edit and both drag direction
     Object.defineProperty(navigator, "userAgent", { value: "Macintosh" });
     window.isTauri = true;
     window.operations = [];
+    Object.defineProperty(navigator, "clipboard", {value:{writeText:async text=>{window.copied=text;}}});
     const host = { id: "saved-id", revision: "v1", fingerprint: "",
       profile: { alias: "杭州测试机", login: "tester", address: "test.invalid", port: 22, method: "password" } };
     let ready = false;
@@ -1838,6 +1839,39 @@ test("Mac file manager scopes typed paths, preview, edit and both drag direction
   assert.deepEqual((await actions()).at(-1), {
     op: "download", source: "/srv/web-api/access.log", folder: "folder-id", bytes: 85723,
   });
+  // Context actions always address the clicked item, not an older selection.
+  const contextMenu = page.getByRole("menu");
+  const item = (label) => contextMenu.getByRole("menuitem", { name: label, exact: true });
+  const rightClick = (pane, name) => entry(pane, name).click({ button: "right" });
+  await entry(left, "nginx.conf").click();
+  await rightClick(left, "app.py");
+  assert.equal(await entry(left, "app.py").getAttribute("aria-pressed"), "true");
+  await item("上传").waitFor();
+  assert.equal(await item("复制远程路径").count(), 0);
+  await item("重命名").click();
+  const localName = left.getByLabel("新名称");
+  assert.equal(await localName.inputValue(), "app.py");
+  await localName.press("Escape");
+  await entry(left, "app.py").press("Shift+F10");
+  await item("快速查看").waitFor();
+  await page.keyboard.press("End");
+  assert.ok(await item("删除").evaluate((el) => el === document.activeElement));
+  await page.keyboard.press("Escape");
+  await contextMenu.waitFor({ state: "detached" });
+  assert.ok(await entry(left, "app.py").evaluate((el) => el === document.activeElement));
+  await entry(right, "server.py").click();
+  await rightClick(right, "app.conf");
+  await item("在右侧打开").waitFor();
+  assert.ok(await item("下载").isEnabled());
+  await item("复制远程路径").waitFor();
+  if (process.env.ZT_FILES_SCREENSHOTS)
+    await page.screenshot({ path: process.env.ZT_FILES_SCREENSHOTS + "/file-menu.png" });
+  await item("复制远程路径").click();
+  assert.equal(await page.evaluate(() => window.copied), "/srv/web-api/app.conf");
+  await rightClick(left, "app.py");
+  await page.mouse.click(28, 100);
+  await contextMenu.waitFor({ state: "detached" });
+  assert.equal((await actions()).length, 4);
   const external = async (pane, kind, token) => {
     const box = await pane.boundingBox();
     await page.evaluate(event => window.dropReceiver.onmessage(event),
@@ -1852,16 +1886,21 @@ test("Mac file manager scopes typed paths, preview, edit and both drag direction
   await external(right, "drop", "once");
   await files.getByText("已校验并上传文件").waitFor();
   assert.deepEqual((await actions()).at(-1), { op: "upload", directory: "/srv/web-api", drop_token: "once" });
-  await entry(right, "server.py").click();
-  await click(right, "重命名选中项 · F2");
+  await rightClick(right, "server.py");
+  await item("重命名").click();
   const name = right.getByLabel("新名称");
   await name.fill("../outside");
   assert.ok(await right.getByTitle("保存名称").isDisabled());
   await go(name, "app.conf");
-  await files.getByRole("alert").getByText(/目标已存在/).waitFor();
+  await files
+    .getByRole("alert")
+    .getByText(/目标已存在/)
+    .waitFor();
   await go(name, "worker.py");
-  await entry(right, "worker.py").click();
-  await click(right, "删除选中项");
+  await entry(right, "app.conf").click();
+  await rightClick(right, "worker.py");
+  await item("删除").click();
+  assert.equal((await actions()).at(-1).entry.name, "worker.py");
   await files.getByText("已取消操作").waitFor();
   assert.equal((await actions()).at(-1).action.op, "delete");
   await entry(right, "worker.py").waitFor();
@@ -1871,14 +1910,29 @@ test("Mac file manager scopes typed paths, preview, edit and both drag direction
   await left.getByText("本机 · 交付目录").waitFor();
   await entry(left, "app.py").press("F2");
   await go(left.getByLabel("新名称"), "local.py");
-  assert.deepEqual((await actions()).at(-1), { op: "local", token: "local-4", action: { op: "rename", name: "local.py" } });
-  await entry(left, "app.py").click();
-  await click(left, "删除选中项");
+  assert.deepEqual((await actions()).at(-1), {
+    op: "local",
+    token: "local-4",
+    action: { op: "rename", name: "local.py" },
+  });
+  await rightClick(left, "app.py");
+  await item("删除").click();
   await files.getByText("已取消操作").waitFor();
   assert.deepEqual((await actions()).at(-1), { op: "local", token: "local-4", action: { op: "delete" } });
   await page.setViewportSize({ width: 540, height: 400 });
-  for (const pane of [left, right]) assert.ok(await pane.evaluate(n => n.scrollWidth <= n.clientWidth));
-  if (process.env.ZT_FILES_SCREENSHOTS) await page.screenshot({ path: process.env.ZT_FILES_SCREENSHOTS + "/compact.png" });
+  for (const pane of [left, right]) assert.ok(await pane.evaluate((n) => n.scrollWidth <= n.clientWidth));
+  await rightClick(right, "启动说明.txt");
+  const bounds = await contextMenu.boundingBox();
+  assert.ok(
+    bounds && bounds.x >= 0 && bounds.x + bounds.width <= 540 && bounds.y >= 0 && bounds.y + bounds.height <= 400,
+  );
+  await page.keyboard.press("Escape");
+  await right.locator(".fm-head").click({ button: "right" });
+  await item("刷新目录").waitFor();
+  assert.equal(await item("删除").count(), 0);
+  await page.keyboard.press("Escape");
+  if (process.env.ZT_FILES_SCREENSHOTS)
+    await page.screenshot({ path: process.env.ZT_FILES_SCREENSHOTS + "/compact.png" });
   await external(right, "drop", "slow");
   await files.getByText(/正在上传/).waitFor();
   await page.getByTitle("关闭 文件 · 杭州测试机", { exact: true }).click();
@@ -1911,7 +1965,9 @@ test("Mac file manager scopes typed paths, preview, edit and both drag direction
   await jobs.getByText("没有匹配的任务").waitFor();
   await jobs.getByLabel("搜索传输任务").fill("tester");
   await detail.getByText("/srv/web-api/app.py").waitFor();
-  await page.evaluate(() => { window.task.status = "unknown"; });
+  await page.evaluate(() => {
+    window.task.status = "unknown";
+  });
   await jobs.getByTitle("刷新传输任务").click();
   await detail.getByText(/不会重试/).waitFor();
   assert.equal(await entry(detail, "继续传输").count(), 0);
@@ -3027,7 +3083,8 @@ async function editorPage(t) {
     Object.defineProperty(navigator, "userAgent", { value: "Macintosh" });
     window.isTauri = true;
     window.docs = [];
-    let opened = false;
+    window.typed = [];
+    const frames = new Map();
     const host = {
       id: "saved",
       revision: "v1",
@@ -3054,12 +3111,18 @@ async function editorPage(t) {
     window.__TAURI_INTERNALS__ = {
       transformCallback: () => 3,
       invoke: async (cmd, args) => {
-        if (cmd === "open_terminal") return { id: 1, tag: null };
-        if (cmd === "terminal_read") {
-          if (opened) return new Promise(() => {});
-          opened = true;
-          return { kind: "ready" };
+        if (cmd === "open_terminal") {
+          const id = frames.size + 1;
+          const output = args.target
+            ? "nginx: configuration file /etc/nginx/nginx.conf:6\r\n"
+              + "PHP · /etc/php.ini:2\r\n" + "部署文档 · release notes · /srv/web/releases/production /srv/示例/README.md:3\r\n"
+              + "$ ls\r\nnginx.conf    php.ini\r\n$ "
+            : "local /tmp/README.md:3\r\n$ ";
+          frames.set(id,[{kind:"ready"},{kind:"data",bytes:Array.from(new TextEncoder().encode(output))}]);
+          return {id,tag:null};
         }
+        if (cmd === "terminal_read") return frames.get(args.id).shift() ?? new Promise(()=>{});
+        if (cmd === "terminal_input" && args.frame.op==="data") window.typed.push(args.frame.bytes);
         if (cmd === "mac_hosts") return { kind: "hosts", hosts: [host], legacy: false };
         if (cmd === "mac_open_files") return "session";
         if (cmd === "mac_local_files")
@@ -3086,6 +3149,7 @@ async function editorPage(t) {
             return {running:true,files:[{ticket:name,name,location:name}]};
           }
           if (r.op === "found") return {id:r.ticket,name:r.ticket,text:files[r.ticket],crlf:false};
+          if (r.path === "/etc/missing.ini") throw "editor_io";
           if (r.op === "linked") return {
             answer:"请求体和 PHP 上传限制都需调整。表单总大小要留出余量。",
             edits:r.parts.map(({id}) => id==="nginx.conf" ?
@@ -3326,4 +3390,92 @@ test("service workflow links two drafts and requires save, check and explicit re
   await button("应用到草稿").click();
   assert.match(await pane.locator(".cm-content").innerText(),/2m;/);
   assert.equal((await docs("save")).length,2);
+});
+
+test("shell documents use the printed path and current host without writing to the PTY", async (t) => {
+  const { page } = await editorPage(t);
+  const pane = page.locator(".pane.current");
+  const shell = pane.locator(".xterm-screen");
+  const dialog = page.getByRole("dialog");
+  const field = dialog.getByLabel("文件绝对路径");
+  const fileButton = pane.locator(".live-footer").getByLabel("打开文件");
+  const closeDoc = async () => {
+    await page.locator(".tab.active .tab-x").click();
+    await shell.waitFor();
+  };
+  const opens = () => page.evaluate(() => window.docs.filter((d) => d.op !== "close"));
+  const point = async (x, y) => {
+    const { width, height } = await shell.boundingBox();
+    const [, cols, rows] = (await pane.locator(".live-footer").innerText()).match(/(\d+) × (\d+)/);
+    return { x: ((x + 0.5) * width) / cols, y: ((y + 0.5) * height) / rows };
+  };
+  await pane
+    .locator(".xterm-rows")
+    .getByText(/README/)
+    .first()
+    .waitFor();
+  await shell.dblclick({ position: await point(10, 0) });
+  await pane.locator(".doc-coords").getByText(/3 行/).waitFor();
+  assert.deepEqual((await opens())[0], { op: "path", path: "/tmp/README.md" });
+  await closeDoc();
+  await fileButton.click();
+  await field.fill("nginx.conf");
+  assert.equal(await dialog.getByRole("button", { name: "打开", exact: true }).isDisabled(), true);
+  await page.keyboard.press("Escape");
+  await dialog.waitFor({ state: "detached" });
+  await page.getByTitle("新建标签", { exact: true }).click();
+  await dialog.getByRole("button", { name: "连接", exact: true }).click();
+  await pane.locator(".xterm-rows").getByText(/nginx/).first().waitFor();
+  await shell.dblclick({ position: await point(3, 4) });
+  await field.waitFor();
+  assert.equal(await field.inputValue(), "nginx.conf");
+  assert.equal(await field.evaluate((el) => el.selectionStart), 0);
+  await field.press("Escape");
+  await dialog.waitFor({ state: "detached" });
+  await shell.click({ position: await point(32, 0) });
+  assert.equal((await opens()).length, 1);
+  await shell.dblclick({ position: await point(34, 0) });
+  await pane.locator(".doc-coords").getByText(/6 行/).waitFor();
+  const target = { host_id: "saved", revision: "v1" };
+  assert.deepEqual((await opens()).at(-1), { op: "remote", target, path: "/etc/nginx/nginx.conf" });
+  await closeDoc();
+  await shell.click({ position: await point(10, 1), modifiers: ["Meta"] });
+  await pane.locator(".doc-coords").getByText(/2 行/).waitFor();
+  await closeDoc();
+  await shell.click({ position: await point(10, 1), button: "right" });
+  const menu = page.getByRole("menu");
+  await menu.getByText("php.ini").waitFor();
+  if (process.env.ZT_SCREEN_DIR) await page.screenshot({ path: process.env.ZT_SCREEN_DIR + "/shell-menu.png" });
+  await menu.getByRole("menuitem", { name: "在右侧打开" }).click();
+  await pane.locator(".doc-coords").getByText(/2 行/).waitFor();
+  assert.ok(await page.locator(".xterm-screen:visible").count());
+  await closeDoc();
+  await page.keyboard.press("Meta+o");
+  await field.fill("/etc/missing.ini");
+  await field.press("Enter");
+  await dialog
+    .getByRole("alert")
+    .getByText(/未能读写/)
+    .waitFor();
+  await field.fill("/srv/站点 1/php.ini:4");
+  if (process.env.ZT_SCREEN_DIR) await page.screenshot({ path: process.env.ZT_SCREEN_DIR + "/shell-open.png" });
+  await field.press("Enter");
+  await pane.locator(".doc-coords").getByText(/4 行/).waitFor();
+  assert.deepEqual((await opens()).at(-1), { op: "remote", target, path: "/srv/站点 1/php.ini" });
+  await closeDoc();
+  await page.setViewportSize({ width: 540, height: 400 });
+  await page.waitForFunction(() =>
+    document.querySelector(".pane.current .xterm-rows").children[3]?.innerText.includes("md:3"),
+  );
+  await shell.dblclick({ position: await point(4, 3), modifiers: ["Alt"] });
+  await pane.locator(".doc-coords").getByText(/3 行/).waitFor({ state: "attached" });
+  assert.deepEqual((await opens()).at(-1), { op: "remote", target, path: "/srv/示例/README.md" });
+  await closeDoc();
+  await fileButton.click();
+  await dialog.getByText("浏览远程文件").click();
+  await pane.locator('[data-file-side="remote"]').getByText("nginx.conf", { exact: true }).click({ button: "right" });
+  await menu.getByRole("menuitem", { name: "打开", exact: true }).click();
+  await pane.locator(".doc-place").getByText("/etc/nginx/nginx.conf").waitFor();
+  assert.deepEqual((await opens()).at(-1), { op: "remote", target, path: "/etc/nginx/nginx.conf" });
+  assert.deepEqual(await page.evaluate(() => window.typed), []);
 });
