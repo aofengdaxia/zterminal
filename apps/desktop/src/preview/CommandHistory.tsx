@@ -40,7 +40,7 @@ export type HistoryContext = {
 };
 type Props = HistoryContext & {
   shell: string[];
-  live?: { entries: { command: string; index: number }[]; notice: string; enable?: () => void; enableLabel?: string };
+  live?: { collect?:()=>void; entries: { command: string; index: number }[]; notice: string; enable?: () => void; enableLabel?: string };
   hasDraft: boolean;
   onFill: (command: string) => void;
   onClose: () => void;
@@ -91,6 +91,9 @@ export function CommandHistory({
     }
     function escape(e: KeyboardEvent) {
       if (e.key !== "Escape" || e.isComposing) return;
+      // WebKit can deliver a second Escape to the newly focused xterm.
+      // Readline then interprets the next letter as an Alt shortcut.
+      e.preventDefault();
       e.stopImmediatePropagation();
       if (confirm) {
         request(undefined);
@@ -128,6 +131,7 @@ export function CommandHistory({
         <History />
         <h2>命令历史</h2>
         <span title={hostName}>{hostName}</span>
+        {live?.collect && <button className="collect-commands" onClick={live.collect}>整理为手册</button>}
         <button className="icon-btn" title="关闭历史" onClick={onClose}>
           <X />
         </button>

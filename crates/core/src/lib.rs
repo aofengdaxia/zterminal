@@ -1,6 +1,8 @@
-//! Service decisions. Only the daemon calls this entry point.
+//! Shared policy and service decisions. The daemon owns request dispatch.
 pub mod audit;
+pub mod history;
 mod inventory;
+pub mod manuals;
 pub mod output;
 pub mod tasks;
 pub use inventory::{AccessError, Host, Inventory, TrustedHost, valid_id};

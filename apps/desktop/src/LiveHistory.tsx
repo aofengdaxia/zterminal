@@ -6,7 +6,7 @@ import type { Completed } from "./bashPrompt";
 import { CommandHistory } from "./preview/CommandHistory";
 import { historyLimit, type CommandRecord } from "./preview/model";
 
-type Entry = Required<Pick<CommandRecord, "code" | "session" | "time" | "cwd" | "command">>;
+type Entry = { source?:CommandRecord["source"] } & Required<Pick<CommandRecord, "code" | "session" | "time" | "cwd" | "command">>;
 type ShellEntry = { index: number; command: string };
 const changed = new EventTarget();
 const unavailable = "无法读写本机历史，请检查数据目录和文件完整性";
@@ -34,7 +34,7 @@ export function useLiveHistory(host: SavedHost | null) {
       try {
         const entries = await invoke<Entry[]>("terminal_history", { action: { op: "list", host: target } });
         if (closed || version !== latest) return;
-        list(entries.map((r) => ({ ...r, source: "manual", failed: r.code !== 0 })));
+        list(entries.map((r) => ({ ...r, source: r.source ?? "manual", failed: r.code !== 0 })));
       } catch {
         if (!closed && version === latest) { list([]); report(unavailable); }
       }
@@ -92,7 +92,7 @@ export function useLiveHistory(host: SavedHost | null) {
     }
   }
 
-  function button(name: string, fill: (text: string) => boolean, focus: () => void, integrated: boolean, newBash?: () => void) {
+  function button(name: string, fill: (text: string) => boolean, focus: () => void, integrated: boolean, collect:()=>void, newBash?: () => void) {
     function close() {
       open(false);
       focus();
@@ -100,7 +100,7 @@ export function useLiveHistory(host: SavedHost | null) {
     return visible ? (
       <CommandHistory
         sessionId={session} hostName={name} records={records} persistent
-        live={{ entries: shell, notice: notice || (writeFailed ? unavailable : session ? "" : newBash ? "需 Bash 4.4+，新标签不影响当前会话" : "本次未启用历史，可查看以往记录"),
+        live={{ entries: shell, collect:()=>{ close();collect(); }, notice: notice || (writeFailed ? unavailable : session ? "" : newBash ? "需 Bash 4.4+，新标签不影响当前会话" : "本次未启用历史，可查看以往记录"),
           enable: integrated && local.current && !enabling ? enableLocal : newBash ? () => { close(); newBash(); } : undefined,
           enableLabel: newBash ? "新开 Bash 历史标签" : undefined }}
         shell={[]} hasDraft={false} onClose={close}
@@ -124,5 +124,5 @@ export function useLiveHistory(host: SavedHost | null) {
         aria-haspopup="dialog" onClick={() => { report(""); open(true); }}><History /></button>
     );
   }
-  return { begin, enableLocal, record, button, visible, enabled: !!session, recording: () => !!current.current };
+  return { begin, enableLocal, record, button, visible, session, enabled: !!session, recording: () => !!current.current };
 }

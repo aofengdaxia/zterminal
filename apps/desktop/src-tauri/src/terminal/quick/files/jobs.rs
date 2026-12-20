@@ -47,6 +47,8 @@ pub enum Status {
 #[derive(Clone, Serialize, Deserialize)]
 pub struct Summary {
     pub id: String,
+    #[serde(default)]
+    pub host_id: String,
     host: String,
     pub upload: bool,
     pub remote: String,
@@ -122,6 +124,7 @@ impl Job {
             staged: false,
             inode: None,
             info: Summary {
+                host_id: host.id.clone(),
                 id: store::id()?,
                 host: host.profile.description(),
                 upload,
@@ -281,7 +284,42 @@ impl Jobs {
     }
     pub fn list(&self, base: &Path) -> Result<Vec<Summary>> {
         self.with(base, |s| {
-            Ok(s.rows.iter().map(|j| j.info.clone()).collect())
+            Ok(s.rows
+                .iter()
+                .map(|j| Summary {
+                    host_id: j.host_id.clone(),
+                    ..j.info.clone()
+                })
+                .collect())
+        })
+    }
+    pub fn receipts(
+        &self,
+        base: &Path,
+        target: &zterminal_protocol::terminal::Target,
+    ) -> Result<Vec<crate::terminal::manuals::Receipt>> {
+        self.with(base, |s| {
+            Ok(s.rows
+                .iter()
+                .filter(|job| {
+                    job.host_id == target.host_id
+                        && job.revision == target.revision
+                        && job.info.status == Status::Completed
+                })
+                .map(|job| crate::terminal::manuals::Receipt {
+                    id: job.info.id.clone(),
+                    time: job.info.created,
+                    action: if job.info.upload {
+                        "upload"
+                    } else {
+                        "download"
+                    },
+                    bytes: Some(job.info.total),
+                    sha256: job
+                        .digest
+                        .map(|h| h.iter().map(|b| format!("{b:02x}")).collect()),
+                })
+                .collect())
         })
     }
     pub fn start(&self, base: &Path, job: &Job) -> Result<()> {
@@ -403,7 +441,11 @@ impl Jobs {
             }
             if matches!(job.info.status, Status::Completed | Status::Cancelled) {
                 job.local.clear();
-                job.digest = None;
+                // Keep only the verified content identity for a completed
+                // receipt. Local picker paths and partial transfers stay private.
+                if job.info.status == Status::Cancelled {
+                    job.digest = None;
+                }
                 job.staged = false;
             }
             s.save()

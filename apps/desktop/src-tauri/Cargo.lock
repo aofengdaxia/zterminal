@@ -6486,6 +6486,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "zterminal-core"
+version = "0.1.0"
+dependencies = [
+ "serde",
+ "zterminal-protocol",
+]
+
+[[package]]
 name = "zterminal-desktop"
 version = "0.1.0"
 dependencies = [
@@ -6514,6 +6522,7 @@ dependencies = [
  "tokio",
  "zeroize",
  "zterminal-bridge",
+ "zterminal-core",
  "zterminal-ipc",
  "zterminal-protocol",
  "zterminal-shell",

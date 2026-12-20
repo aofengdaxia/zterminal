@@ -1996,6 +1996,7 @@ async function databasePage(t) {
         return {kind:"ready"};
       }
       if(cmd==="mac_hosts")return {kind:"hosts",hosts:[{id:"local",revision:"rev",profile:{alias:"开发机"}}]};
+      if(cmd==="manuals" && r.op==="list")return [];
       if(cmd!=="database_request")return;
       window.calls.push(r);
       if(r.op==="list")return [];
@@ -2248,11 +2249,9 @@ test("splitting a lone real database by menu or drag opens one fresh local PTY, 
   assert.deepEqual(await page.evaluate(() => window.released),[1,2,3,4]);
   assert.equal(await page.evaluate(() => window.calls.filter(r=>r.op==="connect").length),1);
   await menu(page,"操作手册");
-  await page.getByText("服务器健康巡检",{exact:true}).click();
-  await page.getByText("运行 3 步",{exact:true}).click();
-  const sample = page.getByRole("dialog",{name:"演示任务详情"});
-  await sample.waitFor();
-  assert.equal(await sample.getByText("打开会话").count(),0);
+  await page.getByRole("region",{name:"本机操作手册"}).waitFor();
+  assert.equal(await page.getByText("服务器健康巡检",{exact:true}).count(),0);
+  assert.equal(await page.getByRole("dialog",{name:"演示任务详情"}).count(),0);
   assert.equal(await page.locator(".tab-name").count(),2);
   assert.equal(await page.locator(".metrics, .live-screen").count(),0);
   assert.equal(await page.evaluate(() => window.opened.length),4);
@@ -2400,6 +2399,14 @@ test("Mac real terminal history is opt-in, scoped, refill-only and searchable se
   const rows=pane.locator(".xterm-rows");
   await rows.getByText(/dev@private/).first().waitFor();
   const clock=pane.getByTitle("命令历史",{exact:true});
+  await page.evaluate(()=>{
+    window.addEventListener("keydown",function observe(e) {
+      if(e.key==="Escape") {
+        window.removeEventListener("keydown",observe,true);
+        window.setTimeout(()=>{window.escapePrevented=e.defaultPrevented;},0);
+      }
+    },true);
+  });
   const field=pane.locator(".xterm-helper-textarea");
   async function df() {
     await field.focus();
@@ -2414,8 +2421,12 @@ test("Mac real terminal history is opt-in, scoped, refill-only and searchable se
   await clock.click();
   await pane.getByText("启用本次历史").click();
   await pane.getByText(/zsh · 历史/).waitFor();
+  const n=await page.evaluate(()=>window.keys.length);
   await page.keyboard.press("Escape");
+  await page.waitForFunction(()=>window.escapePrevented!==undefined);
+  assert.equal(await page.evaluate(()=>window.escapePrevented),true);
   await df();
+  assert.equal(await page.evaluate(n=>window.keys.slice(n).includes("\x1b"),n),false);
   await page.waitForFunction(()=>window.histories.length===1);
   await field.focus();
   const before=await page.evaluate(()=>window.keys.length);
@@ -2658,4 +2669,202 @@ test("paired executor Linux settings open the existing native authorization flow
   await page.getByRole("button",{name:/订单测试机.*管理授权/}).waitFor();
   await button("模型与终端").click();
   await button("助手可访问的主机").waitFor();
+});
+
+test("real manuals collect opt-in AI and manual successes, review versions, stage without Enter and stop on failure", async t=>{
+  const page=await macShell(t);
+  await page.setViewportSize({width:1080,height:940});
+  await page.evaluate(()=>{
+    const prev=window.__TAURI_INTERNALS__.invoke;
+    window.bookCalls=[];
+    const catalog=[];
+    let rows=[];
+    window.__TAURI_INTERNALS__.invoke=async(command,args)=>{
+      if(command==="mac_hosts")return {kind:"hosts",hosts:[]};
+      if(command!=="manuals")return prev(command,args);
+      const r=args.request;
+      window.bookCalls.push(r);
+      switch(r.op) {
+        case "list":return catalog.slice();
+        case "sources":
+          rows=[...window.histories].reverse().map((e,i)=>({key:"source"+i,session:e.session,time:e.time,
+            kind:e.source??"manual",command:e.command,cwd:null,bytes:null,sha256:null}));
+          return {rows,session:r.session};
+        case "save": {
+          const record={...r.draft,id:"e".repeat(32),version:catalog.length+1,host:null,time:Date.now(),
+            steps:r.draft.steps.map(edit=>({edit,source:rows.find(x=>x.key===edit.key)}))};
+          catalog.push(record);
+          return record;
+        }
+        case "plan":return {changed:false,commands:catalog.at(-1).steps.map(({edit,source},i)=>{
+          const words=source.command.split(" ");
+          if(edit.parameter!=null)words[edit.parameter]=r.values[i];
+          return words.join(" ");
+        })};
+        case "delete":catalog.length=0;return null;
+        default:throw Error(r.op);
+      }
+    };
+  });
+  const pane=page.locator(".pane.current");
+  const field=pane.locator(".xterm-helper-textarea");
+  const ask=pane.getByLabel("向 AI 提问",{exact:true});
+  const question=async text=>{
+    await field.focus();
+    await page.keyboard.insertText(text);
+    await ask.press("Enter");
+  };
+  const screenshot=async name=>{
+    if(process.env.ZT_SCREEN_DIR)await page.screenshot({path:process.env.ZT_SCREEN_DIR+"/"+name+".png"});
+  };
+  await pane.locator(".xterm-rows").getByText(/dev@private/).first().waitFor();
+  await pane.getByTitle("命令历史",{exact:true}).click();
+  await pane.getByText("启用本次历史").click();
+  await pane.getByText(/zsh · 历史/).waitFor();
+  await page.keyboard.press("Escape");
+  await question("根目录");
+  await pane.getByText("执行并解读").waitFor();
+  await page.keyboard.press("Enter");
+  await ask.waitFor({state:"detached"});
+  await page.evaluate(()=>window.finishStep(0,"root-volume 67Gi unused"));
+  await pane.getByRole("note").getByText(/根分区还剩/).waitFor();
+  await page.keyboard.press("Escape");
+  await page.waitForFunction(()=>window.histories.length===1);
+  assert.equal(await page.evaluate(()=>window.histories[0].source),"assistant");
+  await field.focus();
+  await page.keyboard.insertText("uptime");
+  await page.waitForFunction(()=>document.querySelector(".xterm-rows").innerText.trim().endsWith("uptime"));
+  await page.keyboard.press("Enter");
+  await page.evaluate(()=>window.finishStep(0,"10 days"));
+  await page.waitForFunction(()=>window.histories.length===2);
+  await question("保存为手册");
+  const library=page.getByRole("region",{name:"本机操作手册"});
+  await library.locator('.mb-rows button[aria-pressed="true"]').waitFor();
+  const steps=library.locator(".mb-steps article");
+  assert.equal(await steps.count(),1);
+  await library.locator(".mb-rows button").filter({hasText:"uptime"}).click();
+  assert.equal(await steps.count(),2);
+  await library.getByLabel("手册名称").fill("检查磁盘和负载");
+  await library.getByLabel("用途说明").fill("部署前查看根分区剩余空间和系统负载");
+  await library.getByLabel("前置条件与权限").fill("确认需要检查的挂载点");
+  await steps.first().getByLabel("目的").fill("检查可用空间");
+  await steps.first().getByLabel("核验方法").fill("可用空间大于 20 GiB");
+  await steps.first().getByLabel("失败处理").fill("确认目标目录是否存在");
+  await library.getByLabel("每次运行时填写").selectOption("2");
+  await screenshot("manual-draft");
+  await library.getByRole("button",{name:"保存手册",exact:true}).click();
+  await library.getByLabel("第 1 步 · 绝对路径").fill("/var");
+  const payload=await page.evaluate(()=>window.bookCalls.find(c=>c.op==="save"));
+  assert.doesNotMatch(JSON.stringify(payload),/root-volume|df -h|uptime|67Gi|10 days|根目录/);
+  const before=await page.evaluate(()=>window.keys.length);
+  await library.getByRole("button",{name:"核对目标与参数"}).click();
+  await library.getByText("开始逐步指引").waitFor();
+  await page.setViewportSize({width:1080,height:1120});
+  await screenshot("manual-review");
+  await page.setViewportSize({width:540,height:800});
+  assert.ok(await library.evaluate(e=>e.scrollWidth<=e.clientWidth+1));
+  await page.setViewportSize({width:1080,height:940});
+  await library.getByText("开始逐步指引").click();
+  const guide=pane.getByLabel("逐步执行手册");
+  await guide.waitFor();
+  assert.equal(await page.evaluate(()=>window.keys.length),before);
+  await guide.getByText("填入终端").click();
+  await guide.getByText("已填入，请核对后按回车").waitFor();
+  await page.waitForFunction(()=>document.querySelector(".xterm-rows").innerText.trim().endsWith("df -h /var"));
+  assert.deepEqual(await page.evaluate(n=>window.keys.slice(n),before),["\x1b[200~df -h /var\x1b[201~"]);
+  assert.equal(await page.evaluate(()=>window.bookCalls.filter(c=>c.op==="plan"&&c.terminal===1).length),2);
+  await screenshot("manual-guide");
+  await page.keyboard.press("Enter");
+  await page.evaluate(()=>window.finishStep(7,"failed"));
+  await guide.getByText(/退出码 7/).waitFor();
+  await guide.getByText(/确认目标目录是否存在/).waitFor();
+  await page.waitForFunction(()=>window.histories.length===3);
+  assert.equal(await page.evaluate(()=>window.histories[0].source),"book");
+  assert.deepEqual(await page.evaluate(n=>window.keys.slice(n+1),before),["\r"]);
+  await guide.getByLabel("结束指引").click();
+  await question("按上次的方法检查磁盘");
+  await library.getByTitle("编辑手册").click();
+  assert.equal(await page.evaluate(()=>window.asks.length),1);
+  await library.getByLabel("手册名称").fill("检查磁盘与负载");
+  await library.getByText("保存为 v2").click();
+  await library.getByText(/标题已修改/).waitFor();
+  await library.getByLabel("手册版本").selectOption("1");
+  await library.getByText(/历史版本仅供阅读/).waitFor();
+  assert.equal(await library.getByText("核对目标与参数").count(),0);
+  await library.getByLabel("手册版本").selectOption("2");
+  await library.getByTitle("删除手册").click();
+  await library.getByRole("button",{name:"确认删除"}).click();
+  await library.getByText("从一次成功的操作开始").waitFor();
+  assert.equal(await page.evaluate(()=>window.histories.length),3);
+});
+
+test("manual transfer receipts remain metadata and switching SSH machines requires fresh review", async t=>{
+  const page=await createPage(t);
+  await page.addInitScript(()=>{
+    Object.defineProperty(navigator,"userAgent",{value:"Macintosh"});
+    window.isTauri=true;
+    const host=(id,alias)=>({id,revision:"v1",fingerprint:"pin",profile:{
+      alias,environment:"test",login:"ops",address:id+".invalid",port:22,method:"password",
+    }});
+    const targets=[host("new","备用机"),host("old","原主机")];
+    const ready=new Set();
+    let next=0;
+    window.invocations=[];
+    const receipt={key:"task_fixture",kind:"upload",session:"",time:12340,bytes:24,
+      sha256:"c".repeat(64),command:null,cwd:null};
+    window.__TAURI_INTERNALS__={invoke:async(cmd,args)=>{
+      if(cmd==="mac_hosts")return {kind:"hosts",hosts:targets};
+      if(cmd==="open_terminal")return {id:++next,tag:"b1".repeat(16)};
+      if(cmd==="terminal_read"){
+        if(ready.has(args.id))return new Promise(()=>{});
+        ready.add(args.id);return {kind:"ready"};
+      }
+      if(cmd==="mac_file_tasks")return [{host_id:"old",id:"fixture",name:"fixture.bin",remote:"/srv/fixture.bin",
+        host:"原主机\nops@old.invalid",status:"completed",upload:true,phase:"complete",bytes:24,total:24,created:12}];
+      if(cmd==="manuals"){
+        const r=args.request;
+        window.invocations.push(r);
+        if(r.op==="list")return [];
+        if(r.op==="sources")return {rows:[receipt],session:null};
+        if(r.op==="save")return {...r.draft,host:"old",time:12345,id:"a".repeat(32),version:1,
+          steps:r.draft.steps.map(edit=>({edit,source:receipt}))};
+        if(r.op==="plan")return {changed:true,commands:[null]};
+      }
+      if(cmd==="mac_transfer"||cmd==="mac_model"&&args.request.op!=="read"||cmd==="terminal_input"&&args.frame.op==="data")
+        window.invocations.push({op:"unexpected_side_effect"});
+    }};
+  });
+  await visit(page,"http://zt.invalid",true);
+  await page.locator(".live-footer").getByText("已连接").waitFor();
+  await page.getByTitle("新建标签",{exact:true}).click();
+  await page.getByRole("button",{name:"连接",exact:true}).first().click();
+  await page.locator(".pane.current .live-footer").getByText("已连接").waitFor();
+  await menu(page,"任务记录");
+  await page.getByRole("button",{name:"整理为手册",exact:true}).click();
+  const library=page.getByRole("region",{name:"本机操作手册"});
+  await library.locator(".mb-editor").getByText(/SHA-256/).waitFor();
+  assert.doesNotMatch(await library.innerText(),/fixture\.bin/);
+  await library.getByLabel("手册名称").fill("核对制品");
+  await library.getByText("保存手册",{exact:true}).click();
+  const target=library.locator(".mb-run select");
+  await target.waitFor();
+  assert.equal(await target.inputValue(),"");
+  assert.match(await target.innerText(),/备用机/);
+  assert.doesNotMatch(await target.innerText(),/本地/);
+  await target.selectOption({index:1});
+  await library.getByText("核对目标与参数").click();
+  const start=library.getByText("开始逐步指引");
+  await start.waitFor();
+  assert.ok(await start.isDisabled());
+  await library.getByRole("checkbox",{name:/已换主机/}).check();
+  await start.click();
+  const guide=page.getByLabel("逐步执行手册");
+  await guide.getByText("已人工核对").click();
+  await guide.getByText(/指引结束/).waitFor();
+  const calls=await page.evaluate(()=>window.invocations);
+  assert.deepEqual(calls.find(r=>r.op==="sources").target,{host_id:"old",revision:"v1"});
+  const plans=calls.filter(r=>r.op==="plan");
+  assert.equal(plans.length,2);
+  assert.ok(plans.every(r=>r.target.host_id==="new"&&r.terminal===2));
+  assert.doesNotMatch(JSON.stringify(calls),/unexpected_side_effect|fixture\.bin|ops@|\.invalid/);
 });

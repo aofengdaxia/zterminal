@@ -1,3 +1,4 @@
+import { bookIntent, type ManualRequest } from "./manuals";
 import { useLayoutEffect, useRef, useState } from "react";
 import type { Terminal } from "@xterm/xterm";
 import { Check, Copy, History, Settings, X } from "lucide-react";
@@ -18,6 +19,7 @@ type Props = {
   focused: boolean;
   close: () => void;
   settings: () => void;
+  manuals: (intent:ManualRequest)=>void;
   context?: () => string;
   forgetOrigin: () => void;
   insert: (text: string, run: boolean, followUp: boolean, origin?: Origin) => boolean;
@@ -53,7 +55,7 @@ function anchor(node: HTMLElement, term: Terminal) {
   node.style.top = Math.max(0, Math.round(top - lift)) + "px";
 }
 
-export function LiveAssistant({ conclusion, open, term, canSuggest, focused, close, settings, context, insert, forgetOrigin }: Props) {
+export function LiveAssistant({ conclusion, open, term, canSuggest, focused, close, settings, manuals, context, insert, forgetOrigin }: Props) {
   const [attached, attach] = useState<Conclusion>();
   const [draft, edit] = useState("");
   const [history, remember] = useState<Turn[]>([]);
@@ -160,6 +162,8 @@ export function LiveAssistant({ conclusion, open, term, canSuggest, focused, clo
   async function submit(text = draft, automatic?: string) {
     const question = text.trim();
     if (!question || (pending && !automatic)) return;
+    const intent = !automatic && bookIntent(question);
+    if(intent){ close(); manuals(intent); return; }
     const current = ++request.current;
     wait(automatic ? "diagnose" : "ask");
     expand(undefined);

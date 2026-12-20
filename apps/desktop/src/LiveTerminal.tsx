@@ -1,4 +1,7 @@
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
+import { ManualGuide } from "./ManualGuide";
+import { ManualSession } from "./manualRuntime";
+import type { ManualRequest } from "./manuals";
 import { useCloseWarning } from "./CloseGuard";
 import { trackOutput, type Origin, type OutputExcerpt } from "./explainOutput";
 import { OutputNote } from "./AssistantExplanation";
@@ -36,9 +39,12 @@ type Props = {
   search: boolean;
   closeSearch: () => void;
   settings: () => void;
+  manuals:(intent:ManualRequest)=>void;
 };
 
-export default function LiveTerminal({ target, fontSize, focus, begin, tabId, settings, historyShell, newBash, search, closeSearch }: Props) {
+export default function LiveTerminal({ target, fontSize, focus, begin, tabId, settings, manuals, historyShell, newBash, search, closeSearch }: Props) {
+  const [guide,bindGuide]=useState<ManualSession>();
+  const [nearTop,positionGuide]=useState(false);
   const screen = useRef<HTMLDivElement>(null);
   const view = useRef<{ term: Terminal; fit: () => void; fill: (text: string) => boolean; canSuggest: () => boolean; suggest: (text: string, run: boolean, followUp: boolean, origin?: Origin) => boolean; output?: ReturnType<typeof trackOutput>; context: () => string; explainOutput: () => void; stop: () => void } | null>(null);
   const [attempt, retry] = useState<{ compatible: boolean; previous?: string }>({ compatible: false });
@@ -67,6 +73,9 @@ export default function LiveTerminal({ target, fontSize, focus, begin, tabId, se
   const [integrated, detect] = useState(false);
   const [disconnecting, confirm] = useState(false);
   const history = useLiveHistory(target);
+  function books(intent:ManualRequest){
+    manuals({...intent,host:target?.id,session:history.session});
+  }
   const browsing = useRef(false);
   browsing.current = history.visible || search;
   const p = target?.profile;
@@ -113,6 +122,9 @@ export default function LiveTerminal({ target, fontSize, focus, begin, tabId, se
     // part of a command in flight. Never divert its arguments to the editor.
     let awaitingEcho: false | "spaces" | "input" = false;
     let inserting = false;
+    let stagedAI:string|undefined;
+    let guideSession:ManualSession|undefined;
+    let staging=false;
     let summaryTimer: number | undefined;
     let diagnostics: string | undefined;
     let settingsCheck = 0;
@@ -189,7 +201,8 @@ export default function LiveTerminal({ target, fontSize, focus, begin, tabId, se
         if (run) {
           // One user Enter, one frame, no replay. Never use this path in a
           // response callback, on a PTY event, or after the prompt changes.
-          if (history.recording()) monitor?.submitted();
+          stagedAI=undefined;
+          if (history.recording()) monitor?.submitted(origin?.command);
           const linked = output?.begin(origin);
           // A question-linked explanation replaces the optional diagnostic
           // follow-up. One accepted command should cause only one request.
@@ -201,6 +214,7 @@ export default function LiveTerminal({ target, fontSize, focus, begin, tabId, se
           inserting = true;
           try { term.paste(command); } finally { inserting = false; }
           output?.stage(origin);
+          stagedAI=origin?.command;
         }
         return true;
       },
@@ -232,6 +246,7 @@ export default function LiveTerminal({ target, fontSize, focus, begin, tabId, se
       }
     }
     function release() {
+      guideSession?.dispose();
       inFlight.current = false;
       window.clearTimeout(watchdog);
       cancelSummary();
@@ -298,6 +313,7 @@ export default function LiveTerminal({ target, fontSize, focus, begin, tabId, se
       term.onResize(dismissNote);
     }
     term.onData((s) => {
+      if(!staging)guideSession?.input(s);
       dismissNote();
       cancelSummary();
       // If the only unacknowledged input is whitespace at the very start
@@ -309,11 +325,13 @@ export default function LiveTerminal({ target, fontSize, focus, begin, tabId, se
         if (initial !== undefined) { output?.reset(); monitor?.reset(); ask({ initial }); return; }
       }
       if (s === "\r" && !askingNow.current && node.contains(document.activeElement)) {
-        if (history.recording()) monitor?.submitted();
         const linked = output?.begin();
+        if (history.recording()) monitor?.submitted(linked ? stagedAI : undefined);
+        stagedAI=undefined;
         if (diagnostics && !linked) monitor?.arm();
         else monitor?.reset();
       } else {
+        stagedAI=undefined;
         // Any intervening keystroke, even before SSH echoes it, revokes
         // an editable suggestion and the previous result's Tab shortcut.
         output?.reset();
@@ -389,13 +407,13 @@ export default function LiveTerminal({ target, fontSize, focus, begin, tabId, se
           }, (type, code) => {
             inFlight.current = type === "C";
             output?.event(type, code);
-            if (type === "D") detect(true);
+            if (type === "D") {detect(true);guideSession?.ended();}
           }, entry => completed.push(entry));
           void readPolicy();
         } else if (tag) {
           history.begin(tag, target ? undefined : opened.id);
           prompt = attachPrompt(term, tag, (entry) => completed.push(entry), () => detect(true),
-            history.recording, running => { inFlight.current = running; });
+            history.recording, running => { inFlight.current = running; if(!running)guideSession?.ended(); });
         }
         if (target) progress("connecting");
         while (!closed) {
@@ -410,6 +428,18 @@ export default function LiveTerminal({ target, fontSize, focus, begin, tabId, se
               window.clearTimeout(watchdog);
               display(null);
               ready = true;
+              if(tag){
+                guideSession=new ManualSession(tabId,opened.id,target,(text)=>{
+                  if(!history.recording() || inFlight.current || browsing.current || askingNow.current ||
+                     awaitingEcho || !ready || closed)return false;
+                  staging=true;
+                  try {
+                    term.focus();
+                    return view.current?.fill(text) ?? false;
+                  } finally {staging=false;}
+                },()=>!closed && ready && !!node.closest(".pane.current") && !document.querySelector('[role="dialog"]'));
+                bindGuide(guideSession);
+              }
               connect(true);
               if (assistant && historyShell && tag) void history.enableLocal();
               term.options.disableStdin = false;
@@ -426,8 +456,11 @@ export default function LiveTerminal({ target, fontSize, focus, begin, tabId, se
               scheduleSummary();
               // Finish the bounded batch in order, before releasing this session.
               for (const entry of completed.splice(0)) {
+                guideSession?.completed(entry);
                 if (!closed && tag) await history.record(opened.id, tag, entry);
               }
+              guideSession?.flushed();
+              if (guideSession?.read()) positionGuide(term.buffer.active.cursorY>=term.rows/2);
               break;
             case "exit":
               if (!ready) return fail("session_closed");
@@ -482,13 +515,14 @@ export default function LiveTerminal({ target, fontSize, focus, begin, tabId, se
         attempt={attempt} cancel={() => view.current?.stop()} retry={reconnect} />}
       {search && view.current && <TerminalFind key={tabId + attempt.compatible} term={view.current.term} close={closeSearch} />}
       {!search && !editor && (terminalSupported() || assistant) && history.button(name, (text) => view.current?.fill(text) ?? false,
-        () => view.current?.term.focus(), connected && integrated,
+        () => view.current?.term.focus(), connected && integrated, ()=>books({draft:true}),
         assistant && connected && target && !integrated && !historyShell ? newBash : undefined)}
       {connected && !editor && !search && (note || focus >= 0) && view.current?.output &&
         <OutputNote remember={remember} term={view.current.term} output={note} settings={settings}
           locate={note ? view.current.output.actionPosition : view.current.output.hintPosition}
           explain={view.current.explainOutput} close={() => ask(undefined)} />}
-      {assistant && connected && <LiveAssistant key={modelGeneration} conclusion={conclusion} open={editor} term={view.current?.term} canSuggest={view.current?.canSuggest} focused={focus >= 0}
+      {connected && !asking && guide && !history.visible && !search && <ManualGuide session={guide} top={nearTop}/>}
+      {assistant && connected && <LiveAssistant manuals={books} key={modelGeneration} conclusion={conclusion} open={editor} term={view.current?.term} canSuggest={view.current?.canSuggest} focused={focus >= 0}
         close={() => ask(undefined)} settings={settings}
         context={view.current?.context}
         forgetOrigin={() => {remember(undefined); view.current?.output?.forget();}}

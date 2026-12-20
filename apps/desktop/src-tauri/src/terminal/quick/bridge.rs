@@ -511,6 +511,14 @@ pub enum TaskRequest {
     Forget { id: String },
 }
 
+pub(crate) fn receipts(
+    window: &WebviewWindow,
+    target: &Target,
+) -> Result<Vec<crate::terminal::manuals::Receipt>> {
+    let files = window.state::<Files>();
+    files.1.receipts(&store::base(window)?, target)
+}
+
 #[tauri::command]
 pub async fn mac_file_tasks(
     window: WebviewWindow,

@@ -82,6 +82,9 @@
   width: 24px;
   height: 24px;
 }
+.command-history header .collect-commands {
+  width:auto; height:auto; flex:none; padding:4px 6px; font-size:12px; color:var(--accent);
+}
 .history-scopes {
   gap: 3px;
   padding: 3px;

@@ -1,4 +1,5 @@
 import { attachPrompt, type Completed } from "../src/bashPrompt";
+import { ManualSession, type Run } from "../src/manualRuntime";
 import { Terminal } from "@xterm/xterm";
 import { FitAddon } from "@xterm/addon-fit";
 import "@xterm/xterm/css/xterm.css";
@@ -31,7 +32,12 @@ export function openTerminal(integration = false) {
   term.open(viewport);
   const entries: Completed[] = [];
   let recording = integration;
-  const prompt = integration ? attachPrompt(term, "01".repeat(16), (entry) => entries.push(entry), () => {}, () => recording) : undefined;
+  let guide: ManualSession | undefined;
+  let staging=false;
+  const prompt = integration ? attachPrompt(term, "01".repeat(16), (entry) => {
+    guide?.completed(entry);
+    entries.push(entry);
+  }, () => {}, () => recording, running=>{if(!running)guide?.ended();}) : undefined;
   const pending: Frame[] = [];
   let receiver: ((frame: Frame) => void) | undefined;
   let active = true;
@@ -50,7 +56,10 @@ export function openTerminal(integration = false) {
       send({ op: "input", data: Array.from(bytes.subarray(i, i + 4096)) });
   }
   const encoder = new TextEncoder();
-  term.onData((data) => input(encoder.encode(data)));
+  term.onData((data) => {
+    if(!staging)guide?.input(data);
+    input(encoder.encode(data));
+  });
   term.onBinary((data) => input(Uint8Array.from(data, (c) => c.charCodeAt(0))));
   term.onResize(({ cols, rows }) => {
     dimensions.textContent = `${cols} × ${rows}`;
@@ -67,6 +76,20 @@ export function openTerminal(integration = false) {
     entries,
     setRecording(enabled: boolean) { recording = enabled; },
     fill: (text: string) => prompt?.fill(text),
+    // The test supplies a fixed review result. Input, echo, exit markers and
+    // terminal editing go through the same xterm.js and Bash as normal use.
+    startGuide(run:Run) {
+      if(!prompt||!recording)return;
+      guide=new ManualSession("lab",1,null,text=>{
+        staging=true;
+        try {return prompt.fill(text);} finally {staging=false;}
+      },()=>active);
+      guide.preview=async()=>run.plan;
+      return guide.start(run);
+    },
+    apply:()=>guide?.apply(),
+    confirm:()=>guide?.confirm(),
+    progress:()=>guide?.read(),
     next() {
       return (
         pending.shift() ??
@@ -76,10 +99,11 @@ export function openTerminal(integration = false) {
       );
     },
     write(bytes: number[]) {
-      return new Promise<void>((resolve) => term.write(new Uint8Array(bytes), resolve));
+      return new Promise<void>((resolve) => term.write(new Uint8Array(bytes), ()=>{guide?.flushed();resolve();}));
     },
     finish(code: number | null) {
       send({ op: "close" });
+      guide?.dispose();
       active = false;
       pending.length = 0;
       observer.disconnect();

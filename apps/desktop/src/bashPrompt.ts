@@ -24,7 +24,7 @@ export function decorateLine(term: Terminal, p: Pick<Prompt, "marker" | "decorat
 }
 
 type Submitted = { command: string; cwd: string; index: number };
-export type Completed = Submitted & { code: number };
+export type Completed = Submitted & { code: number; source?: "manual" | "assistant" | "book" };
 
 function decodePath(hex: string) {
   if (!/^(?:[a-f0-9]{2}){1,512}$/.test(hex)) return "";

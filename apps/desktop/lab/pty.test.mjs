@@ -183,3 +183,38 @@ test("opt-in Bash integration follows committed prompts only and never executes 
   await command("exit 0");
   assert.equal(await done, 0);
 });
+
+test("a manual on a real Bash PTY requires Enter and verification, then stops at a failed step", linux, async t=>{
+  const {page,view,waitFor,command,done,line}=await terminal(t,true);
+  const progress=()=>view.evaluate(lab=>lab.progress());
+  const records=()=>view.evaluate(lab=>lab.entries);
+  const apply=()=>view.evaluate(lab=>lab.apply());
+  const commands=["pwd","ls ./missing","uptime"];
+  const run={book:{steps:commands.map((command,i)=>({source:{command},edit:{verify:i===0?"检查目录":""}}))},
+    plan:{changed:false,commands},values:commands.map(()=>null)};
+  assert.equal(await view.evaluate((lab,r)=>lab.startGuide(r),run),true);
+  await waitFor(async()=>{await apply();return (await progress()).phase==="filled";},"empty prompt unavailable");
+  await line("zt-lab$ pwd");
+  assert.deepEqual(await records(),[]);
+  await page.keyboard.press("Enter");
+  await waitFor(async()=>(await progress()).phase==="verify","successful step missing");
+  const first=(await records())[0];
+  assert.deepEqual([first.command,first.code,first.source],["pwd",0,"book"]);
+  await line(first.cwd);
+  await apply();
+  assert.equal((await progress()).step,0);
+  await view.evaluate(lab=>lab.confirm());
+  assert.equal((await progress()).step,1);
+  await waitFor(async()=>{await apply();return (await progress()).phase==="filled";},"next prompt unavailable");
+  await line("zt-lab$ ls ./missing");
+  assert.equal((await records()).length,1);
+  await page.keyboard.press("Enter");
+  await waitFor(async()=>(await progress()).phase==="failed","nonzero exit did not stop guide");
+  await apply();
+  assert.equal((await progress()).step,1);
+  assert.equal((await records()).length,2);
+  assert.equal((await records())[1].source,"book");
+  assert.notEqual((await records())[1].code,0);
+  await command("exit 0");
+  assert.equal(await done,0);
+});

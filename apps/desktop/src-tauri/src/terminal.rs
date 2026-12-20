@@ -5,6 +5,8 @@ pub mod history;
 #[cfg(target_os = "linux")]
 mod linux;
 mod local;
+#[cfg(any(target_os = "macos", target_os = "linux"))]
+pub mod manuals;
 #[cfg(any(target_os = "macos", all(test, target_os = "linux")))]
 pub mod quick;
 use zterminal_protocol::terminal::Target;

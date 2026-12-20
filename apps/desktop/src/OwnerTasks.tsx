@@ -11,13 +11,15 @@ const relevant = (state: string) => ["unknown", "failed", "interrupted"].include
 const formatDate = (date: number) => new Date(date * 1000).toLocaleString("zh-CN", { hour12: false });
 const bytes = (n: number) => n < 1024 ? n + " B" : n < 1048576 ? (n / 1024).toFixed(1) + " KiB" : (n / 1048576).toFixed(1) + " MiB";
 
-export function TaskWorkspace({ visible, children, demo, setDemo }: {
+type Collect=(host:string,id:string)=>void;
+export function TaskWorkspace({ visible, children, demo, setDemo, collect }: {
+  collect:Collect;
   visible: boolean;
   children: ReactNode;
   demo: boolean;
   setDemo: (demo: boolean) => void;
 }) {
-  if (macHostsSupported()) return <MacTasks visible={visible} />;
+  if (macHostsSupported()) return <MacTasks visible={visible} collect={collect}/>;
   if (!ownerSupported()) return children;
   return (
     <section className="task-workspace">
@@ -25,12 +27,12 @@ export function TaskWorkspace({ visible, children, demo, setDemo }: {
         <button aria-pressed={!demo} onClick={() => setDemo(false)}>后台任务</button>
         <button aria-pressed={demo} onClick={() => setDemo(true)}>演示记录</button>
       </nav>
-      {demo ? children : visible && <LiveTasks />}
+      {demo ? children : visible && <LiveTasks collect={collect}/>}
     </section>
   );
 }
 
-function LiveTasks() {
+function LiveTasks({collect}:{collect:Collect}) {
   const [rows, setRows] = useState<ManagedTask[]>();
   const [hosts, setHosts] = useState<Record<string, string>>({});
   const [selected, select] = useState("");
@@ -100,14 +102,14 @@ function LiveTasks() {
               );
             })}
           </div>
-          <TaskDetails key={current.id} task={current} alias={hosts[current.host_id]} refresh={() => refresh((r) => r + 1)} />
+          <TaskDetails collect={collect} key={current.id} task={current} alias={hosts[current.host_id]} refresh={() => refresh((r) => r + 1)} />
         </div>
       )}
     </div>
   );
 }
 
-function TaskDetails({ task, alias, refresh }: { task: ManagedTask; alias?: string; refresh: () => void }) {
+function TaskDetails({ task, alias, refresh, collect }: { collect:Collect; task: ManagedTask; alias?: string; refresh: () => void }) {
   const [asking, confirm] = useState(false);
   const [busy, wait] = useState(false);
   const [notice, inform] = useState("");
@@ -145,6 +147,7 @@ function TaskDetails({ task, alias, refresh }: { task: ManagedTask; alias?: stri
       {task.state === "unknown" && <p>无法确认远程结果，请核实后再操作。</p>}
       {!task.desktop && task.state === "interrupted" && <p>{p?.phase === "cleaning" ? "清理未完成，请用原账号再次请求取消。" : "请用原账号通过 CLI 或 MCP 续传或取消。"}</p>}
       {!task.desktop && task.action === "download" && task.state === "succeeded" && <p>服务器文件已校验。原账号可在暂存有效期内领取一次。本状态不代表已保存到本地。</p>}
+      {task.state==="succeeded" && !task.exit_code && <button className="secondary" onClick={()=>collect(task.host_id,task.id)}>整理为手册</button>}
       <DesktopActions task={task} refresh={refresh} />
       {task.state === "running" && p?.phase !== "publishing" && (
         asking ? <div className="job-confirm">

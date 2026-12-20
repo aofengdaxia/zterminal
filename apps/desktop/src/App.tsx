@@ -58,6 +58,9 @@ import {
 import { suggest } from "./preview/suggest";
 import { modelLabel, type ModelSettings } from "./preview/modelSettings";
 
+import type { ManualRequest } from "./manuals";
+
+const ManualLibrary=lazy(()=>import("./ManualLibrary"));
 const LiveTerminal = lazy(() => import("./LiveTerminal"));
 
 type DialogState =
@@ -77,6 +80,7 @@ export function App() {
   const [writeFailed, setWriteFailed] = useState<Record<string, boolean>>({});
   const [demoTasks, setDemoTasks] = useState(false);
   const [books, setBooks] = useState(examples);
+  const [manualRequest,requestManual] = useState<ManualRequest>({});
   const [dialog, setDialog] = useState<DialogState>();
   const [search, find] = useState<string>();
   const [zoom, setZoom] = useState(false);
@@ -115,6 +119,10 @@ export function App() {
     setWorkspace((old) => activate(old, id));
     find(undefined);
     close();
+  }
+  function openManual(intent:ManualRequest) {
+    requestManual(intent);
+    openTool("books");
   }
   function openTool(kind: ToolKind) {
     const previous = tabs.find((t) => t.kind === kind);
@@ -338,7 +346,7 @@ export function App() {
     if (tab.kind === "sftp") return <RemoteFiles host={tab.target} tasks={() => openTool("tasks")} />;
     if (tab.kind === "shell") return (
       <Suspense fallback={<p role="status">正在加载终端…</p>}>
-        <LiveTerminal target={tab.target} historyShell={tab.historyShell} newBash={() => openShell(tab.target,true)}
+        <LiveTerminal manuals={openManual} target={tab.target} historyShell={tab.historyShell} newBash={() => openShell(tab.target,true)}
           search={search === id} closeSearch={() => { find(undefined); refocus(); }} fontSize={fontSize} settings={() => openTool("settings")}
           focus={active.id === id && !dialog && !guard.prompt ? focus : -1} begin={begin} tabId={id} />
       </Suspense>
@@ -380,6 +388,11 @@ export function App() {
       case "database":
         return liveDatabases() ? <LiveDatabase /> : <DatabaseView host={host} />;
       case "books":
+        if(live && (macHostsSupported() || ownerSupported())) return (
+          <Suspense fallback={<p role="status">正在打开本机手册…</p>}>
+            <ManualLibrary request={manualRequest} tabs={tabs} select={select}/>
+          </Suspense>
+        );
         return (
           <Books
             books={books}
@@ -394,7 +407,7 @@ export function App() {
         );
       case "tasks":
         return (
-          <TaskWorkspace visible={panes.has(tab.id)} demo={demoTasks} setDemo={setDemoTasks}>
+          <TaskWorkspace collect={(host,task)=>openManual({host,task,draft:true})} visible={panes.has(tab.id)} demo={demoTasks} setDemo={setDemoTasks}>
             <Tasks
               tasks={demo.tasks}
               hosts={hosts}
@@ -429,7 +442,7 @@ export function App() {
         choose={select}
         remove={guard.closeTab}
         add={add}
-        openTool={openTool}
+        openTool={kind=>kind==="books" ? openManual({host:"target" in active?active.target?.id:undefined}) : openTool(kind)}
         begin={begin}
         returning={preview?.zone === "strip"}
         search={() => find(active.id)}

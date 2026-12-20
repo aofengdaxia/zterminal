@@ -227,6 +227,8 @@ export function TabStrip({
         <div className="demo-sign live-sign" title="操作会影响真实主机">
           <Signal /><span>{kindNames[active.kind]}</span>
         </div>
+      ) : active.kind==="books" && (ownerSupported() || macHostsSupported()) ? (
+        <div className="demo-sign live-sign" title="手册保存在本机"><BookOpen/><span>本机手册</span></div>
       ) : active.kind === "database" && liveDatabases() ? (
         <div className="demo-sign live-sign" title="连接后将操作真实数据库">
           <Database /><span>真实数据库</span>

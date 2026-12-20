@@ -11,7 +11,8 @@ const labels = {
 const active = (row: TransferRow) => ["running", "pausing", "cancelling", "publishing"].includes(row.status);
 const groups = ["全部", "进行中", "需关注", "已完成"];
 
-export function MacTasks({ visible }: { visible: boolean }) {
+type Collect=(host:string,id:string)=>void;
+export function MacTasks({ visible,collect }: { visible: boolean;collect:Collect }) {
   const [rows, setRows] = useState<TransferRow[]>();
   const [selected, select] = useState("");
   const [query, search] = useState("");
@@ -68,13 +69,13 @@ export function MacTasks({ visible }: { visible: boolean }) {
             <time>{new Date(row.created * 1000).toLocaleTimeString("zh-CN", { hour12: false })}</time>
           </button>)}
         </div>
-        <TaskDetail key={current.id} row={current} reload={reload} />
+        <TaskDetail collect={collect} key={current.id} row={current} reload={reload} />
       </div>}
     </div>
   </section>;
 }
 
-function TaskDetail({ row, reload }: { row: TransferRow; reload: () => void }) {
+function TaskDetail({ row, reload,collect }: { collect:Collect;row: TransferRow; reload: () => void }) {
   const [confirm, ask] = useState<TaskAction>();
   const [error, fail] = useState("");
   const [pending, setPending] = useState<TransferRow["status"]>();
@@ -111,6 +112,7 @@ function TaskDetail({ row, reload }: { row: TransferRow; reload: () => void }) {
       <progress aria-label="已传送" max={row.total || 1} value={row.total ? row.bytes : Number(status === "completed")} />
     </div>
     {problem && <p role="alert">{problem}</p>}
+    {status==="completed" && row.host_id && <button className="secondary" onClick={()=>collect(row.host_id,row.id)}>整理为手册</button>}
     {status === "paused" && <p>继续前将重新连接，核对源文件和已传内容。</p>}
     {status === "conflict" && <p>另存版本会在文件名后追加随机编号，保留原文件。</p>}
     {status === "unknown" && <p>无法确认是否已发布。请先检查目标文件和暂存文件，此任务不会重试。</p>}

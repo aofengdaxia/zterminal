@@ -124,13 +124,15 @@ export function monitorShell(term: Terminal, tag: string, remote: boolean, repor
   let running = false;
   // Record a visible command only after a user submission AND a matching
   // preexec/exit pair. No keystrokes, hidden input or terminal output.
-  let submitted: { marker: IMarker; column: number } | undefined;
+  let submitted: { marker: IMarker; column: number; expected?:string } | undefined;
+  let assistant = false;
   let echoed: string | undefined;
   let index = 0;
   function dropSubmission() {
     submitted?.marker.dispose();
     submitted = undefined;
     echoed = undefined;
+    assistant = false;
   }
   function takeEcho() {
     if (!submitted || submitted.marker.isDisposed) return;
@@ -195,7 +197,9 @@ export function monitorShell(term: Terminal, tag: string, remote: boolean, repor
       hasStart = parts[3] !== "bash" || !/^(?:3\.|4\.[0-3]$)/.test(parts[4]);
     } else if (type === "C" && !parts.length) {
       const line = !running && hasStart ? takeEcho() : undefined;
+      const expected=submitted?.expected;
       dropSubmission();
+      assistant=!!expected && expected===line;
       echoed = line;
       running = true;
       boundary?.("C");
@@ -206,7 +210,7 @@ export function monitorShell(term: Terminal, tag: string, remote: boolean, repor
     } else if (type === "D" && system && parts.length === 3 && /^\d{1,3}$/.test(parts[0]) &&
         ["root", "user"].includes(parts[1]) && locations.has(parts[2])) {
       if (running && echoed && Number(parts[0]) <= 255) {
-        completed?.({index: ++index, command: echoed, cwd: "…", code: Number(parts[0])});
+        completed?.({index: ++index, command: echoed, cwd: "…", code: Number(parts[0]), ...(assistant && {source:"assistant" as const})});
       }
       dropSubmission();
       running = false;
@@ -224,12 +228,12 @@ export function monitorShell(term: Terminal, tag: string, remote: boolean, repor
     context() {
       return [remote ? "SSH" : "本机", system, role, place].filter(Boolean).join(" · ");
     },
-    submitted() {
+    submitted(expected?:string) {
       if (!system || !role || running || !hasStart) return;
       dropSubmission();
       const line = echoPrompt(term);
       const marker = line && term.registerMarker(0);
-      if (line && marker) submitted = {marker, column: line.positions[0]};
+      if (line && marker) submitted = {marker, column: line.positions[0], expected};
     },
     atShell: () => !running,
     integrated: () => !!system,

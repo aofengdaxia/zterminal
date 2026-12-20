@@ -947,6 +947,23 @@ async fn sftp_roundtrip_rejects_overwrite_links_and_unverified_files() {
         jobs.finish(dir, &conflict.info.id, result),
         Err("destination_exists")
     );
+    let mut target = zterminal_protocol::terminal::Target {
+        host_id: host.id.clone(),
+        revision: host.revision.clone(),
+    };
+    let receipts = jobs.receipts(dir, &target).unwrap();
+    assert_eq!(receipts.len(), 1);
+    assert_eq!(receipts[0].id, first.info.id);
+    assert_eq!(receipts[0].bytes, Some(body.len() as u64));
+    let digest = ring::digest::digest(&ring::digest::SHA256, &body);
+    let hex = digest
+        .as_ref()
+        .iter()
+        .map(|b| format!("{b:02x}"))
+        .collect::<String>();
+    assert_eq!(receipts[0].sha256.as_deref(), Some(hex.as_str()));
+    target.revision = "changed".into();
+    assert!(jobs.receipts(dir, &target).unwrap().is_empty());
     let mut version = jobs.claim(dir, &conflict.info.id, true, false).unwrap();
     assert_ne!(version.info.name, name);
     jobs.run(dir, &sftp, &mut version, &report).await.unwrap();

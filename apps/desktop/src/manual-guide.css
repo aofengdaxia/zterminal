@@ -1,0 +1,16 @@
+.manual-guide {
+  position:absolute; z-index:7; left:12px; bottom:42px;
+  width:min(510px,calc(100% - 64px)); max-height:45%; overflow:auto;
+  background:#171a25; color:var(--text); border:1px solid #42405d;
+  box-shadow:0 6px 20px #0003; border-radius:9px; padding:11px 14px;
+  display:grid; gap:7px; font-size:12px; line-height:1.45; overflow-wrap:anywhere;
+}
+.manual-guide.near-top { top:10px; bottom:auto; }
+.manual-guide :is(header,footer) { display:flex; gap:9px; align-items:center; flex-wrap:wrap; }
+.manual-guide header { color:#c2b7fc; }
+.manual-guide :is(header strong, footer span) { flex:1; min-width:0; }
+.manual-guide button { font-size:12px; padding:4px 7px; }
+.manual-guide small {color:var(--sub);font-size:12px;}
+.manual-guide footer {color:#90c7af}
+.manual-guide [data-failed=true] {color:var(--red)}
+.manual-guide .shell-code {font:13px/1.5 var(--mono);user-select:text;white-space:pre-wrap;}

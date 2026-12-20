@@ -2,7 +2,7 @@ import { invoke } from "@tauri-apps/api/core";
 import { message } from "./owner";
 
 export type TransferRow = {
-  id: string; host: string; upload: boolean; remote: string; name: string; local_folder?: string | null; created: number;
+  id: string; host_id:string; host: string; upload: boolean; remote: string; name: string; local_folder?: string | null; created: number;
   status: "running" | "pausing" | "cancelling" | "publishing" | "paused" | "conflict" | "unknown" | "cancelled" | "completed";
   bytes: number; total: number; phase: string; error?: string | null;
 };
