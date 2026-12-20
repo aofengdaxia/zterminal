@@ -1,0 +1,390 @@
+.doc-editor {
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+  flex: 1;
+  color: var(--sub);
+  font-size: 12px;
+  background: var(--page);
+}
+.doc-editor button {
+  padding: 5px 7px;
+  gap: 6px;
+  min-height: 28px;
+}
+.doc-editor .lucide {
+  width: 15px;
+  height: 15px;
+}
+.doc-editor button[aria-pressed="true"] {
+  background: var(--wash);
+  color: #c7bbff;
+}
+.doc-tools,
+.doc-place,
+.doc-buttons,
+.doc-actions,
+.doc-review header,
+.doc-prompt div,
+.doc-actions > small,
+.doc-format,
+.doc-preview header {
+  display: flex;
+  align-items: center;
+}
+.doc-tools,
+.doc-actions {
+  padding: 7px 12px;
+  gap: 12px;
+  background: #141720;
+  flex: none;
+}
+.doc-tools {
+  justify-content: space-between;
+  border-bottom: 1px solid var(--soft);
+}
+.doc-place {
+  gap: 8px;
+  min-width: 0;
+}
+.doc-place .lucide:first-of-type {
+  color: #aaa4e6;
+}
+.doc-place .lucide + span {
+  max-width: 36%;
+  flex: none;
+}
+.doc-place .lucide:nth-of-type(2) {
+  width: 12px;
+  color: var(--mute);
+}
+.doc-place strong,
+.doc-place span,
+.doc-actions > small,
+.doc-review header strong {
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.doc-place strong {
+  color: var(--text);
+  font: 500 12px var(--mono);
+  direction: rtl;
+  text-align: left;
+  unicode-bidi: plaintext;
+}
+.doc-place i {
+  background: #f1bf7c;
+  flex: none;
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+}
+.doc-buttons {
+  gap: 3px;
+}
+.doc-buttons .doc-save {
+  color: #e9e4ff;
+  background: #5945b6;
+  margin-left: 6px;
+  padding-inline: 11px;
+}
+.doc-buttons .doc-save:disabled {
+  color: var(--sub);
+  background: var(--soft);
+  opacity: 0.7;
+}
+.doc-buttons .doc-save:hover:enabled {
+  background: #745adf;
+}
+.doc-work {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+}
+.doc-source,
+.doc-preview {
+  flex: 1;
+  min-width: 0;
+  min-height: 0;
+}
+.doc-source {
+  overflow: hidden;
+}
+.doc-source .cm-content,
+.doc-preview article,
+.doc-review-body {
+  user-select: text;
+  -webkit-user-select: text;
+}
+.doc-source .cm-editor .cm-line {
+  overflow-wrap: anywhere;
+}
+.doc-source .cm-editor .cm-foldGutter span {
+  padding-inline: 3px;
+}
+.doc-preview {
+  display: flex;
+  flex-direction: column;
+  background: #12151e;
+  border-left: 1px solid var(--stroke);
+}
+.doc-preview header {
+  gap: 12px;
+  padding: 10px 20px;
+  color: var(--sub);
+  border-bottom: 1px solid var(--soft);
+}
+.doc-preview header small {
+  font-size: 11px;
+}
+.doc-preview article {
+  flex: 1;
+  overflow: auto;
+  overflow-wrap: anywhere;
+  padding: 18px clamp(16px, 3vw, 42px);
+  color: #c6cada;
+  font-size: 14px;
+  line-height: 1.8;
+}
+.doc-preview :is(h1, h2, h3, h4, h5, h6) {
+  color: #f0f0fa;
+  margin: 1.25em 0 0.5em;
+  font-weight: 600;
+}
+.doc-preview h1 {
+  font-size: 1.85em;
+  border-bottom: 1px solid var(--stroke);
+  padding-bottom: 0.4em;
+}
+.doc-preview h2 {
+  font-size: 1.4em;
+}
+.doc-preview h3 {
+  font-size: 1.15em;
+}
+.doc-preview article > :first-child {
+  margin-top: 0;
+}
+.doc-preview p {
+  margin-bottom: 0.9em;
+}
+.doc-preview code {
+  font: 0.94em var(--mono);
+  color: #c5b3ff;
+}
+.doc-preview pre,
+.doc-preview blockquote {
+  margin: 1em 0;
+  padding: 12px 16px;
+  background: #191d29;
+  border-radius: 6px;
+  white-space: pre-wrap;
+}
+.doc-preview blockquote {
+  color: #9acbbb;
+  border-left: 3px solid #548c82;
+}
+.doc-preview blockquote p:last-child {
+  margin-bottom: 0;
+}
+.doc-preview table {
+  border-collapse: collapse;
+}
+.doc-preview td,
+.doc-preview th {
+  padding: 5px 9px;
+  border: 1px solid var(--stroke);
+}
+.doc-preview .doc-link {
+  color: #9fc8ff;
+  text-decoration: underline;
+}
+.doc-actions {
+  gap: 7px;
+  border-top: 1px solid var(--soft);
+  padding-block: 5px;
+}
+.doc-actions select {
+  color: #c4c8d8;
+  background: var(--raised);
+  padding: 4px;
+  border-radius: 5px;
+  cursor: pointer;
+}
+.doc-actions .doc-read {
+  color: #95d6bc;
+}
+.doc-actions .doc-ask {
+  color: #c2b1ff;
+}
+.doc-actions > small {
+  flex: 1;
+  min-width: 0;
+  gap: 6px;
+  color: #99a2b5;
+}
+.doc-actions > span {
+  padding: 0 5px;
+  white-space: nowrap;
+  font-variant-numeric: tabular-nums;
+}
+.doc-actions .doc-format {
+  gap: 6px;
+  color: #b7b6d6;
+}
+.doc-review {
+  display: flex;
+  flex-direction: column;
+  max-height: 36%;
+  flex: none;
+  color: #9bccb8;
+  background: #121e21;
+  border-top: 1px solid #2c4743;
+  line-height: 1.75;
+}
+.doc-review.issue {
+  color: #f1b6a0;
+  background: #231c20;
+  border-color: #573839;
+}
+.doc-review header {
+  padding: 5px 12px 2px 18px;
+  gap: 6px;
+  flex: none;
+}
+.doc-review header strong {
+  margin-right: auto;
+}
+.doc-review-body {
+  padding: 0 18px 12px;
+  overflow: auto;
+  min-height: 0;
+}
+.doc-review-body :is(p, pre) {
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  font: 13px/1.75 var(--mono);
+}
+.doc-review-body p {
+  max-width: 100ch;
+}
+.doc-review .doc-apply {
+  color: #bcf6df;
+  background: #24433d;
+}
+.doc-diff > div {
+  margin-top: 6px;
+}
+.doc-diff pre {
+  padding: 2px 10px;
+}
+.doc-diff .removed {
+  color: #ffa5aa;
+  background: #331f28;
+}
+.doc-diff .added {
+  color: #91e1bf;
+  background: #19332d;
+}
+.doc-prompt {
+  background: #161924;
+  padding: 5px 14px 9px;
+}
+.doc-prompt div {
+  border-radius: 7px;
+  padding: 7px 9px 7px 14px;
+  gap: 9px;
+  background: #10121a;
+  color: var(--accent);
+  border: 1px solid #46415f;
+}
+.doc-prompt div:focus-within {
+  border-color: #8972e0;
+}
+.doc-prompt input {
+  flex: 1;
+  color: var(--text);
+  font-size: 13px;
+}
+.doc-prompt button[type="submit"] {
+  color: var(--accent);
+}
+.doc-prompt .doc-locate {
+  margin: 6px 4px 0;
+  background: var(--wash);
+  color: #c6bbff;
+}
+.doc-prompt small {
+  display: block;
+  font-size: 11px;
+  margin: 6px 4px 0;
+}
+@keyframes doc-rotate {
+  to {
+    transform: rotate(360deg);
+  }
+}
+.doc-spin {
+  animation: doc-rotate 1.4s linear infinite;
+}
+@container (max-width:780px) {
+  .doc-actions .doc-encoding,
+  .doc-actions .doc-ask span {
+    display: none;
+  }
+  .doc-work.previewing {
+    flex-direction: column;
+  }
+  .doc-preview {
+    border: 0;
+    border-top: 1px solid var(--stroke);
+  }
+  .doc-preview header {
+    padding-block: 5px;
+  }
+}
+@container (max-width:560px) {
+  .doc-actions .doc-coords,
+  .doc-buttons button span,
+  .doc-place .lucide {
+    display: none;
+  }
+  .doc-place {
+    gap: 5px;
+  }
+  .doc-place .lucide + span {
+    max-width: 42%;
+  }
+  .doc-tools,
+  .doc-actions {
+    gap: 4px;
+    padding-inline: 6px;
+  }
+  .doc-editor button {
+    padding: 4px 5px;
+  }
+  .doc-actions > small {
+    font-size: 11px;
+  }
+}
+@container (max-width:390px) {
+  .doc-actions .doc-format,
+  .doc-place .lucide + span,
+  .doc-buttons .doc-save span {
+    display: none;
+  }
+  .doc-buttons {
+    gap: 0;
+  }
+  .doc-place {
+    flex: 1;
+  }
+  .doc-buttons .doc-save {
+    margin: 0;
+    padding-inline: 5px;
+  }
+  .doc-tools {
+    overflow-x: auto;
+  }
+}

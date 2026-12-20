@@ -1,4 +1,6 @@
-import { useEffect, useLayoutEffect, useRef, useState } from "react";
+import { OpenDocument, supported as documentsSupported } from "./editor/client";
+import { registerDocuments } from "./editor/paths";
+import { useContext, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { ManualGuide } from "./ManualGuide";
 import { ManualSession } from "./manualRuntime";
 import type { ManualRequest } from "./manuals";
@@ -78,6 +80,7 @@ export default function LiveTerminal({ target, fontSize, focus, begin, tabId, se
   }
   const browsing = useRef(false);
   browsing.current = history.visible || search;
+  const openFile = useContext(OpenDocument);
   const p = target?.profile;
   const name = p ? [p.alias, p.login + "@" + p.address + ":" + p.port].join(" · ")
     : "本机 · " + localShell();
@@ -110,6 +113,7 @@ export default function LiveTerminal({ target, fontSize, focus, begin, tabId, se
     const clearOutput = assistant ? attachOutputColors(term) : undefined;
     const clearColors = target && assistant ? attachEchoColors(term) : undefined;
     // The terminal peer cannot write the desktop clipboard or add clickable links.
+    if (documentsSupported() && (!target || macHostsSupported())) registerDocuments(term, target, openFile);
     term.parser.registerOscHandler(52, () => true);
     term.parser.registerOscHandler(8, () => true);
     let closed = false;
@@ -522,7 +526,8 @@ export default function LiveTerminal({ target, fontSize, focus, begin, tabId, se
           locate={note ? view.current.output.actionPosition : view.current.output.hintPosition}
           explain={view.current.explainOutput} close={() => ask(undefined)} />}
       {connected && !asking && guide && !history.visible && !search && <ManualGuide session={guide} top={nearTop}/>}
-      {assistant && connected && <LiveAssistant manuals={books} key={modelGeneration} conclusion={conclusion} open={editor} term={view.current?.term} canSuggest={view.current?.canSuggest} focused={focus >= 0}
+      {assistant && connected && <LiveAssistant manuals={books}
+        openFile={({path,line,question})=>openFile(target ? {op:"remote",host:target,path} : {op:"path",path}, {line,question})} key={modelGeneration} conclusion={conclusion} open={editor} term={view.current?.term} canSuggest={view.current?.canSuggest} focused={focus >= 0}
         close={() => ask(undefined)} settings={settings}
         context={view.current?.context}
         forgetOrigin={() => {remember(undefined); view.current?.output?.forget();}}

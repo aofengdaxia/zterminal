@@ -51,7 +51,7 @@ serde_json = "1"
 libc = "0.2"
 rustix = { version = "1", features = ["fs", "process"] }
 objc2 = "0.6"
-objc2-app-kit = { version = "0.3", default-features = false, features = ["NSPanel", "NSOpenPanel", "NSSavePanel", "NSAlert", "NSApplication", "NSButton", "NSControl", "NSResponder", "NSSecureTextField", "NSTextField", "NSView", "NSWindow"] }
+objc2-app-kit = { version = "0.3", default-features = false, features = ["NSPanel", "NSOpenPanel", "NSSavePanel", "NSAlert", "NSApplication", "NSButton", "NSControl", "NSResponder", "NSSecureTextField", "NSTextField", "NSScrollView", "NSTextView", "NSText", "NSView", "NSWindow"] }
 objc2-foundation = { version = "0.3", default-features = false, features = ["NSString", "NSGeometry", "NSURL"] }
 
 [target.'cfg(target_os = "linux")'.dev-dependencies]

@@ -1,3 +1,4 @@
+import { OpenDocument, loadFile, problem, request, samples, supported, type Open } from "./editor/client";
 import { LiveDatabase } from "./database/LiveDatabase";
 import { PaneCloseScope, useCloseGuard } from "./CloseGuard";
 import { findShortcut, newTabShortcut } from "./newTabShortcut";
@@ -43,6 +44,7 @@ import {
   connect,
   connectShell,
   connectFiles,
+  openDocument,
   dock,
   unsplit,
   previousTab,
@@ -61,9 +63,11 @@ import { modelLabel, type ModelSettings } from "./preview/modelSettings";
 import type { ManualRequest } from "./manuals";
 
 const ManualLibrary=lazy(()=>import("./ManualLibrary"));
+const DocumentEditor = lazy(() => import("./editor/DocumentEditor"));
 const LiveTerminal = lazy(() => import("./LiveTerminal"));
 
 type DialogState =
+  | { type: "documents" }
   | { type: "diagnostics" }
   | { type: "new" | "hosts"; kind: ResourceKind }
   | { type: "save"; draft: Draft }
@@ -151,7 +155,31 @@ export function App() {
     find(undefined);
     close();
   }
+  const opening = useRef(false);
+  const openFile: Open = async (origin, options) => {
+    if (!live && origin.op === "pick") { setDialog({type:"documents"}); return; }
+    if (opening.current) return;
+    opening.current = true;
+    close();
+    if (origin.op === "remote") toast("正在打开远程文档…");
+    try {
+      const file = await loadFile(origin);
+      const target = origin.op === "remote" ? origin.host : null;
+      const location = origin.op === "remote" ? origin.path : file.name;
+      setWorkspace(old => openDocument(old, { kind: "editor", target, file, location,
+        line: options?.line, question: options?.question }, options?.beside));
+      toast("");
+      find(undefined);
+      setZoom(false);
+      refocus();
+    } catch (e) {
+      toast(e === "cancelled" ? "" : problem(e));
+    } finally { opening.current = false; }
+  };
   function remove(id: string) {
+    const closed = tabs.find(t => t.id === id);
+    if (closed?.kind === "editor" && !closed.file.demo)
+      void request({ op: "close", id: closed.file.id }).catch(() => {});
     if (tabs.length < 2 && !("target" in active) && !(active.kind === "database" && liveDatabases())) return;
     const base = tabs.length === 1 ? connect(ws, "local", "help") : ws;
     setWorkspace(closeTab(base, id));
@@ -295,6 +323,14 @@ export function App() {
   useEffect(() => {
     // Capture only this shortcut before xterm can send it to the PTY.
     function newTab(e: KeyboardEvent) {
+      if (supported() && !dialog && !guard.prompt && !e.defaultPrevented && !e.isComposing && !e.altKey &&
+          e.key.toLowerCase() === "o" && (macHostsSupported() ? e.metaKey && !e.shiftKey : e.ctrlKey && e.shiftKey)
+          && !document.querySelector('.pane.current [role="dialog"]')) {
+        e.preventDefault();
+        e.stopPropagation();
+        if (!e.repeat) openFile({op:"pick"});
+        return;
+      }
       if (e.defaultPrevented || e.isComposing || e.keyCode === 229 || e.altKey ||
           !newTabShortcut.matches(e)) return;
       e.preventDefault();
@@ -306,7 +342,7 @@ export function App() {
   }, [dialog, guard.prompt]);
   useEffect(() => {
     function keys(e: KeyboardEvent) {
-      if (dialog || guard.prompt || e.isComposing) return;
+      if (dialog || guard.prompt || e.isComposing || active.kind === "editor") return;
       if (active.kind === "shell") {
         if (findShortcut.matches(e) && !document.querySelector('.pane.current [role="dialog"],.pane.current .ai-prompt')) {
           e.preventDefault();
@@ -343,6 +379,14 @@ export function App() {
 
   function page(tab: Tab) {
     const { id } = tab;
+    if (tab.kind === "editor") return (
+      <Suspense fallback={<p role="status">正在加载编辑器…</p>}>
+        <DocumentEditor tab={tab} visible={panes.has(id)} active={active.id === id && !dialog && !guard.prompt}
+          settings={() => openTool("settings")} dirty={dirty => setWorkspace(old => ({
+            ...old, tabs: old.tabs.map(t => t.id === id && t.kind === "editor" ? { ...t, dirty } : t),
+          }))} />
+      </Suspense>
+    );
     if (tab.kind === "sftp") return <RemoteFiles host={tab.target} tasks={() => openTool("tasks")} />;
     if (tab.kind === "shell") return (
       <Suspense fallback={<p role="status">正在加载终端…</p>}>
@@ -432,6 +476,7 @@ export function App() {
   }
   const boxes = Array.from(panes.values());
   return (
+    <OpenDocument value={openFile}>
     <div className="app" style={{ "--terminal-size": fontSize + "px" } as React.CSSProperties}>
       <TabStrip
         liveTasks={active.kind === "tasks" && (macHostsSupported() || ownerSupported() && !demoTasks)}
@@ -630,7 +675,13 @@ export function App() {
           <Diagnostics />
         </Modal>
       )}
+      {dialog?.type === "documents" && <Modal title="文档编辑示例" close={close}>
+        <p>在内存中试用高亮、解读和排版预览。示例不会访问本机文件或模型。</p>
+        <div className="modal-actions">{Object.keys(samples).map(name =>
+          <button key={name} className="secondary" onClick={() => openFile({op:"demo", name})}>{name}</button>)}</div>
+      </Modal>}
       {guard.prompt}
     </div>
+    </OpenDocument>
   );
 }

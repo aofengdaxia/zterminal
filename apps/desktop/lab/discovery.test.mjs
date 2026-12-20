@@ -196,6 +196,12 @@ test("single-file HTML keeps demo connections and cannot invoke discovery", asyn
   const dialog = page.getByRole("dialog");
   await dialog.locator(".host-row").first().waitFor();
   assert.doesNotMatch(await dialog.innerText(), /授权主机|SSH 主机|orders-test/);
+  await dialog.getByText("文件传送", {exact:true}).click();
+  await dialog.getByText("文档编辑示例").click();
+  await dialog.getByText("README.md").click();
+  await page.getByRole("button",{name:"预览",exact:true}).click();
+  await page.locator(".doc-preview h1").getByText("发布手册").waitFor();
+  assert.equal(await page.locator("#licenses").count(),1);
   assert.equal(requests, 0);
 });
 test(
@@ -3008,4 +3014,201 @@ test("manual transfer receipts remain metadata and switching SSH machines requir
   assert.equal(plans.length,2);
   assert.ok(plans.every(r=>r.target.host_id==="new"&&r.terminal===2));
   assert.doesNotMatch(JSON.stringify(calls),/unexpected_side_effect|fixture\.bin|ops@|\.invalid/);
+});
+
+test("document editor opens via SFTP, protects dirty files, limits AI edits and isolates markup previews", async (t) => {
+  const page = await createPage(t);
+  await page.setViewportSize({ width: 1200, height: 720 });
+  const network = [];
+  page.on("request", (r) => {
+    if (r.url().includes("blocked.invalid")) network.push(r.url());
+  });
+  await page.addInitScript(() => {
+    Object.defineProperty(navigator, "userAgent", { value: "Macintosh" });
+    window.isTauri = true;
+    window.docs = [];
+    let opened = false;
+    const host = {
+      id: "saved",
+      revision: "v1",
+      fingerprint: "",
+      profile: { alias: "演练主机", login: "tester", address: "test.invalid", port: 22, method: "password" },
+    };
+    const files = {
+      "nginx.conf":
+        "# 上传服务\nserver {\n    listen 8080;\n    server_name example.test;\n\n    client_max_body_size 10m;\n    location /api/ {\n        proxy_pass http://upstream;\n        proxy_read_timeout 60s;\n    }\n}\n",
+      "php.ini": "[PHP]\nmemory_limit = 128M\nupload_max_filesize = 8M\npost_max_size = 12M\n",
+      "README.md":
+        "# 站点发布\n\n## 检查清单\n\n- 确认目标主机\n- 检查上传大小限制\n\n> 修改前先核对环境。\n\n![示例](https://blocked.invalid/img)\n\n<a href='javascript:alert(1)'>外部地址</a>",
+      "index.html":
+        "<h1>欢迎</h1><p>Hello world</p><script>window.bad=true</script><img src='https://blocked.invalid/evil'><svg onload='window.bad=true'></svg><link rel=stylesheet href='https://blocked.invalid/style'><iframe src='https://blocked.invalid/embed'></iframe><form><input autofocus></form>",
+    };
+    const rows = (names) =>
+      names.map((name, i) => ({
+        name,
+        kind: "file",
+        token: "local-" + i,
+        modified: 1797305040,
+        bytes: files[name].length,
+      }));
+    window.__TAURI_INTERNALS__ = {
+      transformCallback: () => 3,
+      invoke: async (cmd, args) => {
+        if (cmd === "open_terminal") return { id: 1, tag: null };
+        if (cmd === "terminal_read") {
+          if (opened) return new Promise(() => {});
+          opened = true;
+          return { kind: "ready" };
+        }
+        if (cmd === "mac_hosts") return { kind: "hosts", hosts: [host], legacy: false };
+        if (cmd === "mac_open_files") return "session";
+        if (cmd === "mac_local_files")
+          return { path: "~/", folder: "home", entries: rows(["README.md", "index.html"]) };
+        if (cmd === "mac_list_files") return { path: "/etc/nginx", entries: rows(["nginx.conf"]) };
+        if (cmd === "document") {
+          const r = args.request;
+          window.docs.push(r);
+          if (r.op === "close") return;
+          if (r.op === "ask")
+            return {
+              answer: "将请求体上限从 10m 提高到 50m。后端服务也需允许这个大小。",
+              before: "10m;",
+              after: "50m;",
+            };
+          if (r.op === "save") {
+            if (window.conflict) throw "editor_conflict";
+            window.previous = files[r.id];
+            files[r.id] = r.text;
+            return;
+          }
+          if (r.op === "previous") return { text: window.previous };
+          const name =
+            r.op === "pick"
+              ? "php.ini"
+              : r.op === "local"
+                ? r.token === "local-0"
+                  ? "README.md"
+                  : "index.html"
+                : r.op === "reload"
+                  ? r.id
+                  : r.path.split("/").at(-1);
+          return { id: name, name, text: files[name], crlf: false };
+        }
+        if (!["mac_close_files", "terminal_input", "close_terminal", "watch_drops"].includes(cmd))
+          throw new Error(cmd);
+      },
+    };
+  });
+  await visit(page, "http://zt.invalid", true);
+  await page.getByTitle("新建标签", { exact: true }).click();
+  await page.getByRole("button", { name: "文件传送", exact: true }).click();
+  await page.getByRole("button", { name: "传送文件" }).click();
+  const shot = async (name) => {
+    if (process.env.ZT_SCREEN_DIR) {
+      await page.evaluate(() => document.fonts.ready);
+      await page.screenshot({ path: process.env.ZT_SCREEN_DIR + "/" + name + ".png" });
+    }
+  };
+  const docs = () => page.evaluate(() => window.docs);
+  const pane = page.locator(".pane.current .doc-editor");
+  const button = (name) => pane.getByRole("button", { name, exact: true });
+  const source = pane.locator(".cm-content");
+  const file = (name) => page.locator(".fm-entry").getByText(name, { exact: true });
+  await file("nginx.conf").dblclick({ modifiers: ["Alt"] });
+  await source.waitFor();
+  assert.deepEqual((await docs())[0], {
+    op: "remote",
+    target: { host_id: "saved", revision: "v1" },
+    path: "/etc/nginx/nginx.conf",
+  });
+  assert.ok(await page.locator(".file-manager").isVisible());
+  await button("解读").click();
+  await pane.getByText(/通常返回 413/).waitFor();
+  assert.equal((await docs()).length, 1);
+  await shot("editor-split");
+  await page.locator(".tab-name").filter({ hasText: "nginx.conf" }).dblclick();
+  await button("AI 问答与修改").click();
+  await pane.getByLabel("文档问题或修改要求").fill("把上传限制改成 50m");
+  await pane.getByRole("button", { name: /选中相关配置/ }).click();
+  await button("发送文档问题").click();
+  await pane.locator(".doc-diff .added").getByText(/50m/).waitFor();
+  assert.match(await source.innerText(), /10m;/);
+  assert.equal((await docs()).at(-1).excerpt, "    client_max_body_size 10m;");
+  assert.equal((await docs()).filter((r) => r.op === "save").length, 0);
+  await shot("editor-diff");
+  await button("应用到草稿").click();
+  assert.match(await source.innerText(), /50m;/);
+  await page.locator(".tab.active .tab-x").click();
+  await page
+    .getByRole("dialog")
+    .getByText(/未保存/)
+    .waitFor();
+  await page.getByRole("button", { name: "取消", exact: true }).click();
+  await page.keyboard.press("Meta+s");
+  await pane.getByText("远程文件已保存并核验").waitFor();
+  assert.match((await docs()).at(-1).text, /50m;/);
+  await pane.getByTitle("恢复上一版").click();
+  await button("应用到草稿").click();
+  assert.match(await source.innerText(), /10m;/);
+  await page.evaluate(() => {
+    window.conflict = true;
+  });
+  await button("保存").click();
+  await pane
+    .getByRole("alert")
+    .getByText(/原文件已被改动/)
+    .waitFor();
+  assert.match(await source.innerText(), /10m;/);
+  await pane.getByTitle("重新载入文件").click();
+  await button("放弃并重新载入").click();
+  await pane.getByText("已重新载入").waitFor();
+  assert.match(await source.innerText(), /50m;/);
+  await page.locator(".tab.active .tab-x").click();
+  for (const name of ["README.md", "index.html"]) {
+    await file(name).dblclick();
+    await button("预览").click();
+    await pane.locator(".doc-preview h1").waitFor();
+    assert.equal(
+      await pane
+        .locator(
+          ".doc-preview script, .doc-preview a, .doc-preview iframe, .doc-preview img, .doc-preview style, .doc-preview input, .doc-preview svg",
+        )
+        .count(),
+      0,
+    );
+    assert.equal(await page.evaluate(() => window.bad), undefined);
+    assert.equal(network.length, 0);
+    if (name.endsWith("md")) {
+      assert.deepEqual((await docs()).at(-1), { op: "local", session: "session", token: "local-0" });
+      await shot("editor-md");
+    }
+    await page.locator(".tab.active .tab-x").click();
+  }
+  await page.keyboard.press("Meta+o");
+  await source.getByText("memory_limit", { exact: true }).waitFor();
+  await source.getByText("memory_limit", { exact: true }).click();
+  await pane.getByLabel("解读范围").selectOption("line");
+  await button("解读").click();
+  await pane.getByText(/单个 PHP/).waitFor();
+  await page.setViewportSize({ width: 540, height: 400 });
+  await shot("editor-ini");
+  await pane.getByTitle(/查找与替换/).click();
+  await pane.locator(".cm-search input").first().waitFor();
+  assert.equal((await docs()).filter((d) => d.op === "ask").length, 1);
+  await page.keyboard.press("Escape");
+  await page.setViewportSize({ width: 1120, height: 700 });
+  await source.click();
+  await page.keyboard.press("Control+End");
+  await page.keyboard.insertText("; local draft");
+  await page.locator(".tab-name").filter({ hasText: "本地 zsh" }).click();
+  await page.locator(".live-ai-toggle").click();
+  const prompt = page.getByLabel("向 AI 提问", { exact: true });
+  await prompt.fill("帮我修改 /etc/php.ini:2 的内存上限");
+  await prompt.press("Enter");
+  await pane.getByLabel("文档问题或修改要求").waitFor();
+  assert.deepEqual((await docs()).at(-1), { op: "path", path: "/etc/php.ini" });
+  assert.match(await source.innerText(), /local draft/);
+  assert.equal(await pane.getByLabel("解读范围").inputValue(), "line");
+  assert.equal(await pane.getByLabel("文档问题或修改要求").inputValue(), "帮我修改 当前文档 的内存上限");
+  assert.equal((await docs()).filter((d) => d.op === "ask").length, 1);
 });

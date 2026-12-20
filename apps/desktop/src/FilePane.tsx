@@ -1,4 +1,5 @@
-import { useEffect, useState, type PointerEvent } from "react";
+import { editable, OpenDocument } from "./editor/client";
+import { useContext, useEffect, useState, type PointerEvent } from "react";
 import { ArrowDownToLine, ArrowRight, ArrowUp, ArrowUpFromLine, Check, ChevronLeft, ChevronRight, Eye, EyeOff,
   File, FileArchive, FileCode, FileImage, FileText, Folder, FolderOpen, Home, Link, Monitor,
   PencilLine, RefreshCw, Search, Server, Trash2, X } from "lucide-react";
@@ -29,14 +30,14 @@ function EntryIcon({ entry }: { entry: Row }) {
 }
 
 type Props = {
-  folder: FolderView; host: SavedHost; busy: boolean; activeDrop: boolean;
+  session: string; folder: FolderView; host: SavedHost; busy: boolean; activeDrop: boolean;
   uploadable: boolean; downloadable: boolean; upload: () => void; reconnect: () => void;
   begin: (e: PointerEvent<HTMLButtonElement>, side: Side, entry: Row) => void;
   act: (side: Side, entry: Row, action: Action) => Promise<boolean>;
   transfer: (side: Side, entry: Row, direct: boolean) => void;
 };
 
-export function FilePane({ folder, host, busy, activeDrop, uploadable, downloadable, upload, reconnect, begin, act, transfer }: Props) {
+export function FilePane({ session, folder, host, busy, activeDrop, uploadable, downloadable, upload, reconnect, begin, act, transfer }: Props) {
   const { side, dir, home, loading, error, pages, read, refresh, clear } = folder;
   const local = side === "local";
   const place = dir?.label ? "本机 · " + dir.label : "本机";
@@ -62,10 +63,14 @@ export function FilePane({ folder, host, busy, activeDrop, uploadable, downloada
     (entry.kind === "file" && writable && entry.bytes !== null);
   const movable = (entry: Row) => entry.kind === "file" && entry.bytes !== null && entry.bytes <= 1073741824 &&
     writable && (local ? uploadable && !!entry.token : true);
-  function open(entry: Row) {
+  const openDocument = useContext(OpenDocument);
+  function open(entry: Row, beside = false) {
     if (!dir || disabled || !openable(entry)) return;
     if (entry.kind === "directory") void read(joinPath(current, entry.name));
-    else void act(side, entry, { op: "preview" });
+    else if (editable(entry.name) && (!local || entry.token)) {
+      openDocument(local ? {op:"local", session, token:entry.token!}
+        : {op:"remote", host, path:joinPath(current,entry.name)}, {beside});
+    } else void act(side, entry, { op: "preview" });
   }
   function choose(entry: Row) {
     edit(undefined);
@@ -112,7 +117,7 @@ export function FilePane({ folder, host, busy, activeDrop, uploadable, downloada
         {rows?.map(entry => {
           const folder = entry.kind === "directory";
           const selected = entry === focused;
-          const tip = folder ? "双击打开目录" : openable(entry) ? "双击快速查看" : "该项仅可查看信息";
+          const tip = folder ? "双击打开目录" : openable(entry) ? (editable(entry.name) ? "双击编辑 · 按住 Option 在右侧打开" : "双击快速查看") : "该项仅可查看信息";
           const canDrag = movable(entry) && (local || downloadable);
           const canSend = movable(entry) && !disabled;
           return (
@@ -142,10 +147,10 @@ export function FilePane({ folder, host, busy, activeDrop, uploadable, downloada
                       choose(entry);
                       if (canDrag) begin(e, side, entry);
                     }}
-                    onClick={() => choose(entry)} onDoubleClick={() => open(entry)}
+                    onClick={() => choose(entry)} onDoubleClick={e => open(entry, e.altKey)}
                     onKeyDown={e => {
                       if (e.nativeEvent.isComposing || disabled) return;
-                      if (e.key === "Enter") { e.preventDefault(); open(entry); }
+                      if (e.key === "Enter") { e.preventDefault(); open(entry, e.altKey); }
                       if (e.key === "F2" && writable && openable(entry)) { e.preventDefault(); select(entry); edit(entry.name); }
                       if ((e.key === "Delete" || (e.key === "Backspace" && e.metaKey)) && canChange && selected) {
                         e.preventDefault();

@@ -85,6 +85,54 @@ async fn fixture(
 }
 
 #[tokio::test]
+async fn document_example_uses_just_one_reviewed_excerpt_without_terminal_history() {
+    use crate::editor::assistant;
+    let excerpt = "memory_limit = 128M";
+    let input = assistant::input("ini", "改成 256M", excerpt, true).unwrap();
+    let reply = json!({"answer":"提高内存限制。","before":"128M","after":"256M"}).to_string();
+    for (format, body) in [
+        (
+            Format::Chat,
+            json!({"choices":[{"message":{"content":reply}}]}),
+        ),
+        (
+            Format::Responses,
+            json!({"output":[{"type":"message","content":[{"type":"output_text","text":reply}]}]}),
+        ),
+        (
+            Format::Messages,
+            json!({"content":[{"type":"text","text":reply}]}),
+        ),
+    ] {
+        let (url, server) = fixture("200 OK", body).await;
+        let entry = Account {
+            config: config(format, url),
+            key: "fixture-value".into(),
+        };
+        let answer = entry
+            .complete(assistant::INSTRUCTION, &input.to_string(), &[])
+            .await
+            .unwrap();
+        let (_, sent) = server.await.unwrap();
+        let turns = sent["messages"]
+            .as_array()
+            .or_else(|| sent["input"].as_array())
+            .unwrap();
+        let users = turns
+            .iter()
+            .filter(|t| t["role"] == "user")
+            .collect::<Vec<_>>();
+        assert_eq!(users.len(), 1);
+        assert_eq!(users[0]["content"], input.to_string());
+        assert!(turns.iter().all(|t| t["role"] != "assistant"));
+        assert_eq!(
+            assistant::response(&answer, excerpt, true).unwrap()["after"],
+            "256M"
+        );
+    }
+}
+
+#[tokio::test]
 async fn lists_models_and_speaks_each_api_using_only_explicit_turns() {
     let (url, server) = fixture(
         "200 OK",

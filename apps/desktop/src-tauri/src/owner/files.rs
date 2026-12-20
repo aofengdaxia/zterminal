@@ -44,6 +44,14 @@ pub(crate) async fn pick(
     window: WebviewWindow,
     save: Option<String>,
 ) -> Result<PathBuf, &'static str> {
+    choose_file(window, save, false).await
+}
+
+pub(crate) async fn choose_file(
+    window: WebviewWindow,
+    save: Option<String>,
+    editor: bool,
+) -> Result<PathBuf, &'static str> {
     native_dialog(window, move |parent| {
         let (title, action, button) = if save.is_some() {
             (
@@ -51,6 +59,8 @@ pub(crate) async fn pick(
                 FileChooserAction::Save,
                 "选择位置",
             )
+        } else if editor {
+            ("打开配置文件或文档", FileChooserAction::Open, "打开")
         } else {
             ("选择已审核的本地文件", FileChooserAction::Open, "计算摘要")
         };

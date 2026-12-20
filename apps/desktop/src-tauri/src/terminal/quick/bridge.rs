@@ -176,6 +176,14 @@ impl Files {
             live.retain(|_, s| s.target.revision != target.revision);
         }
     }
+    pub(crate) fn document_path(&self, id: &str, token: &str) -> Result<std::path::PathBuf> {
+        let session = self.get(id)?;
+        let browser = session.local.lock().map_err(|_| "session_closed")?;
+        let item = browser.item(token)?;
+        let path = item.file()?;
+        browser.allowed(path)?;
+        Ok(path.to_owned())
+    }
     fn get(&self, id: &str) -> Result<Arc<Session>> {
         self.0
             .lock()
@@ -326,6 +334,17 @@ pub struct TransferProgress {
     #[serde(flatten)]
     progress: files::Progress,
     task: Option<String>,
+}
+
+pub(crate) async fn document_connection(
+    window: &WebviewWindow,
+    target: &Target,
+) -> Result<(Connection, russh_sftp::client::SftpSession)> {
+    store::open(window)?.record(target)?;
+    let connection = connect(window, target, true, |_| {}).await?;
+    let channel = sftp(&connection).await?;
+    store::open(window)?.record(target)?;
+    Ok((connection, channel))
 }
 
 async fn sftp(connection: &Connection) -> Result<russh_sftp::client::SftpSession> {

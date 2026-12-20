@@ -15,7 +15,8 @@ const notices = await Promise.all(
   ].map((file) => readFile(file, "utf8")),
 );
 const text = notices.join("\n\n").replaceAll("&", "&amp;").replaceAll("<", "&lt;");
-await writeFile(
-  path,
-  html.replace("</body>", () => '<pre hidden id="licenses">' + text + "</pre></body>"),
-);
+// Inline HTML parsers and syntax highlighters can contain a literal closing
+// body tag. Inserting notices inside that JavaScript breaks the offline app.
+const end = html.lastIndexOf("</body>");
+if (end === -1) throw new Error("Missing closing body tag");
+await writeFile(path, html.slice(0, end) + '<pre hidden id="licenses">' + text + "</pre>" + html.slice(end));

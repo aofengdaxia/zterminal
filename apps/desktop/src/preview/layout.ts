@@ -1,10 +1,12 @@
+import type { DraftFile } from "../editor/client";
 import type { SavedHost } from "../owner";
 
 // A leaf is the ID of a tab. Moving a view never restarts its session.
 export type ResourceKind = "terminal" | "files" | "database";
 export type ToolKind = "books" | "tasks" | "settings" | "help";
 type View = { kind: ResourceKind | ToolKind } | { kind: "shell"; target: SavedHost | null; historyShell?: boolean }
-  | { kind: "sftp"; target: SavedHost };
+  | { kind: "sftp"; target: SavedHost }
+  | { kind: "editor"; target: SavedHost | null; file: DraftFile; location: string; line?: number; question?: string; jump?: number; dirty?: boolean };
 export type TabKind = View["kind"];
 export type Tab = { id: string; host: string; number: number } & View;
 export type Axis = "x" | "y";
@@ -89,6 +91,18 @@ export function connectFiles(ws: Workspace, target: SavedHost): Workspace {
 }
 export function connectShell(ws: Workspace, target: SavedHost | null, historyShell = false): Workspace {
   return attach(ws, target ? "ssh:" + target.id : "pty:local", { kind: "shell", target, ...(historyShell && { historyShell }) });
+}
+export function openDocument(ws: Workspace, view: Extract<View, {kind: "editor"}>, beside = false): Workspace {
+  const found = ws.tabs.find(t => t.kind === "editor" && t.file.id === view.file.id);
+  if (found) {
+    const next = view.line || view.question ? { ...ws, tabs: ws.tabs.map(t =>
+      t.id === found.id && t.kind === "editor"
+        ? {...t, line:view.line, question:view.question, jump:(t.jump ?? 0)+1} : t) } : ws;
+    return beside && found.id !== ws.active ? dock(next, found.id, ws.active, "right") : activate(next, found.id);
+  }
+  const next = attach(ws, view.file.id, view);
+  if (!beside) return next;
+  return dock({ ...ws, tabs: next.tabs, next: next.next }, next.active, ws.active, "right");
 }
 function attach(ws: Workspace, host: string, view: View): Workspace {
   const { kind } = view;

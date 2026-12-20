@@ -516,6 +516,45 @@ pub mod bridge {
         store::open(window)?.model()
     }
 
+    pub(crate) async fn document_answer(
+        window: &WebviewWindow,
+        instruction: &str,
+        input: &Value,
+        check: impl Fn() -> Result<()>,
+    ) -> Result<String> {
+        let saved = read(window)?.ok_or("model_missing")?;
+        let account = &saved.account;
+        let prompt = input.to_string();
+        if !account.key.is_empty()
+            && ["question", "excerpt"].iter().any(|key| {
+                input[key]
+                    .as_str()
+                    .is_some_and(|s| s.contains(&account.key))
+            })
+        {
+            return Err("editor_sensitive");
+        }
+        let config = &account.config;
+        let host = account.endpoint(false)?.host_str().ok_or(BAD)?.to_owned();
+        let detail = format!(
+            "问题\n{}\n\n文档片段\n{}",
+            input["question"].as_str().ok_or(BAD)?,
+            input["excerpt"].as_str().ok_or(BAD)?
+        );
+        native::review_document(window, format!("{} · {}", host, config.model), detail).await?;
+        let current = || {
+            check()?;
+            if read(window)?.is_none_or(|s| s.revision != saved.revision) {
+                return Err("model_changed");
+            }
+            Ok(())
+        };
+        current()?;
+        let answer = account.complete(instruction, &prompt, &[]).await?;
+        current()?;
+        Ok(answer)
+    }
+
     fn resolve(
         window: &WebviewWindow,
         pending: &Pending,

@@ -129,7 +129,7 @@ fn assistant(account: &str) -> Result<User> {
     Ok(user)
 }
 
-async fn confirm(
+pub(crate) async fn confirm(
     w: &WebviewWindow,
     title: &'static str,
     detail: String,

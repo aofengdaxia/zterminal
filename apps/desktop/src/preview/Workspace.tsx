@@ -1,7 +1,8 @@
 import { isTauri } from "@tauri-apps/api/core";
 import { liveDatabases } from "../database/client";
 import { findShortcut, newTabShortcut } from "../newTabShortcut";
-import { useEffect, useRef, useState } from "react";
+import { OpenDocument, shortcut, supported } from "../editor/client";
+import { useContext, useEffect, useRef, useState } from "react";
 import {
   ArrowUpRight,
   BookOpen,
@@ -13,6 +14,7 @@ import {
   Clipboard,
   Database,
   Eraser,
+  FilePenLine,
   FlaskConical,
   FolderClosed,
   GripVertical,
@@ -38,6 +40,7 @@ import { Distro, Metric } from "./Visuals";
 import { DropPreview, type BeginDrag } from "./Docking";
 
 export const kindNames: Record<TabKind, string> = {
+  editor: "文档编辑",
   shell: "真实终端",
   sftp: "文件传送",
   terminal: "终端",
@@ -49,6 +52,7 @@ export const kindNames: Record<TabKind, string> = {
   help: "帮助",
 };
 const icons = {
+  editor: FilePenLine,
   shell: SquareTerminal,
   sftp: FolderClosed,
   terminal: SquareTerminal,
@@ -62,6 +66,7 @@ const icons = {
 const tools: ToolKind[] = ["books", "tasks", "settings", "help"];
 
 export function tabTitle(tab: Tab, host: Host) {
+  if (tab.kind === "editor") return (tab.dirty ? "● " : "") + tab.file.name;
   const name = tab.kind === "sftp" ? "文件 · " + tab.target.profile.alias :
     tab.kind === "shell" ? (tab.target ? tab.target.profile.alias : "本地 " + localShell()) :
     tab.kind === "terminal"
@@ -167,6 +172,7 @@ export function TabStrip({
     rail.current?.scrollBy({ left: direction * rail.current.clientWidth * 0.8, behavior: "smooth" });
   // The native overlay is present in both dev and packaged Mac windows.
   // Tauri's direct-hit regions leave tab gestures and controls to React.
+  const openDocument = useContext(OpenDocument);
   const dragRegion = isTauri() && localShell() === "zsh" ? "true" : undefined;
   return (
     <header className="tabs" data-tauri-drag-region={dragRegion}>
@@ -270,6 +276,11 @@ export function TabStrip({
               <Plus />
               新建标签<kbd>{newTabShortcut.label}</kbd>
             </button>
+            {(supported() || !localTerminalSupported()) && (
+              <button onClick={() => openDocument({op:"pick"})}><FilePenLine />
+                {supported() ? <>打开本地文档<kbd>{shortcut}</kbd></> : "文档编辑示例"}
+              </button>
+            )}
             {tools.slice(0, 2).map((kind) => (
               <ToolButton key={kind} kind={kind} open={openTool} />
             ))}
@@ -349,6 +360,7 @@ export function NewTab({
   openFiles: (host: SavedHost) => void;
   add: () => void;
 }) {
+  const openDocument = useContext(OpenDocument);
   const local = hosts.find((h) => h.id === "local")!;
   const live = localTerminalSupported();
   return (
@@ -367,6 +379,8 @@ export function NewTab({
           <Database />数据库管理
         </button>
       </div>
+      {kind === "files" && (supported() || !live) && <button className="secondary doc-open" onClick={()=>openDocument({op:"pick"})}>
+        <FilePenLine />{live ? "打开本地文档" : "文档编辑示例"}</button>}
       {macHostsSupported() || ownerSupported() ? (
         <OwnerHosts files={kind === "files"} openShell={openShell} openFiles={openFiles} />
       ) : live ? (

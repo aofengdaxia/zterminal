@@ -236,7 +236,7 @@ export function MacFileManager({ host, session, reconnect, tasks }: {
       onKeyDown={e => { if (e.key === "Escape" && gesture.current) { e.stopPropagation(); reset(); } }}>
       <div className="fm-columns">
         {([local, remote]).map(folder => (
-          <FilePane key={folder.side} folder={folder} host={host} busy={!!busy || (folder.side === "remote" && local.loading)} activeDrop={over === folder.side}
+          <FilePane session={session} key={folder.side} folder={folder} host={host} busy={!!busy || (folder.side === "remote" && local.loading)} activeDrop={over === folder.side}
             uploadable={uploadable} downloadable={downloadable} upload={() => upload()} reconnect={reconnect}
             transfer={transfer} act={act} begin={begin} />
         ))}

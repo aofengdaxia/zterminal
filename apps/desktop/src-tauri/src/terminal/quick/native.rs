@@ -88,6 +88,43 @@ pub(crate) async fn alert(
     .await
 }
 
+/// A plain text view keeps long configuration excerpts reviewable on a small
+/// screen. The file and question cannot change the dialog's action labels.
+pub(crate) async fn review_document(
+    window: &WebviewWindow,
+    service: String,
+    content: String,
+) -> Result<()> {
+    use objc2_app_kit::NSTextView;
+    dialog(window, move |mtm| {
+        let alert = NSAlert::new(mtm);
+        alert.setMessageText(&NSString::from_str("发送文档片段给模型？"));
+        alert.setInformativeText(&NSString::from_str(&format!(
+            "{service}\n仅发送本次问题和片段，请确认没有敏感信息。"
+        )));
+        let scroll = NSTextView::scrollableTextView(mtm);
+        scroll.setFrameSize(NSSize::new(480., 238.));
+        let text = scroll
+            .documentView()
+            .and_then(|v| v.downcast::<NSTextView>().ok())
+            .ok_or("prompt_unavailable")?;
+        text.setRichText(false);
+        text.setString(&NSString::from_str(&content));
+        text.setEditable(false);
+        alert.setAccessoryView(Some(&scroll));
+        alert.addButtonWithTitle(&NSString::from_str("发送"));
+        alert
+            .addButtonWithTitle(&NSString::from_str("取消"))
+            .setKeyEquivalent(&NSString::from_str("\u{1b}"));
+        if alert.runModal() == NSAlertFirstButtonReturn {
+            Ok(())
+        } else {
+            Err("cancelled")
+        }
+    })
+    .await
+}
+
 pub async fn confirm(
     window: &WebviewWindow,
     profile: Profile,
