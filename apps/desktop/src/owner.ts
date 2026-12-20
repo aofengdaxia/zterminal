@@ -118,7 +118,7 @@ export async function transfer(request: Transfer) {
 type Action =
   | { op: "directory"; target: HostTarget; path: string | null; after?: Cursor }
   | { op: "read_access"; hostId: string }
-  | { op: "review_local_file" }
+  | { op: "review_local_file" | "review_upload_digest" }
   | { op: "confirm_access"; hostId: string; request: AccessChange }
   | { op: "tasks" | "archive" }
   | { op: "stop_task"; task_id: string }
@@ -215,7 +215,8 @@ const errors: Record<string, string> = {
   grant_missing: "授权已过期或已撤销，请刷新授权列表。",
   authorization_changed: "主机配置已更新。请重新选择主机。",
   invalid_local_file: "无法读取文件。请选择不超过 1 GiB 的普通文件，不支持软链接。",
-  review_required: "文件摘要未通过核对，请重新选择已审核的本地副本。",
+  invalid_file_digest: "请核对字节数（不超过 1 GiB）和 64 位十六进制 SHA-256。",
+  review_required: "文件摘要未通过核对，请重新选择本地副本或核对异机文件摘要。",
   owner_disabled: "请使用已配置独立认证服务的 Linux 桌面安装版。",
   owner_unavailable: "无法联系认证服务。请检查服务状态和桌面账号权限。",
   invalid_profile: "主机信息无效，请检查名称、地址、端口及登录账号。",
@@ -259,8 +260,8 @@ export async function manage(action: Action): Promise<Reply> {
       const access = await invoke<Access>("read_access", { hostId: action.hostId });
       return { kind: "access", access };
     }
-    if (action.op === "review_local_file") {
-      const file = await invoke<FileIdentity>("review_local_file");
+    if (action.op === "review_local_file" || action.op === "review_upload_digest") {
+      const file = await invoke<FileIdentity>(action.op);
       return { kind: "reviewed", file };
     }
     if (action.op === "confirm_access") {

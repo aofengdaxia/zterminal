@@ -2,11 +2,11 @@
 
 面向维护者、Codex 和 Claude Code 的跨平台终端项目。桌面、CLI 和 MCP 共用 Rust 后台。Linux 桌面另有独立的 SSH 认证服务。
 
-**从 Mac 或 Linux 把获批任务交给常在线 Linux 执行机。** [配对与客户端配置](docs/paired-executor.md)涵盖 Codex 和 Claude Code。用 `zterminal tasks deliver` 或 `zterminal_deliver` 一次提交文件和固定检查，按原请求 ID 查回两个步骤的结果。助手不需要操作桌面或获取目标机凭据。Linux 已完成三端隔离试验，Mac 工具需单独安装，待真机验证。
+**从 Mac 或 Linux 把获批任务交给常在线 Linux 执行机。** [配对与客户端配置](docs/paired-executor.md)涵盖 Codex 和 Claude Code。用 `zterminal tasks deliver` 或 `zterminal_deliver` 一次提交文件和固定检查，按原请求 ID 查回两个步骤的结果。助手不需要操作桌面或获取目标机凭据。[Build 22 桌面接入指南](docs/build22.md)介绍「设置 → 执行机与助手」的配对、测试、代理控制和 MCP 配置。Linux 执行机的维护者可在「设置 → 主机授权」赋权。Mac 测试包内含 MCP，待真机验证。
 
 **Linux 已进入 P0.3 桌面联调。** 打包版可以打开[真实本地 Bash、SSH 和 SFTP 文件标签](#linux-真实终端和文件)。 [试用 CLI 和 MCP](docs/headless-tasks.md) 运行固定检查、读取指定日志、跟随输出、分块上传、续传、下载及取消任务。维护者可在「齿轮 → 任务记录 → 后台任务」查看进度与输出，或在「＋ → 远程主机」中[管理主机、核对指纹并测试登录](#linux-桌面-ssh-主机管理)，也能[管理助手授权](docs/headless-tasks.md#在-linux-桌面授权)及查看审计记录。凭据由独立服务加密保存。另有[受控主机列表](#核对主机授权)、[真实本地终端](#试用真实本地终端)和可[浏览表与运行只读 SQL](#数据库工作区)的 V5.5 离线原型。
 
-[Build 21 操作与复测](docs/build21.md) · [Build 19 体验复盘](docs/product-review-build19.md) · [功能实现清单与平台差异](docs/implementation-status.md) · [开发路线图](docs/roadmap.md) · [系统架构](docs/architecture.md) · [开发指南](AGENTS.md) · [功能清单](docs/features.md) · [产品需求](docs/requirements.md) · [技术选型](docs/tech-stack.md) · [开源调研](docs/research.md)
+[Build 22 助手设置](docs/build22.md) · [Build 21 操作与复测](docs/build21.md) · [Build 19 体验复盘](docs/product-review-build19.md) · [功能实现清单与平台差异](docs/implementation-status.md) · [开发路线图](docs/roadmap.md) · [系统架构](docs/architecture.md) · [开发指南](AGENTS.md) · [功能清单](docs/features.md) · [产品需求](docs/requirements.md) · [技术选型](docs/tech-stack.md) · [开源调研](docs/research.md)
 
 ## 关闭保护与分屏
 
@@ -30,7 +30,7 @@
 
 ## macOS 主机与文件传送
 
-Build 21 打包版启动后进入本地 zsh。「＋」只有本地终端、远程主机、文件传送和数据库管理四个入口。默认显示远程主机。数据库管理可连接真实的 MySQL 和 PostgreSQL。
+Build 22 打包版启动后进入本地 zsh。「＋」只有本地终端、远程主机、文件传送和数据库管理四个入口。默认显示远程主机。数据库管理可连接真实的 MySQL 和 PostgreSQL。
 
 1. 从「远程主机」或「文件传送」点「新建 SSH 主机」。名称可留空，默认用地址。填写 IP 或域名、端口（默认 22）和用户名。建议给常用服务器取易记的名字。
 2. 选择密码、SSH 私钥或 SSH 用户证书。在系统窗口中输入或粘贴密码，或选择私钥文件。加密私钥会提示输入口令。使用 OpenSSH 用户证书时还需要选择与私钥对应的 `*-cert.pub` 文件。
@@ -59,7 +59,7 @@ Build 21 打包版启动后进入本地 zsh。「＋」只有本地终端、远�
 
 ### macOS 凭据与旧版升级
 
-自 Build 8 起不再访问 macOS 钥匙串。Build 21 沿用 Build 8 至 20 保存的主机和模型配置。新建主机时填写一次服务器密码或选择私钥及证书。首次连接仍要核对服务器指纹。退出后再启动，SSH、文件传送和已保存的模型配置可直接使用，无需输入 Mac 登录密码。
+自 Build 8 起不再访问 macOS 钥匙串。Build 22 沿用 Build 8 至 21 保存的主机和模型配置。新建主机时填写一次服务器密码或选择私钥及证书。首次连接仍要核对服务器指纹。退出后再启动，SSH、文件传送和已保存的模型配置可直接使用，无需输入 Mac 登录密码。
 
 **从 Build 7 或更早版本升级时，请重新添加一次主机并保存模型设置。** 旧版解密密钥只在钥匙串里。新版只检查旧文件是否存在，保留原文件及旧钥匙串条目，不会自动迁移、覆盖或删除它们。确认新版可用前请保留旧版应用和原始私钥、证书。
 
@@ -67,7 +67,7 @@ Build 21 打包版启动后进入本地 zsh。「＋」只有本地终端、远�
 - 主机记录、密码、私钥、证书和模型 API Key 使用 AES-256-GCM 加密。随机主密钥单独保存在同一私有目录，只有当前账号有读写权限。能读取完整目录的程序或备份持有者也能解密数据。请勿分享该目录或将其提供给助手，建议启用 FileVault 并加密备份。
 - 本地密钥缺失或校验失败时，会保留原文件并报错。恢复时需使用同一份可信备份中的完整目录。删除新版主机会移除对应记录，原始私钥和旧版记录不受影响，已打开的 SSH 终端需要手动断开。
 
-Mac 版尚未接入独立身份的助手任务。测试包使用临时签名，未做 Apple 公证，原生对话框及重启后登录仍待真机复核。
+Mac 可配对 Linux 执行机。Mac 本机保存的 SSH 登录身份与助手配对相互独立。测试包使用临时签名，未做 Apple 公证，原生对话框及重启后登录仍待真机复核。
 
 ### macOS 命令高亮与 AI
 
@@ -287,7 +287,7 @@ npm --prefix apps/desktop run tauri -- build --debug --no-bundle
 
 认证账号在 `$XDG_DATA_HOME/zterminal/hosts-<桌面 UID>.zt` 保存加密快照，未设置数据目录时使用 `~/.local/share`。主密钥保存在该账号的系统密钥库中。锁定后需要在认证账号解锁，主密钥丢失时单凭快照无法恢复。详见[认证适配器](apps/daemon/src/adapters/README.md)。
 
-**保存主机不会授权助手。** 「齿轮 → 设置 → 助手可访问的主机」可查看受控通道返回的权限。在「＋ → 远程主机」找到目标，点「助手授权 → 新建授权」，选择助手账号、操作和有效期，再在系统窗口核对并确认。也可继续使用 `zterminal access`。编辑并保存、轮换凭据或删除主机都会撤销该主机的所有助手权限。
+**保存主机不会授权助手。** 在「齿轮 → 设置 → 主机授权」选择目标并新建授权。也可在「＋ → 远程主机」找到目标，点「助手授权 → 新建授权」。同机时选择助手账号，跨机时选择执行机的 SSH 接收账号。设置操作和有效期，再在系统窗口核对并确认。也可继续使用 `zterminal access`。编辑并保存、轮换凭据或删除主机都会撤销该主机的所有助手权限。
 
 ## 三个平台的本地终端
 
@@ -331,7 +331,7 @@ Windows 本轮仅接入本地终端，macOS 另支持[SSH 主机与文件传送]
 
 ## Linux 无头任务
 
-助手与执行机在同一台 Linux 上时，先阅读[试用指南](docs/headless-tasks.md)，按账号分别设置认证服务和暂存目录。如果助手在另一台机器上，使用[单执行机配对](docs/paired-executor.md)。
+助手与执行机在同一台 Linux 上时，先阅读[试用指南](docs/headless-tasks.md)，按账号分别设置认证服务和暂存目录。如果助手在另一台机器上，使用[桌面设置](docs/build22.md)或[命令行配对](docs/paired-executor.md)。从源码自行构建时，另安装根工作区 `cargo build --release --locked -p zterminal-mcp` 生成的程序到助手可执行、不可写的可信位置，如 `/usr/local/bin/zterminal-mcp`。
 
 | 入口 | 操作 |
 | --- | --- |

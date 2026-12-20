@@ -73,8 +73,8 @@ npm --prefix apps/desktop run test:pty
 
 修改共享 SSH 握手或 macOS 登录流程时，在装有桌面依赖和 Docker 的 Linux 开发机上运行 `bash tests/openssh/desktop.sh`。容器只用回环网络和一次性凭据，单独执行桌面测试默认跳过的 OpenSSH 用例。
 
-修改 Linux 主机管理、认证、凭据、任务或传输时，在有 Docker 的隔离开发机上运行 `bash tests/openssh/run.sh`。`--owner-service` 只接受指定非特权桌面 UID。服务、维护者和助手分别使用独立身份。仅允许本地打包的原生窗口接收凭据。禁止将密码、私钥、密钥文件路径或通用签名接口暴露给 WebView、CLI、MCP。保存主机不授予助手权限。桌面授权和撤权通过原生确认窗口，`manage_hosts` 禁止直接转发 `grant` 与 `revoke`。创建授权时校验已展示的主机配置版本。选择审核文件不得接收 WebView 提供的本地路径。测试不得使用宿主机的密钥库或真实账号。变更任务接口时复测不同 UID、幂等、撤权、中断、重启和文件摘要。可选的真实客户端及锁屏测试见[试用指南](docs/headless-tasks.md)。
+修改 Linux 主机管理、认证、凭据、任务或传输时，在有 Docker 的隔离开发机上运行 `bash tests/openssh/run.sh`。`--owner-service` 只接受指定非特权桌面 UID。服务、维护者和助手分别使用独立身份。仅允许本地打包的原生窗口接收凭据。禁止将密码、私钥、密钥文件路径或通用签名接口暴露给 WebView、CLI、MCP。保存主机不授予助手权限。桌面授权和撤权通过原生确认窗口，跨机上传的预期摘要只能由维护者在系统窗口提供或本机文件选择器计算。`manage_hosts` 禁止直接转发 `grant` 与 `revoke`。创建授权时校验已展示的主机配置版本。选择审核文件不得接收 WebView 提供的本地路径。测试不得使用宿主机的密钥库或真实账号。变更任务接口时复测不同 UID、幂等、撤权、中断、重启和文件摘要。可选的真实客户端及锁屏测试见[试用指南](docs/headless-tasks.md)。
 
-涉及跨机任务、助手配对或交付时，另运行 `bash tests/openssh/paired.sh`。按[单执行机指南](docs/paired-executor.md)用隔离账号验证身份、锁屏、断网、分步结果和撤权。真实客户端仅用隔离虚拟桌面和本地测试响应。
+涉及跨机任务、助手配对或交付时，另运行 `bash tests/openssh/paired.sh`。修改托管代理时，打包后运行 `python3 tests/desktop-listener.py apps/desktop/src-tauri/target/debug/zterminal-desktop target/debug/zterminal-bridge`。按[单执行机指南](docs/paired-executor.md)用隔离账号验证身份、锁屏、断网、分步结果和撤权。真实客户端仅用隔离虚拟桌面和本地测试响应。
 
 涉及 SSH、文件写入或数据库时，用一次性测试身份和隔离目标验证正常、越权和失败路径。上传测试覆盖服务中断、损坏前缀、取消清理和远端独立校验。下载测试覆盖摘要错误、撤权、重复领取与禁止覆盖。日志测试覆盖截断、遮盖、软链接和撤权，终端测试覆盖版本、尺寸、退出、关闭、关闭回显、禁用历史、Vim、回填和未提交输入。目录测试跨至少两页，验证无重复和非法游标。增量输出测试覆盖跨包过滤、游标缺口和重启，归档测试覆盖过期、去重与篡改。可运行 `ZTERMINAL_TEST_GIB=1 bash tests/openssh/run.sh` 验证 1 GiB 双向传输上限。交付时列明实际运行的检查及未覆盖的平台。变更协议、目录或架构时同步更新示例和相关文档。功能清单只在对应行为通过验收后勾选。

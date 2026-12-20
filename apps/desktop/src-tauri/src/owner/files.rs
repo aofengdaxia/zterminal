@@ -40,7 +40,7 @@ pub enum Transfer {
     },
 }
 
-pub(super) async fn pick(
+pub(crate) async fn pick(
     window: WebviewWindow,
     save: Option<String>,
 ) -> Result<PathBuf, &'static str> {

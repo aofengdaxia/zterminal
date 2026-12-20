@@ -170,6 +170,45 @@ impl Client {
         .await
     }
 
+    /// Opt-in MCP defaults are resolved by the assistant, never by the
+    /// pairing desktop. The operator cannot configure arbitrary client paths.
+    pub fn use_inbox(&mut self, home: &Path, mode: &str) -> io::Result<()> {
+        use std::os::unix::fs::{DirBuilderExt, MetadataExt};
+        if self.route.is_none()
+            || self.directory.is_some()
+            || self.downloads.is_some()
+            || !home.is_absolute()
+            || !matches!(mode, "upload" | "download" | "both")
+        {
+            return Err(io::ErrorKind::InvalidInput.into());
+        }
+        let uid = rustix::process::geteuid().as_raw();
+        let meta = home.symlink_metadata()?;
+        if !meta.is_dir() || meta.uid() != uid || meta.mode() & 0o022 != 0 {
+            return Err(io::ErrorKind::PermissionDenied.into());
+        }
+        let folder = |name: &str| -> io::Result<PathBuf> {
+            let dir = home.join(name);
+            match std::fs::DirBuilder::new().mode(0o700).create(&dir) {
+                Ok(()) => (),
+                Err(e) if e.kind() == io::ErrorKind::AlreadyExists => (),
+                Err(e) => return Err(e),
+            }
+            let meta = dir.symlink_metadata()?;
+            if !meta.is_dir() || meta.uid() != uid || meta.mode() & 0o077 != 0 {
+                return Err(io::ErrorKind::PermissionDenied.into());
+            }
+            Ok(dir)
+        };
+        if mode != "download" {
+            self.directory = Some(folder("zt-out")?);
+        }
+        if mode != "upload" {
+            self.downloads = Some(folder("zt-in")?);
+        }
+        Ok(())
+    }
+
     pub fn uploads_enabled(&self) -> bool {
         self.directory.is_some()
     }

@@ -3,6 +3,8 @@
 mod close;
 #[cfg(any(target_os = "linux", target_os = "macos"))]
 mod database;
+#[cfg(any(target_os = "macos", target_os = "linux"))]
+mod executor;
 #[cfg(any(target_os = "linux", target_os = "macos"))]
 mod file_drop;
 #[cfg(any(target_os = "linux", target_os = "macos"))]
@@ -42,6 +44,8 @@ async fn list_hosts(
 }
 
 fn main() {
+    #[cfg(any(target_os = "macos", target_os = "linux"))]
+    executor::run_listener_if_requested();
     let client = zterminal_ipc::HostClient::from_launcher()
         .expect("unable to initialize host discovery channel");
     let builder = tauri::Builder::default()
@@ -108,6 +112,7 @@ fn main() {
             terminal::terminal_read,
             terminal::history::terminal_history,
             health::desktop_health,
+            executor::executor_settings,
             terminal::close_terminal,
             owner::files::desktop_transfer,
             file_drop::watch_drops,
@@ -116,6 +121,7 @@ fn main() {
             owner::confirm_host,
             owner::access::read_access,
             owner::access::review_local_file,
+            owner::access::review_upload_digest,
             owner::access::confirm_access
         ]);
     #[cfg(target_os = "macos")]
@@ -135,6 +141,7 @@ fn main() {
             terminal::close_terminal,
             terminal::history::terminal_history,
             health::desktop_health,
+            executor::executor_settings,
             terminal::quick::model::bridge::mac_model,
             terminal::quick::bridge::mac_hosts,
             terminal::quick::bridge::mac_open_files,

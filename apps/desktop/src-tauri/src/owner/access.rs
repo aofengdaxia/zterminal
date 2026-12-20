@@ -91,6 +91,77 @@ pub async fn review_local_file(
     window: WebviewWindow,
     state: State<'_, Reviewed>,
 ) -> Result<FileIdentity, &'static str> {
+    review_upload(window, state, false).await
+}
+
+#[tauri::command]
+pub async fn review_upload_digest(
+    window: WebviewWindow,
+    state: State<'_, Reviewed>,
+) -> Result<FileIdentity, &'static str> {
+    review_upload(window, state, true).await
+}
+
+fn digest(bytes: &str, sha256: &str) -> Result<FileIdentity, &'static str> {
+    let sha256 = sha256.trim();
+    let bytes = bytes.trim();
+    if sha256.len() != 64
+        || !sha256.bytes().all(|c| c.is_ascii_hexdigit())
+        || !bytes.bytes().all(|c| c.is_ascii_digit())
+    {
+        return Err("invalid_file_digest");
+    }
+    let bytes = bytes
+        .parse()
+        .ok()
+        .filter(|n| *n <= zterminal_protocol::tasks::MAX_UPLOAD)
+        .ok_or("invalid_file_digest")?;
+    Ok(FileIdentity {
+        bytes,
+        sha256: sha256.to_ascii_lowercase(),
+    })
+}
+
+// Only a human at the maintenance desktop may supply the expected digest.
+// The webview receives a display copy and never supplies the trusted values.
+fn enter_digest(parent: &gtk::ApplicationWindow) -> Result<FileIdentity, &'static str> {
+    let dialog = Dialog::with_buttons(
+        Some("核对跨机上传文件"),
+        Some(parent),
+        DialogFlags::MODAL,
+        &[
+            ("取消", ResponseType::Cancel),
+            ("使用摘要", ResponseType::Accept),
+        ],
+    );
+    dialog.set_default_response(ResponseType::Cancel);
+    let area = dialog.content_area();
+    area.set_border_width(18);
+    area.set_spacing(10);
+    let hint = "请从可信设备上已审核的文件获取字节数与 SHA-256。\n请勿照抄助手消息中的摘要。下一步仍需核对目标并授权。";
+    area.add(&gtk::Label::new(Some(hint)));
+    let bytes = gtk::Entry::new();
+    bytes.set_placeholder_text(Some("字节数（最大 1 GiB）"));
+    let hash = gtk::Entry::new();
+    hash.set_width_chars(68);
+    hash.set_placeholder_text(Some("SHA-256（64 位十六进制）"));
+    area.add(&bytes);
+    area.add(&hash);
+    dialog.show_all();
+    let result = if dialog.run() == ResponseType::Accept {
+        digest(&bytes.text(), &hash.text())
+    } else {
+        Err("cancelled")
+    };
+    dialog.close();
+    result
+}
+
+async fn review_upload(
+    window: WebviewWindow,
+    state: State<'_, Reviewed>,
+    by_digest: bool,
+) -> Result<FileIdentity, &'static str> {
     let service = client(&window)?;
     // Check the service peer and owner authorization before opening a picker.
     match service.call(OwnerRequest::Grants {}, &[]).await {
@@ -101,13 +172,17 @@ pub async fn review_local_file(
         _ => return Err("owner_unavailable"),
     }
     *state.0.lock().map_err(|_| "owner_unavailable")? = None;
-    let path = super::files::pick(window, None).await?;
-    let (bytes, sha256) =
-        tauri::async_runtime::spawn_blocking(move || zterminal_ipc::tasks::review_file(&path))
-            .await
-            .map_err(|_| "owner_unavailable")?
-            .map_err(|_| "invalid_local_file")?;
-    let file = FileIdentity { bytes, sha256 };
+    let file = if by_digest {
+        native_dialog(window, enter_digest).await?
+    } else {
+        let path = super::files::pick(window, None).await?;
+        let (bytes, sha256) =
+            tauri::async_runtime::spawn_blocking(move || zterminal_ipc::tasks::review_file(&path))
+                .await
+                .map_err(|_| "owner_unavailable")?
+                .map_err(|_| "invalid_local_file")?;
+        FileIdentity { bytes, sha256 }
+    };
     *state.0.lock().map_err(|_| "owner_unavailable")? = Some(file.clone());
     Ok(file)
 }
@@ -188,7 +263,7 @@ fn review_details(
     ))
 }
 
-pub(super) fn confirm(
+pub(crate) fn confirm(
     parent: &gtk::ApplicationWindow,
     details: &str,
     title: &str,
@@ -269,6 +344,20 @@ pub async fn confirm_access(
 mod tests {
     use super::*;
     use zterminal_protocol::owner::{Method, Profile};
+
+    #[test]
+    fn normalize_only_complete_upload_approvals() {
+        let hex = "AF".repeat(32);
+        let file = digest(" 12 ", &hex).unwrap();
+        assert_eq!(file.bytes, 12);
+        assert_eq!(file.sha256, "af".repeat(32));
+        for n in ["", "-1", "+3", "1.2", "1073741825"] {
+            assert!(digest(n, &hex).is_err());
+        }
+        for bad in [&hex[1..], &"z".repeat(64), &"a".repeat(65)] {
+            assert!(digest("3", bad).is_err());
+        }
+    }
 
     #[test]
     fn suggestions_do_not_include_reserved_accounts_or_extra_fields() {

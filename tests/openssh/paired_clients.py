@@ -10,6 +10,16 @@ from clients import codex_tools, locked
 from paired import BAD, DATA, EXPECTED_LOG, FILE, INSPECTOR, UPLOADER, cli, identity, write
 
 
+def settings(uid, client):
+    opts = identity(uid)
+    env = opts["env"]
+    route = env["ZTERMINAL_EXECUTOR"]
+    # Prove the generated snippet alone selects the route and file tools.
+    opts["env"] = {k: v for k, v in env.items() if not k.startswith("ZTERMINAL_")}
+    configs = json.loads(Path("/run/zt-client-settings.json").read_text())
+    return opts, configs[route][client].encode()
+
+
 def scenario(uid, candidate):
     host = cli(uid, "hosts", "list")["hosts"][0]["id"]
     if uid == INSPECTOR:
@@ -35,7 +45,8 @@ def codex(uid, candidate, before=False):
     name, job = scenario(uid, candidate)
     if before:
         job["request_id"] = "before-codex"
-    with codex_tools(identity(uid)) as call:
+    opts, config = settings(uid, "Codex")
+    with codex_tools(opts, config) as call:
         assert call("list_hosts")["hosts"][0]["id"] == job["host_id"]
         task = call(name, **job)
         result = verify(uid, job)
@@ -65,11 +76,9 @@ def claude(uid, candidate, before=False):
     name, job = scenario(uid, candidate)
     if before:
         job["request_id"] = "before-claude"
-    opts = identity(uid)
+    opts, config = settings(uid, "Claude Code")
     env = opts["env"]
-    config = dict(command="/usr/local/bin/zterminal-mcp", type="stdio",
-                  env={k: v for k, v in env.items() if k.startswith("ZTERMINAL_")})
-    write(uid, "mcp.json", json.dumps(dict(mcpServers=dict(zterminal=config))).encode())
+    write(uid, "mcp.json", config)
     calls = [("list_hosts", {}), (name, job), ("task", dict(request_id=job["request_id"]))]
     if uid == INSPECTOR and not before:
         calls.append(("task", dict(request_id="before-claude")))
@@ -154,7 +163,7 @@ def claude(uid, candidate, before=False):
 if __name__ == "__main__":
     tasks.identity = identity
     for filename in [BAD, FILE]:
-        write(UPLOADER, filename, DATA)
+        write(UPLOADER, "zt-out/" + filename, DATA)
     if Path("/usr/local/bin/codex").exists():
         codex(INSPECTOR, True, before=True)
     if Path("/usr/local/bin/claude").exists():

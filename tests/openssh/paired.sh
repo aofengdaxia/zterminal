@@ -110,9 +110,34 @@ for action in ready enroll; do
 done
 run() { docker exec "$1" python3 -u /usr/local/bin/paired.py "$2"; }
 run "$executor" grant
+docker exec -d -u desktop -e HOME=/home/desktop "$sender" zterminal-bridge listen --name assistant
+docker exec "$sender" sh -ec 'for i in $(seq 1 80); do test ! -S /tmp/zterminal-bridge-12002/assistant.sock || exit 0; sleep .05; done; exit 1'
+run "$sender" managed
 if [[ "$sender_image" != "$image" ]]; then
     docker cp tests/openssh/clients.py "$sender:/usr/local/bin/clients.py"
     docker cp tests/openssh/paired_clients.py "$sender:/usr/local/bin/paired_clients.py"
+    # Use the same route projection as the packaged app. Never supply
+    # client-specific secrets or a fallback host configuration in the lab.
+    node --experimental-strip-types --input-type=module <<'NODE' | docker exec -i "$sender" sh -ec 'cat > /run/zt-client-settings.json'
+import { mcpConfig } from "./apps/desktop/src/executorConfig.ts";
+const configs = {};
+for (const name of ["assistant", "inspector"]) {
+    const route = {name, broker_uid:12002, command:"/usr/local/bin/zterminal-mcp",
+                   socket:"/tmp/zterminal-bridge-12002/" + name + ".sock"};
+    const files = name === "assistant" ? "upload" : "download";
+    configs[name] = Object.fromEntries(["Codex","Claude Code"].map(c => [c, mcpConfig(route,c,files)]));
+}
+console.log(JSON.stringify(configs));
+NODE
+    for name in assistant inspector; do
+        docker exec -d -u desktop -e HOME=/home/desktop "$sender" zterminal-bridge listen --name "$name"
+        docker exec -u desktop -e HOME=/home/desktop "$sender" sh -ec '
+            for i in $(seq 1 20); do
+                if zterminal-bridge check --name "$1" | grep -q "\"running\":true"; then exit 0; fi
+                sleep .1
+            done
+            exit 1' sh "$name"
+    done
     docker exec "$sender" python3 -u /usr/local/bin/paired_clients.py
 fi
 run "$sender" submit

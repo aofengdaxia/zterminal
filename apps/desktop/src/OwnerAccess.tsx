@@ -95,14 +95,15 @@ export function OwnerAccess({ hostId, onBack }: { hostId: string; onBack: () => 
     edit((d) => d && { ...d, ...update });
   }
 
-  async function chooseFile() {
+  async function chooseFile(byDigest = false) {
+    fail("");
     patch({ bytes: "", sha256: "" });
-    wait("请在系统窗口选择文件，等待本地校验…");
-    const result = await manage({ op: "review_local_file" });
+    wait(byDigest ? "请在系统窗口核对已审核文件的字节数和 SHA-256…" : "请在系统窗口选择文件，等待本地校验…");
+    const result = await manage({ op: byDigest ? "review_upload_digest" : "review_local_file" });
     if (result.kind === "reviewed") {
       patch({ bytes: String(result.file.bytes), sha256: result.file.sha256 });
     } else if (result.kind === "error") {
-      if (result.code === "invalid_local_file") fail(message(result.code));
+      if (result.code === "invalid_local_file" || result.code === "invalid_file_digest") fail(message(result.code));
       else if (result.code !== "cancelled") closeOnError(result.code);
     } else closeOnError("owner_unavailable");
     wait("");
@@ -207,6 +208,9 @@ export function OwnerAccess({ hostId, onBack }: { hostId: string; onBack: () => 
               <button type="button" className="full secondary" onClick={() => void chooseFile()}>
                 <FileCheck2 />选择已审核的本地副本
               </button>
+              {editor.kind === "upload" && <button type="button" className="full secondary" onClick={() => void chooseFile(true)}>
+                <FileCheck2 />核对异机文件摘要
+              </button>}
               {editor.kind === "download" ? <>
                 <label className="full">文件字节数
                   <input required inputMode="numeric" value={editor.bytes} maxLength={10} placeholder="也可手动填写大小与摘要"

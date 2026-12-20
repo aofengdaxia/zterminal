@@ -1,9 +1,4 @@
 #[cfg(any(target_os = "macos", target_os = "linux"))]
-mod bridge;
-#[cfg(any(target_os = "macos", target_os = "linux"))]
-mod pair;
-
-#[cfg(any(target_os = "macos", target_os = "linux"))]
 fn main() -> std::process::ExitCode {
     let Ok(runtime) = tokio::runtime::Builder::new_current_thread()
         .enable_all()
@@ -11,7 +6,7 @@ fn main() -> std::process::ExitCode {
     else {
         return std::process::ExitCode::FAILURE;
     };
-    let outcome = runtime.block_on(bridge::run());
+    let outcome = runtime.block_on(zterminal_bridge::run());
     // A timed-out forced command can still have a blocking stdin read
     // pending. Never wait indefinitely for the remote peer on shutdown.
     runtime.shutdown_background();

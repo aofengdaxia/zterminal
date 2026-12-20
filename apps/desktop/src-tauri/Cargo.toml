@@ -20,6 +20,8 @@ serde = { version = "1", features = ["derive"] }
 tempfile = "3"
 
 [target.'cfg(any(target_os = "macos", target_os = "linux"))'.dependencies]
+zterminal-bridge = { path = "../../bridge", default-features = false }
+nix = { version = "0.31", features = ["user"] }
 sqlx = { version = "0.8.6", default-features = false, features = ["runtime-tokio", "tls-rustls-ring-webpki", "postgres", "mysql"] }
 csv = "1.4"
 futures-util = "0.3"

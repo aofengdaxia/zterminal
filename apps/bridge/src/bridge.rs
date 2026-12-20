@@ -1,4 +1,7 @@
-use crate::pair::{Config, Pair, owned_dir};
+#[cfg(feature = "cli")]
+use crate::pair::Config;
+use crate::pair::{Pair, owned_dir};
+#[cfg(feature = "cli")]
 use clap::{Parser, Subcommand};
 use russh::{client::AuthResult, keys::PrivateKeyWithHashAlg};
 use std::{
@@ -22,6 +25,7 @@ pub fn uid() -> u32 {
 }
 const SESSION: Duration = Duration::from_secs(630);
 
+#[cfg(feature = "cli")]
 #[derive(Parser)]
 #[command(
     version,
@@ -32,6 +36,7 @@ struct Cli {
     command: Command,
 }
 
+#[cfg(feature = "cli")]
 #[derive(Subcommand)]
 enum Command {
     /// Create a fresh private pair and print only the restricted authorized_keys entry.
@@ -45,8 +50,19 @@ enum Command {
     Listen {
         #[arg(long)]
         name: String,
+        /// Override the socket for independent CLI-only deployments.
         #[arg(long)]
-        socket: PathBuf,
+        socket: Option<PathBuf>,
+    },
+    /// Test the approved SSH identity and list current target permissions.
+    Check {
+        #[arg(long)]
+        name: String,
+    },
+    /// Pause the local desktop-managed listener without revoking server grants.
+    Pause {
+        #[arg(long)]
+        name: String,
     },
     #[cfg(target_os = "linux")]
     #[command(hide = true)]
@@ -58,6 +74,7 @@ enum Command {
     },
 }
 
+#[cfg(feature = "cli")]
 pub async fn run() -> Result<()> {
     let cli = Cli::parse();
     if uid() == 0 {
@@ -71,9 +88,22 @@ pub async fn run() -> Result<()> {
     match cli.command {
         Command::Pair(c) => println!("{}", Pair::create(&home()?, c)?.authorized_key()?),
         Command::Public { name } => println!("{}", Pair::open(&home()?, &name)?.authorized_key()?),
-        Command::Listen { name, socket } => {
-            listen(Arc::new(Pair::open(&home()?, &name)?), socket).await?
+        Command::Listen {
+            name,
+            socket: Some(socket),
+        } => listen(Arc::new(Pair::open(&home()?, &name)?), socket, false).await?,
+        Command::Listen { name, socket: None } => {
+            crate::managed::serve(Pair::open(&home()?, &name)?).await?
         }
+        Command::Check { name } => {
+            let pair = Pair::open(&home()?, &name)?;
+            let hosts = pair.permissions().await?;
+            println!(
+                "{}",
+                serde_json::json!({"executor":name,"hosts":hosts,"running":crate::managed::running(&pair).await?})
+            );
+        }
+        Command::Pause { name } => crate::managed::stop(&Pair::open(&home()?, &name)?).await?,
         #[cfg(target_os = "linux")]
         Command::Receive { name, service_uid } => {
             if std::env::var("SSH_ORIGINAL_COMMAND").as_deref() != Ok(SSH_COMMAND)
@@ -94,7 +124,7 @@ pub async fn run() -> Result<()> {
     Ok(())
 }
 
-async fn listen(pair: Arc<Pair>, path: PathBuf) -> Result<()> {
+pub(crate) async fn listen(pair: Arc<Pair>, path: PathBuf, managed: bool) -> Result<()> {
     const BIND: &str = "bridge_socket_unavailable";
     let dir = path.parent().ok_or(BIND)?;
     owned_dir(dir, 0o022)?;
@@ -123,9 +153,16 @@ async fn listen(pair: Arc<Pair>, path: PathBuf) -> Result<()> {
     loop {
         tokio::select! {
             Some(_)=jobs.join_next(),if !jobs.is_empty()=>{},
-            incoming=listener.accept(),if jobs.len()<8=>{
+            incoming=listener.accept(),if managed || jobs.len()<8=>{
                 let (socket,_)=incoming.map_err(|_|BIND)?;
-                if !socket.peer_cred().is_ok_and(|p|p.uid()==pair.config.assistant_uid){continue;}
+                let Ok(peer)=socket.peer_cred() else { continue };
+                if managed && peer.uid()==uid() {
+                    if crate::managed::control(socket,&pair).await { return Ok(()); }
+                    continue;
+                }
+                // Always admit the owner control channel, even when all
+                // assistant slots are in use. Bound concurrent SSH work.
+                if peer.uid()!=pair.config.assistant_uid || jobs.len()>=8 {continue;}
                 let pair=pair.clone();
                 jobs.spawn(async move{let _=timeout(SESSION,handle(socket,pair)).await;});
             }
@@ -138,6 +175,22 @@ async fn handle(mut socket: UnixStream, pair: Arc<Pair>) {
     let Ok(call) = executor::read_call(&mut socket, &c.name).await else {
         return executor::reject(&mut socket, "executor_mismatch").await;
     };
+    match connect(&pair).await {
+        Err(code) => executor::reject(&mut socket, code).await,
+        Ok((_guard, mut remote)) => {
+            // Never replay a call if SSH drops during submission.
+            let _ = executor::forward(&mut socket, &mut remote, &call).await;
+        }
+    }
+}
+
+async fn connect(
+    pair: &Pair,
+) -> Result<(
+    zterminal_ssh::Connection,
+    impl tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin + use<>,
+)> {
+    let c = &pair.config;
     let login = async {
         let pin = zterminal_ssh::parse_pin(&c.pin).ok_or("invalid_pair")?;
         let mut connection = zterminal_ssh::connect(&c.address, c.port, pin)
@@ -168,12 +221,16 @@ async fn handle(mut socket: UnixStream, pair: Arc<Pair>) {
             .map_err(|_| "executor_rejected")?;
         Ok((connection, channel.into_stream()))
     };
-    match timeout(Duration::from_secs(14), login).await {
-        Err(_) => executor::reject(&mut socket, "executor_timeout").await,
-        Ok(Err(code)) => executor::reject(&mut socket, code).await,
-        Ok(Ok((_guard, mut remote))) => {
-            // Never replay a call if SSH drops during submission.
-            let _ = executor::forward(&mut socket, &mut remote, &call).await;
-        }
+    timeout(Duration::from_secs(14), login)
+        .await
+        .map_err(|_| "executor_timeout")?
+}
+
+impl Pair {
+    /// Read the current grants through exactly the same restricted SSH command
+    /// as the assistant. This interface accepts no arbitrary task or target.
+    pub async fn permissions(&self) -> Result<Vec<zterminal_protocol::VisibleHost>> {
+        let (_guard, mut channel) = connect(self).await?;
+        executor::visible_hosts(&mut channel, &self.config.name).await
     }
 }

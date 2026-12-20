@@ -2510,3 +2510,152 @@ test("first-run diagnostics explain missing Linux prerequisites and retry the ho
   await page.getByRole("button",{name:"本机自检"}).click();
   await page.getByText(/pg_dump、mysql/).waitFor();
 });
+
+
+async function pairingPage(t, platform) {
+  const page = await createPage(t);
+  await page.addInitScript(platform=>{
+    Object.defineProperty(navigator,"userAgent",{value:platform});
+    window.isTauri = true;
+    let ready=false;
+    window.requests=[];
+    window.copied=[];
+    Object.defineProperty(navigator,"clipboard",{value:{writeText:async s=>window.copied.push(s)}});
+    const host={id:"server-ab", revision:"v1", profile:{
+      alias:"订单测试机",login:"runner",address:"runner.invalid",environment:"测试",port:22}};
+    window.__TAURI_INTERNALS__={invoke:async (command, args={})=>{
+      if(command==="open_terminal")return {id:1, tag:null};
+      if(command==="terminal_read"){
+        if(ready)return new Promise(()=>{});
+        ready=true;
+        return {kind:"ready"};
+      }
+      if(command==="mac_model")return {kind:"empty"};
+      if(command==="mac_hosts" || command==="manage_hosts")return {kind:"hosts",hosts:[host]};
+      if(command==="read_access")return {host,grants:[],accounts:{12003:"ztdeploy"}};
+      if(command==="review_upload_digest")return {bytes:123,sha256:"a".repeat(64)};
+      if(command==="executor_settings"){
+        const r=args.request;
+        window.requests.push(r);
+        if(r.op==="upload_digest"){
+          if(Object.keys(r).length!==1)throw "unexpected_args";
+          return {bytes:123,sha256:"a".repeat(64)};
+        }
+        if(r.op==="list")return {uid:501,names:window.pair ? ["deploy","logs"]:[]};
+        if(r.op==="enroll"){
+          if(r.draft.account==="desktop")throw "same_account";
+          window.pair={...r.draft, assistant_uid:502,broker_uid:501,revision:"v1",
+            socket:"/private/tmp/zterminal-bridge-501/deploy.sock",
+            command:"/Applications/zterminal.app/Contents/MacOS/zterminal-mcp",
+            pin:"SHA256:verified",public_line:'restrict,command="/usr/local/bin/zterminal-bridge receive --name deploy --service-uid 12001" ssh-ed25519 fixture',
+            installed:true, running:false};
+        }
+        if(r.op==="detail" && r.name==="logs")return {...window.pair,name:"logs",revision:"v2",hosts:undefined,
+          socket:"/private/tmp/zterminal-bridge-501/logs.sock",assistant_uid:503,public_line:"read-only"};
+        if(r.op==="test"||r.op==="start"){
+          if(window.blocked)throw "executor_identity_changed";
+          window.pair.hosts=[{id:"server-ab",alias:"订单测试机",environment:"测试",
+            permissions:[{action:"upload",scope:"config-v1"},{action:"run_check",scope:"verify-v1"}]}];
+          if(r.op==="start")window.pair.running=true;
+        }
+        if(r.op==="pause"){window.pair.running=false; delete window.pair.hosts;}
+        if(r.op==="archive"){window.pair=undefined;return {archived:true};}
+        return window.pair;
+      }
+    }};
+  },platform);
+  await visit(page,"http://zt.invalid",true);
+  await page.locator(".live-footer").getByText("已连接").waitFor();
+  await menu(page,"设置");
+  return page;
+}
+
+test("paired executor settings test native trust, lifecycle, scoped visibility and MCP configuration", async t=>{
+  const page=await pairingPage(t,"Macintosh");
+  const button=name=>page.getByRole("button",{name,exact:true});
+  assert.equal(await button("主机授权").count(),0);
+  await button("执行机与助手").click();
+  await page.getByText("配对 Linux 执行机",{exact:true}).waitFor();
+  const field=label=>page.getByLabel(label);
+  await field("配对名").fill("deploy");
+  await field("本机助手账号").fill("desktop");
+  await field("执行机地址").fill("ops.invalid");
+  await field("执行机登录账号").fill("ztdeploy");
+  await button("连接并核对身份").click();
+  await page.getByText(/助手与当前桌面使用了同一账号/).waitFor();
+  await field("本机助手账号").fill("assistant");
+  assert.equal(await page.getByText(/助手与当前桌面使用了同一账号/).count(),0);
+  if(process.env.ZT_SCREEN_DIR) {
+    await page.locator(".preferences").evaluate(el=>el.scrollTop=0);
+    await page.setViewportSize({width:1100,height:840});
+    await page.screenshot({path:process.env.ZT_SCREEN_DIR+"/form.png"});
+  }
+  await button("连接并核对身份").click();
+  await button("复制受限公钥").click();
+  assert.match(await page.evaluate(()=>window.copied[0]),/^restrict,command=/);
+  const submitted=await page.evaluate(()=>window.requests.filter(r=>r.op==="enroll").at(-1));
+  assert.deepEqual(submitted.draft,{name:"deploy",address:"ops.invalid",port:22,service_uid:12001,login:"ztdeploy",account:"assistant"});
+  await button("测试连接").click();
+  await page.getByText(/上传 · config-v1/).waitFor();
+  await button("验证并启动代理").click();
+  await page.getByText("本机代理运行中").waitFor();
+  await field("文件工具").selectOption("both");
+  await page.getByText("核对跨机上传文件",{exact:true}).click();
+  await button("选择文件并计算摘要").click();
+  await button("复制123 字节 · SHA-256").click();
+  assert.equal(await page.evaluate(()=>window.copied.at(-1)),"a".repeat(64));
+  await page.getByText("核对跨机上传文件",{exact:true}).click();
+  await button("复制Codex 配置").click();
+  const codex=await page.evaluate(()=>window.copied.at(-1));
+  assert.match(codex,/ZTERMINAL_MCP_FILES = "both"/);
+  assert.doesNotMatch(codex,/ops.invalid|ztdeploy|runner|ssh-ed25519|SHA256|12001|a{64}/);
+  await button("Claude Code").click();
+  await button("复制Claude Code 配置").click();
+  const cfg=JSON.parse(await page.evaluate(()=>window.copied.at(-1)));
+  assert.equal(cfg.mcpServers.zterminal.env.ZTERMINAL_BRIDGE_UID,"501");
+  assert.equal(cfg.mcpServers.zterminal.env.ZTERMINAL_EXECUTOR,"deploy");
+  if(process.env.ZT_SCREEN_DIR){
+    await page.locator(".preferences").evaluate(el=>el.scrollTop=0);
+    await page.setViewportSize({width:1100,height:920});
+    await page.screenshot({path:process.env.ZT_SCREEN_DIR+"/pair.png"});
+  }
+  await page.setViewportSize({width:540,height:560});
+  const fits=()=>page.locator(".preferences").evaluate(el=>el.scrollWidth<=el.clientWidth+1);
+  assert.ok(await fits());
+  await page.evaluate(()=>window.blocked=true);
+  await button("测试连接").click();
+  await page.getByText(/指纹已变化/).waitFor();
+  assert.equal(await page.getByText(/上传 · config-v1/).count(),0);
+  await button("暂停代理").click();
+  await page.getByText("本机代理未启动").waitFor();
+  const pause=await page.evaluate(()=>window.requests.at(-1));
+  assert.deepEqual(pause,{op:"pause",target:{name:"deploy",revision:"v1"}});
+  await button("刷新配对列表").click();
+  await field("当前配对").selectOption("logs");
+  await page.getByText(/本机助手 UID 503/).waitFor();
+  const logs=await field("Codex 配置").last().inputValue();
+  assert.match(logs,/logs.sock/);
+  assert.doesNotMatch(logs,/deploy|ZTERMINAL_MCP_FILES/);
+  await button("停用并归档本机配对").click();
+  await page.getByText("配对 Linux 执行机",{exact:true}).waitFor();
+  assert.ok(await fits());
+});
+
+test("paired executor Linux settings open the existing native authorization flow",async t=>{
+  const page=await pairingPage(t,"Linux");
+  const button=name=>page.getByRole("button",{name,exact:true});
+  await button("主机授权").click();
+  await page.getByRole("button",{name:/订单测试机.*管理授权/}).click();
+  await button("新建授权").click();
+  await page.getByLabel("助手账号").selectOption("12003");
+  await button("上传文件").click();
+  assert.ok(await button("核对并授权").isDisabled());
+  await button("核对异机文件摘要").click();
+  await page.getByText("a".repeat(64),{exact:true}).waitFor();
+  assert.ok(await button("核对并授权").isEnabled());
+  await button("返回").click();
+  await button("返回").click();
+  await page.getByRole("button",{name:/订单测试机.*管理授权/}).waitFor();
+  await button("模型与终端").click();
+  await button("助手可访问的主机").waitFor();
+});

@@ -2,12 +2,12 @@
 
 电脑锁屏后，助手可以上传已核对的文件、运行固定检查、查询结果和读取获准的日志。文件和任务交给执行机后，提交端可以断网。执行机需保持开机、网络可用，认证服务和密钥库也要可用。
 
-如果助手已经运行在 Linux 执行机上，直接使用[同机任务通道](headless-tasks.md)。如果助手运行在 Mac 或另一台 Linux 上，按下文配对。每个 CLI 或 MCP 进程选择一个执行身份，配对由独立工具管理。Mac 桌面中保存的 SSH 主机不会自动共享给助手。
+如果助手已经运行在 Linux 执行机上，直接使用[同机任务通道](headless-tasks.md)。如果助手运行在 Mac 或另一台 Linux 上，按下文配对。每个 CLI 或 MCP 进程选择一个执行身份。可用 [Build 22 桌面设置](build22.md)或命令行管理配对。Mac 桌面中保存的 SSH 主机不会自动共享给助手。
 
 | 位置 | 运行什么 | 保存什么 |
 | --- | --- | --- |
 | 提交端，助手账号 | Codex 或 Claude Code 启动 `zterminal-mcp`，也可运行 `zterminal` | 私有收发目录、执行机别名、本地代理 UID 和套接字地址 |
-| 提交端，独立代理账号 | `zterminal-bridge listen` | 执行机公钥指纹、受限登录身份及本机加密的配对私钥 |
+| 提交端，独立于助手的桌面或专用代理账号 | 桌面托管代理或 `zterminal-bridge listen` | 执行机公钥指纹、受限登录身份及本机加密的配对私钥 |
 | Linux 执行机 | OpenSSH 强制命令 `zterminal-bridge receive` 和独立的 `zterminald` | 主机凭据、授权、任务和审计。每个 SSH 接收账号对应一个助手身份 |
 | 目标服务器 | SSH、SFTP、管理员预装的检查程序 | 交付文件、服务和受限日志 |
 
@@ -21,7 +21,7 @@ bash tests/openssh/paired.sh
 
 要复测解压后的 Linux 包，可用 `ZTERMINAL_TEST_BIN_DIR=/绝对路径/bin bash tests/openssh/paired.sh`。测试仍会编译隔离环境专用的主机录入程序。
 
-可追加真实的 Linux 原生客户端。路径应指向可信可执行文件，非 npm 启动包装。Codex 用 app-server 调用工具，不发起模型会话。Claude Code 使用本地回环测试服务确定调用顺序，只允许本次用到的 MCP 工具。整个过程不需要登录模型账号。
+可追加真实的 Linux 原生客户端。这项扩展检查需要 Node.js 22.12 以上或 24 以上，直接使用桌面前端生成的配置文件测试两个客户端。路径应指向可信可执行文件，非 npm 启动包装。Codex 用 app-server 调用工具，不发起模型会话。Claude Code 使用本地回环测试服务确定调用顺序，只允许本次用到的 MCP 工具。整个过程不需要登录模型账号。
 
 ```sh
 ZTERMINAL_TEST_CODEX=/path/to/codex \
@@ -57,7 +57,9 @@ Match all
 
 ## 2. 从 Mac 或 Linux 配对
 
-提交端安装 `zterminal`、`zterminal-mcp`、`zterminal-bridge`。本例的本地代理 UID 为 `501`，本地 Codex 账号 UID 为 `502`，Claude Code 账号 UID 为 `503`。用 `id -u` 分别核对。代理账号、助手账号均不能是 root。用不同 UID 分开两个助手的权限，同 UID 的程序共享同一权限边界。助手也不应拥有 Mac 桌面主机目录的读取权限。
+在安装版桌面的「设置 → 执行机与助手」填入对应账号并在系统窗口确认指纹，复制并安装受限公钥，测试连接后启动。具体见[桌面接入](build22.md)。本机代理就绪后，可直接使用桌面生成的助手配置。下文也提供独立 CLI 的做法。
+
+命令行提交端安装 `zterminal`、`zterminal-mcp`、`zterminal-bridge`。本例的本地代理 UID 为 `501`，本地 Codex 账号 UID 为 `502`，Claude Code 账号 UID 为 `503`。用 `id -u` 分别核对。代理账号、助手账号均不能是 root。用不同 UID 分开两个助手的权限，同 UID 的程序共享同一权限边界。助手也不应拥有 Mac 桌面主机目录的读取权限。
 
 在提交端的**代理账号**下运行。`PIN` 取自已核对的执行机指纹，填入包含 `SHA256:` 的完整值。`--assistant-uid` 是提交端助手的 UID，`--service-uid` 是 Linux 上认证服务的 UID。
 
@@ -72,7 +74,9 @@ zterminal-bridge pair --name logs --address runner.example.org --port 22 \
 
 代理账号的 `~/.zterminal-bridge/<别名>/` 存放配置、密文与本机随机密钥，不调用 Mac 钥匙串。读取整个代理账号或该目录的程序可取得配对能力，必须隔离账号。这里没有目标服务器密码或私钥。
 
-由管理员预建短路径目录供本地代理监听。例如 `/var/run/zt` 由代理 UID 501 拥有，权限 0711。系统重启后可能需要重建。以下两个监听进程分别在代理账号中启动，常驻时可由系统服务管理器托管。
+**使用桌面默认地址。** 在代理账号下运行 `zterminal-bridge listen --name deploy` 可启动与桌面相同的托管监听，二者选其一。`zterminal-bridge check --name deploy` 做一次只读远程查询并报告本地运行状态，`zterminal-bridge pause --name deploy` 可暂停本机托管代理。Mac 路径为 `/private/tmp/zterminal-bridge-501/deploy.sock`，Linux 为 `/tmp/zterminal-bridge-501/deploy.sock`，请替换为代理实际 UID 和配对名。只能由该 UID 控制自己的监听。停用并归档保留本机加密记录，管理员需另行删除远端公钥并撤权。
+
+**独立运行并自定义地址。** 此模式不受桌面暂停和归档控制。由管理员预建短路径目录供本地代理监听。例如 `/var/run/zt` 由代理 UID 501 拥有，权限 0711。系统重启后可能需要重建。以下两个监听进程分别在代理账号中启动，常驻时可由系统服务管理器托管。
 
 ```sh
 zterminal-bridge listen --name deploy --socket /var/run/zt/deploy.sock
@@ -83,7 +87,7 @@ zterminal-bridge listen --name logs --socket /var/run/zt/logs.sock
 
 ## 3. 在执行机上分别授权
 
-由 Linux 维护者设置 `ZTERMINAL_AUTH_UID=12001`，用 `zterminal access list --json` 核对主机 ID、别名和环境。示例变量 `HOST` 为目标主机 ID。管理员先审阅文件和固定检查脚本，确保上传路径尚不存在、脚本不可被上传者修改，且检查的是此次发布的路径。日志只选允许助手查看的诊断文件。
+在 Linux 的「设置 → 主机授权」中选择目标主机，授予执行机接收账号相应权限。上传可选择已审核的本地副本，也可以用系统窗口核对来自可信设备的文件摘要。命令行方式由 Linux 维护者设置 `ZTERMINAL_AUTH_UID=12001`，用 `zterminal access list --json` 核对主机 ID、别名和环境。示例变量 `HOST` 为目标主机 ID。管理员先审阅文件和固定检查脚本，确保上传路径尚不存在、脚本不可被上传者修改，且检查的是此次发布的路径。日志只选允许助手查看的诊断文件。
 
 如果文件仅在提交端，维护者可在可信副本上运行 `wc -c < '配置 样例.conf'` 和 `shasum -a 256 '配置 样例.conf'`，独立核对字节数和小写十六进制摘要。将核对后的值分别设为 `BYTES` 和 `DIGEST`。不要直接采信助手自报的摘要。如果执行机已有受审文件，可把 `--bytes` 和 `--sha256` 两项替换为 `--file '配置 样例.conf'`。
 
@@ -130,6 +134,8 @@ zterminal tasks lookup release-42 --wait --json
 - 下载时单独配置 `ZTERMINAL_DOWNLOAD_DIR` 和下载授权。参照[领取步骤](headless-tasks.md#下载与领取)，文件在提交端校验并写入私有目录，拒绝覆盖。文件内容不走模型。仅对可供助手访问的文件发放下载授权。
 
 ## 5. 配置两个助手
+
+桌面生成的配置默认不启用文件工具。配对的 MCP 可按需设置 `ZTERMINAL_MCP_FILES=upload`、`download` 或 `both`。同版 MCP 在助手主目录下准备 `zt-out` 发件目录或 `zt-in` 收件目录，二者均为 0700。该模式与下方命令中的显式目录配置互斥。文件工具的启用不改变执行机授权。
 
 用绝对路径安装可信的 `zterminal-mcp`。CLI 和 MCP 使用同一套环境变量。下方演示两个独立账号，交换职责时按账号分别调整配对和授权。不要把目标机登录账号、密码、私钥、配对密文或 `ZTERMINAL_AUTH_UID` 写进助手配置。
 
@@ -199,4 +205,4 @@ ZTERMINAL_UPLOAD_DIR = "/Users/codex/zt-out"
 
 在执行机上用 `zterminal access list --json` 查看当前授权标识，`zterminal access revoke <授权ID>` 撤销，`zterminal access audit --task <任务ID> --json` 查审计。上传和检查分别记账，已开始的检查有独立的授权和任务 ID。要停止全部操作，应分别撤销相关授权并核对任务终态。删除公钥会阻止新登录，已受理的任务仍需单独处理。变更主机身份或轮换目标凭据会撤销该主机旧授权。
 
-本轮仅实现单执行机配对和受限任务。没有远程审批入口、开放式 Shell、桌面配对向导或 Windows 代理。尚未实测真实 Mac 休眠唤醒。
+当前每个 MCP 进程只连接一个配对。远程审批、任意 Shell 和 Windows 代理未开放。Mac 真机锁屏、休眠唤醒待验证。

@@ -4,10 +4,13 @@ import { Server, HelpCircle, Settings, Keyboard, FlaskConical, Monitor } from "l
 import { historyLimit } from "./model";
 import { ModelPreferences } from "./ModelPreferences";
 import type { ModelSettings } from "./modelSettings";
-import { useState } from "react";
+import { lazy, Suspense, useState } from "react";
 import { AuthorizedHosts } from "../AuthorizedHosts";
 import { localShell, localTerminalSupported, macHostsSupported, ownerSupported } from "../owner";
 import { findShortcut, newTabShortcut } from "../newTabShortcut";
+
+const ExecutorSettings = lazy(() => import("../ExecutorSettings").then(m => ({default: m.ExecutorSettings})));
+const LocalPermissions = lazy(() => import("../ExecutorSettings").then(m => ({default: m.LocalPermissions})));
 
 export function Preferences({
   size,
@@ -23,6 +26,8 @@ export function Preferences({
   diagnose: () => void;
 }) {
   const [expanded, expand] = useState(false);
+  const [section, switchTo] = useState("general");
+  const paired = localTerminalSupported() && localShell() !== "PowerShell";
   return (
     <div className="subpage utility preferences">
       <div className="page-heading">
@@ -31,9 +36,19 @@ export function Preferences({
           设置
         </h2>
         <small>
-          {macHostsSupported() ? "本机配置 · 所有终端共用" : <><FlaskConical />模型设置仅供演示，刷新后重置</>}
+          {section !== "general" ? "本机设置" : macHostsSupported() ? "本机配置 · 所有终端共用" : <><FlaskConical />模型设置仅供演示，刷新后重置</>}
         </small>
       </div>
+      {paired && <nav className="settings-nav" aria-label="设置分类">
+        <button aria-pressed={section==="general"} onClick={()=>switchTo("general")}>模型与终端</button>
+        <button aria-pressed={section==="executor"} onClick={()=>switchTo("executor")}>执行机与助手</button>
+        {ownerSupported() && <button aria-pressed={section==="permissions"} onClick={()=>switchTo("permissions")}>主机授权</button>}
+      </nav>}
+      {paired && <Suspense fallback={<p role="status">正在打开设置…</p>}>
+        {section==="executor" && <ExecutorSettings/>}
+        {ownerSupported() && section==="permissions" && <LocalPermissions/>}
+      </Suspense>}
+      <div className="settings-standard" hidden={section !== "general"}>
       <ModelPreferences settings={modelSettings} change={changeModel} />
       <h3>
         <Monitor />
@@ -64,6 +79,7 @@ export function Preferences({
         </button>
         {expanded && <AuthorizedHosts />}
       </section>}
+      </div>
     </div>
   );
 }
@@ -96,6 +112,9 @@ export function Help() {
               先选择私钥，再选择对应的 OpenSSH 证书。登录信息和模型密钥在应用数据目录中加密保存，重启后直接使用。请保护整个目录，能读取其中密钥和数据的程序也能解密凭据。</p>}
             <p>初次连接会询问是否信任服务器。指纹是服务器的身份标识，可以向管理员确认。
               以后会自动检查，身份变化时将停止登录。</p>
+            <h3>执行机与助手</h3>
+            <p>「设置 → 执行机与助手」可以配对常在线 Linux 执行机。助手要用独立的系统账号。把受限公钥交给执行机管理员安装后，测试连接、启动代理并复制 Codex 或 Claude Code 配置。执行机维护者在 Linux 的「设置 → 主机授权」中按接收账号授权。</p>
+            <p>关闭桌面不影响已经启动的代理。停止代理后，已受理的任务仍在执行机运行。电脑重启后需要重新启动代理。</p>
             <h3>文件传送</h3>
             {macHostsSupported() ? <>
             <p>在「＋ → 文件传送」选择已保存的主机或新建主机。左侧是本机，右侧是远程。点击地址栏输入目录，按回车跳转。~/ 表示主目录。本机可点「选择目录」打开其他位置，@/ 表示选中的外部目录。</p>

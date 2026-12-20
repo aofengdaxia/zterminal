@@ -69,11 +69,24 @@ impl Server {
     }
 }
 
+#[cfg(any(target_os = "macos", target_os = "linux"))]
+fn task_client() -> std::io::Result<Option<zterminal_ipc::tasks::Client>> {
+    let mut client = zterminal_ipc::tasks::Client::configured()?;
+    if let Some(files) = std::env::var_os("ZTERMINAL_MCP_FILES") {
+        let invalid = || std::io::Error::from(std::io::ErrorKind::InvalidInput);
+        client.as_mut().ok_or_else(invalid)?.use_inbox(
+            &std::env::home_dir().ok_or_else(invalid)?,
+            files.to_str().ok_or_else(invalid)?,
+        )?;
+    }
+    Ok(client)
+}
+
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     let hosts = zterminal_ipc::HostClient::from_launcher()?.into();
     let tool_router = Server::base_router();
     #[cfg(any(target_os = "linux", target_os = "macos"))]
-    let tasks = zterminal_ipc::tasks::Client::configured()?;
+    let tasks = task_client()?;
     #[cfg(any(target_os = "linux", target_os = "macos"))]
     let tool_router = if let Some(client) = &tasks {
         let mut extra = Server::task_router();

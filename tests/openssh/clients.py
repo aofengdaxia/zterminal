@@ -24,12 +24,13 @@ def claude_code():
 
 
 @contextmanager
-def codex_tools(opts):
+def codex_tools(opts, config=None):
     opts["env"]["CODEX_HOME"] = opts["cwd"] + "/.codex-test"
-    config = ('[mcp_servers.zterminal]\ncommand = "/usr/local/bin/zterminal-mcp"\n'
-              '[mcp_servers.zterminal.env]\n' +
-              ''.join(f"{k} = {json.dumps(v)}\n" for k, v in opts["env"].items()
-                      if k.startswith("ZTERMINAL_") and k != "ZTERMINAL_AUTH_UID")).encode()
+    if config is None:
+        config = ('[mcp_servers.zterminal]\ncommand = "/usr/local/bin/zterminal-mcp"\n'
+                  '[mcp_servers.zterminal.env]\n' +
+                  ''.join(f"{k} = {json.dumps(v)}\n" for k, v in opts["env"].items()
+                          if k.startswith("ZTERMINAL_") and k != "ZTERMINAL_AUTH_UID")).encode()
     subprocess.run(["sh", "-ec", 'umask 077; mkdir -p "$CODEX_HOME"; cat > "$CODEX_HOME/config.toml"'],
                    input=config, check=True, **opts)
 

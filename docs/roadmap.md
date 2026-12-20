@@ -2,11 +2,11 @@
 
 [交互原型](../README.md#试用交互原型) · [功能清单](features.md) · [系统架构](architecture.md) · [试点验收](requirements.md#6-试点验收清单)
 
-[Build 21](build21.md) 已将 Build 20 和后续修复分批纳入版本库，从干净检出重新构建。日常试用先看[平台功能差异](implementation-status.md#不同平台能用什么)。Mac 桌面传输记录保存在本机。[跨机交办](paired-executor.md)已完成首轮隔离验证。真实手册仍待开发。
+[Build 22](build22.md) 在 [Build 21](build21.md) 基础上增加桌面配对、助手授权入口和配置生成。日常试用先看[平台功能差异](implementation-status.md#不同平台能用什么)。Mac 桌面传输记录保存在本机。[跨机交办](paired-executor.md)已完成首轮隔离验证。真实手册仍待开发。
 
 ## 第二阶段进展
 
-`zterminal-bridge` 配对工具和 `deliver` 已接入 CLI 与 MCP。Linux 三端隔离实验覆盖锁屏前提交、锁屏后新建与查询、独立身份分权、两种客户端交换职责、上传后脚本失败、撤权和断网。仓库入口为 `bash tests/openssh/paired.sh`，可加两个真实客户端的可执行文件路径。Claude Code 的工具选择使用本地测试响应，Codex 用 app-server。后续在 Mac 验证配对及休眠恢复，再评估桌面引导。旧版同机测试记录保留在下文。
+`zterminal-bridge` 配对工具和 `deliver` 已接入 CLI 与 MCP。Linux 三端隔离实验覆盖锁屏前提交、锁屏后新建与查询、独立身份分权、两种客户端交换职责、上传后脚本失败、撤权和断网。仓库入口为 `bash tests/openssh/paired.sh`，可加两个真实客户端的可执行文件路径。Claude Code 的工具选择使用本地测试响应，Codex 用 app-server。现已用设置页生成的 TOML 和 JSON 复测两个客户端。后续在 Mac 验证配对、原生窗口及休眠恢复。旧版同机测试记录保留在下文。
 
 ## 第一件值得交付的事
 

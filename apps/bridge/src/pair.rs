@@ -1,7 +1,7 @@
 //! Pair keys are issued by the separate local broker account and accepted
 //! by one restricted SSH login. No key input, SSH agent or desktop store.
 use super::bridge::{Result, uid};
-use clap::Args;
+
 use ring::{
     aead,
     rand::{SecureRandom, SystemRandom},
@@ -20,33 +20,34 @@ use zterminal_protocol::executor::valid_name;
 const INVALID: &str = "invalid_pair";
 const STORAGE: &str = "private_storage_required";
 
-#[derive(Args, serde::Serialize, serde::Deserialize)]
+#[cfg_attr(feature = "cli", derive(clap::Args))]
+#[derive(Clone, serde::Serialize, serde::Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Config {
     /// A stable, non-secret identifier for this execution machine.
-    #[arg(long)]
+    #[cfg_attr(feature = "cli", arg(long))]
     pub name: String,
-    #[arg(long)]
+    #[cfg_attr(feature = "cli", arg(long))]
     pub address: String,
-    #[arg(long, default_value_t = 22)]
+    #[cfg_attr(feature = "cli", arg(long, default_value_t = 22))]
     pub port: u16,
     /// A dedicated unprivileged login on the execution machine.
-    #[arg(long)]
+    #[cfg_attr(feature = "cli", arg(long))]
     pub login: String,
     /// SHA256 fingerprint verified out-of-band by the operator.
-    #[arg(long)]
+    #[cfg_attr(feature = "cli", arg(long))]
     pub pin: String,
     /// The only local OS user permitted to submit through this pair.
-    #[arg(long)]
+    #[cfg_attr(feature = "cli", arg(long))]
     pub assistant_uid: u32,
     /// UID of zterminald on the Linux execution machine.
-    #[arg(long)]
+    #[cfg_attr(feature = "cli", arg(long))]
     pub service_uid: u32,
 }
 
 pub struct Pair {
-    pub config: Config,
-    pub key: Arc<PrivateKey>,
+    pub(crate) config: Config,
+    pub(crate) key: Arc<PrivateKey>,
 }
 
 fn validate(config: &Config) -> Result<()> {
@@ -142,6 +143,56 @@ fn cipher(key: &[u8]) -> Result<aead::LessSafeKey> {
 }
 
 impl Pair {
+    /// Never trust directory entries as pairing data. Call open for each
+    /// selected name so a damaged record cannot be silently overwritten.
+    pub fn names(home: &Path) -> Result<Vec<String>> {
+        owned_dir(home, 0o022)?;
+        let root = home.join(".zterminal-bridge");
+        if !root.try_exists().map_err(|_| STORAGE)? {
+            return Ok(vec![]);
+        }
+        owned_dir(&root, 0o077)?;
+        let mut names = Vec::new();
+        for entry in std::fs::read_dir(root).map_err(|_| STORAGE)? {
+            let entry = entry.map_err(|_| STORAGE)?;
+            if let Ok(name) = entry.file_name().into_string()
+                && valid_name(&name)
+                && entry.file_type().is_ok_and(|t| t.is_dir())
+            {
+                names.push(name);
+            }
+        }
+        names.sort();
+        Ok(names)
+    }
+
+    /// Move the sealed record aside; this cannot revoke the remote key.
+    pub fn archive(&self, home: &Path) -> Result<()> {
+        let dir = directory(home, &self.config.name, false)?;
+        if Self::open(home, &self.config.name)?.authorized_key()? != self.authorized_key()? {
+            return Err(INVALID);
+        }
+        let hidden = dir.with_file_name(format!(".disabled-{:032x}", rand::random::<u128>()));
+        rustix::fs::renameat_with(
+            rustix::fs::CWD,
+            &dir,
+            rustix::fs::CWD,
+            &hidden,
+            rustix::fs::RenameFlags::NOREPLACE,
+        )
+        .map_err(|_| STORAGE)
+    }
+
+    pub fn revision(&self) -> String {
+        self.key
+            .public_key()
+            .fingerprint(russh::keys::ssh_key::HashAlg::Sha256)
+            .to_string()
+    }
+    pub fn config(&self) -> &Config {
+        &self.config
+    }
+
     pub fn create(home: &Path, config: Config) -> Result<Self> {
         validate(&config)?;
         let key = PrivateKey::random(&mut rand::rng(), Algorithm::Ed25519).map_err(|_| INVALID)?;
@@ -230,6 +281,7 @@ mod tests {
             .authorized_key()
             .unwrap();
         assert!(public.starts_with("restrict,command=\"/usr/local/bin/zterminal-bridge receive --name lab --service-uid 42\" ssh-ed25519 "));
+        assert_eq!(Pair::names(d.path()).unwrap(), ["lab"]);
         assert!(Pair::create(d.path(), config()).is_err());
         assert_eq!(
             Pair::open(d.path(), "lab")
@@ -238,6 +290,14 @@ mod tests {
                 .unwrap(),
             public
         );
+        let original = Pair::open(d.path(), "lab").unwrap();
+        original.archive(d.path()).unwrap();
+        assert!(Pair::names(d.path()).unwrap().is_empty());
+        assert!(Pair::open(d.path(), "lab").is_err());
+        let replacement = Pair::create(d.path(), config()).unwrap();
+        assert_ne!(original.revision(), replacement.revision());
+        assert!(original.archive(d.path()).is_err());
+        assert_eq!(Pair::names(d.path()).unwrap(), ["lab"]);
         let dir = d.path().join(".zterminal-bridge/lab");
         let mut edited = config();
         edited.port = 2222;

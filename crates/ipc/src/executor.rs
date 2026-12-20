@@ -177,6 +177,31 @@ async fn exchange(
     hop.write(caller, reply).await
 }
 
+/// Read-only connection test for a paired native client.
+pub async fn visible_hosts(
+    remote: &mut (impl AsyncRead + AsyncWrite + Unpin),
+    name: &str,
+) -> Result<Vec<zterminal_protocol::VisibleHost>, &'static str> {
+    let call = Call::new(name, &Request::List {}).ok_or("invalid_pair")?;
+    let query = async {
+        send(remote, &call).await?;
+        remote.flush().await?;
+        Hop::Bridge(name).read(remote).await
+    };
+    match timeout(IDLE, query)
+        .await
+        .map_err(|_| "executor_timeout")?
+        .map_err(|_| "executor_rejected")?
+    {
+        Reply::Hosts { hosts } => Ok(hosts),
+        Reply::Error { code } if code == "credential_locked" => Err("credential_locked"),
+        Reply::Error { code } if code == "executor_service_unavailable" => {
+            Err("executor_service_unavailable")
+        }
+        _ => Err("executor_rejected"),
+    }
+}
+
 pub async fn forward(
     caller: &mut UnixStream,
     remote: &mut (impl AsyncRead + AsyncWrite + Unpin),

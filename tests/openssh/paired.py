@@ -55,6 +55,58 @@ def denied(options, error=None):
         assert json.loads(result.stderr)["error"] == error, result.stderr[:100]
 
 
+def managed():
+    # The same listener code runs in the packaged desktop's child process.
+    broker = original_identity(12002)
+    def check():
+        raw = subprocess.check_output(["zterminal-bridge", "check", "--name", "assistant"], **broker)
+        return json.loads(raw)
+    def desktop(uid):
+        opts = identity(uid)
+        env = opts["env"]
+        env.pop("ZTERMINAL_UPLOAD_DIR", None)
+        env.pop("ZTERMINAL_DOWNLOAD_DIR", None)
+        env.update(ZTERMINAL_BRIDGE_SOCKET="/tmp/zterminal-bridge-12002/assistant.sock",
+                   ZTERMINAL_MCP_FILES="both")
+        return opts
+    tasks.identity = desktop
+    info = check()
+    assert info["running"] and info["hosts"][0]["permissions"]
+    session = Mcp(UPLOADER)
+    assert session.call("list_hosts")["hosts"] == info["hosts"]
+    assert {"zterminal_deliver","zterminal_fetch"} <= session.tools()
+    folder = Path(desktop(UPLOADER)["cwd"])
+    for name in ["zt-in","zt-out"]:
+        assert (folder/name).stat().st_mode & 0o777 == 0o700
+    write(UPLOADER, "zt-out/" + FILE, DATA)
+    session.call("deliver", host_id=info["hosts"][0]["id"], file=FILE, scope="no-such-scope",
+                 check_scope="verify", request_id="no-permission", error="access_denied")
+    # An assistant filling all eight channels must never block the owner from pausing.
+    held = subprocess.Popen(["python3", "-c", """
+import os, socket, time
+peers = [socket.socket(socket.AF_UNIX) for _ in range(8)]
+for peer in peers:
+    peer.connect(os.environ["ZTERMINAL_BRIDGE_SOCKET"])
+print("ready", flush=True)
+time.sleep(10)
+"""], **desktop(UPLOADER), stdout=subprocess.PIPE, text=True)
+    try:
+        assert held.stdout.readline().strip() == "ready"
+        subprocess.run(["zterminal-bridge", "pause", "--name", "assistant"], check=True, timeout=5, **broker)
+    finally:
+        held.terminate()
+        held.wait(timeout=5)
+    session.call("list_hosts", error="bridge_unavailable")
+    session.close()
+    assert not check()["running"]
+    (folder/"zt-out").chmod(0o755)
+    failed = subprocess.run(["zterminal-mcp"], **desktop(UPLOADER),
+                            input=b"", capture_output=True, timeout=5)
+    assert failed.returncode != 0 and not failed.stdout
+    (folder/"zt-out").chmod(0o700)
+    print("Managed listener, native grant test, MCP folders, pause on existing session and unsafe permissions passed")
+
+
 def submit():
     denied(identity(INSPECTOR, "assistant"))
     denied(identity(UPLOADER, "mismatch"), "executor_identity_changed")
@@ -168,5 +220,5 @@ if __name__ == "__main__":
     phase = sys.argv[1]
     if phase in ("submit", "revoked", "unplug", "reconnect"):
         tasks.identity = identity
-    {"grant": grant, "submit": submit, "revoke": revoke, "revoked": revoked,
+    {"grant": grant, "managed": managed, "submit": submit, "revoke": revoke, "revoked": revoked,
      "unplug": unplug, "reconnect": reconnect}[phase]()
