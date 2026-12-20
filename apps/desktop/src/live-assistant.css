@@ -273,3 +273,12 @@
 .ai-quote span { overflow-wrap: anywhere; }
 .ai-quote button { color: #d2c7ff; border: 1px solid #525174; }
 .ai-quote button[aria-pressed=true] { color: #dbffee; background: #224239; border-color: #427e67; }
+.ai-continue { grid-column: 2; display: flex; flex-wrap: wrap; gap: 8px; }
+.ai-continue button {
+  font: 12px/1.6 var(--mono);
+  color: #a7cfbc;
+  padding: 1px 0;
+  text-decoration: underline dotted #658876;
+  text-underline-offset: 3px;
+}
+.ai-continue button:hover { color: #cdfbe3; }

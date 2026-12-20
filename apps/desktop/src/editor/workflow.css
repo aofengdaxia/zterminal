@@ -1,0 +1,166 @@
+.cfg-finder {
+  display: grid;
+  gap: 12px;
+  font-size: 13px;
+  min-width: 0;
+}
+.cfg-finder p,
+.cfg-finder small {
+  line-height: 1.65;
+  color: var(--sub);
+}
+.cfg-finder .lucide {
+  width: 15px;
+  height: 15px;
+  flex: none;
+  color: #a99ee3;
+}
+.cfg-finder strong,
+.cfg-scans,
+.cfg-list label,
+.cfg-check header,
+.cfg-check p,
+.cfg-check footer,
+.doc-associate,
+.doc-associate label {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.cfg-finder .modal-actions {
+  align-items: center;
+  margin-top: 0;
+}
+.cfg-finder .modal-actions small {
+  margin-right: auto;
+}
+.cfg-scans button {
+  flex: 1;
+}
+.cfg-list {
+  max-height: min(35vh, 320px);
+  overflow: auto;
+}
+.cfg-list section {
+  padding: 10px 0;
+  border-top: 1px solid var(--soft);
+}
+.cfg-list strong {
+  padding: 0 6px 7px;
+  font-size: 12px;
+  color: var(--sub);
+}
+.cfg-list label,
+.doc-associate label {
+  cursor: pointer;
+  border-radius: 5px;
+  font: 12px/1.5 var(--mono);
+  padding: 6px;
+  overflow-wrap: anywhere;
+}
+.cfg-list label:hover,
+.doc-associate label:hover {
+  background: var(--wash);
+}
+.cfg-list label:has(:checked),
+.doc-associate label:has(:checked) {
+  color: #cabeff;
+  background: #262338;
+}
+.cfg-finder .cfg-list input[type="checkbox"],
+.doc-associate input[type="checkbox"] {
+  appearance: auto;
+  accent-color: #a793fa;
+  width: 14px;
+  height: 14px;
+  margin: 0;
+  padding: 0;
+  flex: none;
+}
+.doc-associate {
+  overflow-x: auto;
+  margin: 6px 4px 0;
+  white-space: nowrap;
+}
+.doc-associate label {
+  padding: 4px 6px;
+}
+.doc-change {
+  margin-top: 10px;
+}
+.doc-change strong {
+  color: #d0e6dd;
+  overflow-wrap: anywhere;
+}
+.cfg-check {
+  background: #161c24;
+  border-top: 1px solid #2d3c47;
+  padding: 10px 16px;
+  flex: none;
+  display: grid;
+  gap: 7px;
+  max-height: 40%;
+  overflow: auto;
+}
+.cfg-check header {
+  color: #d9e3e2;
+}
+.cfg-check header strong {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.cfg-check header button {
+  margin-left: auto;
+}
+.cfg-check select,
+.doc-review select {
+  color: #cdc4fb;
+  background: #242536;
+  border: 1px solid #393c51;
+  padding: 3px 6px;
+  border-radius: 5px;
+  max-width: 45%;
+}
+.cfg-check code {
+  font: 12px var(--mono);
+  color: #aaa5c6;
+}
+.cfg-check p {
+  color: #9bccb8;
+  line-height: 1.6;
+}
+.cfg-check p svg {
+  flex: none;
+}
+.cfg-check [role="alert"],
+.cfg-finder [role="alert"] {
+  color: #ffb0a2;
+}
+.cfg-check footer {
+  flex-wrap: wrap;
+  gap: 4px 8px;
+}
+.cfg-check footer button {
+  background: #252c39;
+  color: #c7cedc;
+}
+.cfg-check footer button.cfg-main {
+  background: #21423c;
+  color: #b5f9df;
+}
+.cfg-check footer button:hover:not(:disabled) {
+  filter: brightness(1.25);
+}
+.cfg-check button:disabled {
+  opacity: 0.44;
+}
+.doc-review.linked {
+  max-height: 60%;
+}
+.doc-review.linked .doc-diff > div {
+  margin-top: 2px;
+}
+.doc-review.linked .doc-diff pre {
+  line-height: 1.5;
+}

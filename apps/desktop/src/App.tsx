@@ -1,4 +1,5 @@
-import { OpenDocument, loadFile, problem, request, samples, supported, type Open } from "./editor/client";
+import { OpenDocument, loadFile, problem, request, samples, supported, type Open, type DraftFile } from "./editor/client";
+import { sameTarget, wireTarget, type EditorTab, type Bindings, type Candidate } from "./editor/workflow";
 import { LiveDatabase } from "./database/LiveDatabase";
 import { PaneCloseScope, useCloseGuard } from "./CloseGuard";
 import { findShortcut, newTabShortcut } from "./newTabShortcut";
@@ -63,11 +64,13 @@ import { modelLabel, type ModelSettings } from "./preview/modelSettings";
 import type { ManualRequest } from "./manuals";
 
 const ManualLibrary=lazy(()=>import("./ManualLibrary"));
+const Finder = lazy(() => import("./editor/Finder"));
 const DocumentEditor = lazy(() => import("./editor/DocumentEditor"));
 const LiveTerminal = lazy(() => import("./LiveTerminal"));
 
 type DialogState =
   | { type: "documents" }
+  | { type: "locate"; host: SavedHost | null; goal?: string }
   | { type: "diagnostics" }
   | { type: "new" | "hosts"; kind: ResourceKind }
   | { type: "save"; draft: Draft }
@@ -156,7 +159,31 @@ export function App() {
     close();
   }
   const opening = useRef(false);
+  const [bindings] = useState<Bindings>(() => new Map());
+  async function openFound(host: SavedHost | null, files: Candidate[], goal: string) {
+    if (opening.current) return;
+    opening.current = true;
+    close();
+    const failed: string[] = [];
+    try {
+      find(undefined);
+      setZoom(false);
+      for (const row of files) {
+        toast("正在打开 " + row.name + "…");
+        try {
+          const file = await request<DraftFile>({op:"found", target:wireTarget(host), ticket:row.ticket});
+          setWorkspace(old => openDocument(old, {kind:"editor", target:host, file,
+            location:row.location, line:1, question:goal.trim() || undefined}));
+        } catch (e) {
+          if (e !== "cancelled") failed.push(row.name + " · " + problem(e));
+        }
+      }
+      toast(failed.join("  "));
+      refocus();
+    } finally { opening.current = false; }
+  }
   const openFile: Open = async (origin, options) => {
+    if (origin.op === "locate") { setDialog({type:"locate", host:origin.host, goal:options?.question}); return; }
     if (!live && origin.op === "pick") { setDialog({type:"documents"}); return; }
     if (opening.current) return;
     opening.current = true;
@@ -381,7 +408,10 @@ export function App() {
     const { id } = tab;
     if (tab.kind === "editor") return (
       <Suspense fallback={<p role="status">正在加载编辑器…</p>}>
-        <DocumentEditor tab={tab} visible={panes.has(id)} active={active.id === id && !dialog && !guard.prompt}
+        <DocumentEditor tab={tab} bindings={bindings}
+          peers={tabs.filter((t): t is EditorTab => t.kind === "editor" && t.id !== id &&
+            !t.file.demo && sameTarget(t.target, tab.target))}
+          visible={panes.has(id)} active={active.id === id && !dialog && !guard.prompt}
           settings={() => openTool("settings")} dirty={dirty => setWorkspace(old => ({
             ...old, tabs: old.tabs.map(t => t.id === id && t.kind === "editor" ? { ...t, dirty } : t),
           }))} />
@@ -675,6 +705,10 @@ export function App() {
           <Diagnostics />
         </Modal>
       )}
+      {dialog?.type === "locate" && <Suspense fallback={null}>
+        <Finder host={dialog.host} goal={dialog.goal} close={close}
+          open={(files,goal) => void openFound(dialog.host, files, goal)} />
+      </Suspense>}
       {dialog?.type === "documents" && <Modal title="文档编辑示例" close={close}>
         <p>在内存中试用高亮、解读和排版预览。示例不会访问本机文件或模型。</p>
         <div className="modal-actions">{Object.keys(samples).map(name =>

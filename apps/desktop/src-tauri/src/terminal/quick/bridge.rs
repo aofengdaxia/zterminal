@@ -336,6 +336,21 @@ pub struct TransferProgress {
     task: Option<String>,
 }
 
+pub(crate) fn service_label(window: &WebviewWindow, target: &Target) -> Result<String> {
+    let book = store::open(window)?;
+    let record = book.record(target)?;
+    if record.host.fingerprint.is_empty() {
+        return Err("not_trusted");
+    }
+    Ok(record.host.profile.description())
+}
+pub(crate) async fn service_connection(
+    window: &WebviewWindow,
+    target: &Target,
+) -> Result<Connection> {
+    service_label(window, target)?;
+    connect(window, target, false, |_| {}).await
+}
 pub(crate) async fn document_connection(
     window: &WebviewWindow,
     target: &Target,

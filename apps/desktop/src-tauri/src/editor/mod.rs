@@ -3,10 +3,15 @@
 #[cfg(any(target_os = "macos", test))]
 pub(crate) mod assistant;
 mod backup;
+mod service;
+#[cfg(all(test, target_os = "linux"))]
+pub(crate) use service::openssh_trial;
 mod local;
 #[cfg(any(target_os = "macos", test))]
 mod remote;
 
+#[cfg(target_os = "macos")]
+use crate::terminal::quick::bridge;
 use ring::{
     digest,
     rand::{SecureRandom, SystemRandom},
@@ -19,8 +24,7 @@ use std::{
     sync::{Arc, Mutex},
 };
 use tauri::{Manager, State, WebviewWindow};
-#[cfg(target_os = "macos")]
-use {crate::terminal::quick::bridge, zterminal_protocol::terminal::Target};
+use zterminal_protocol::terminal::Target;
 
 type Result<T> = std::result::Result<T, &'static str>;
 const LIMIT: u64 = 256 * 1024;
@@ -305,6 +309,7 @@ struct Document {
     source: Source,
     key: String,
     current: Snapshot,
+    review: Option<service::Review>,
 }
 impl Document {
     fn display(&self, id: &str) -> Result<Value> {
@@ -324,7 +329,7 @@ impl Document {
             if actual != self.current {
                 return Err(CONFLICT);
             }
-            backup::previous(base, &self.key, Some(&self.current.raw))?;
+            backup::versions(base, &self.key, Some(&self.current.raw))?;
             Ok(())
         };
         self.current = match &self.source {
@@ -349,9 +354,10 @@ impl Document {
 
 type Shared = Arc<tokio::sync::Mutex<Document>>;
 #[derive(Default)]
-pub struct Documents(Mutex<HashMap<String, (String, Shared)>>);
+pub struct Documents(Mutex<HashMap<String, (String, Shared)>>, service::Registry);
 impl Documents {
     pub fn clear(&self) {
+        self.1.clear();
         if let Ok(mut docs) = self.0.lock() {
             docs.clear();
         }
@@ -371,6 +377,7 @@ impl Documents {
             source,
             key,
             current,
+            review: None,
         };
         let id = format!("{:032x}", u128::from_le_bytes(random()?));
         let reply = doc.display(&id)?;
@@ -414,10 +421,35 @@ pub enum Request {
     },
     Previous {
         id: String,
+        version: Option<String>,
+    },
+    Versions {
+        id: String,
+    },
+    Discover {
+        target: Option<Target>,
+        service: service::Kind,
+    },
+    Found {
+        target: Option<Target>,
+        ticket: String,
+    },
+    Check {
+        id: String,
+        service: service::Kind,
+    },
+    ReloadService {
+        id: String,
+        ticket: String,
     },
     Save {
         id: String,
         text: String,
+    },
+    #[cfg(target_os = "macos")]
+    Linked {
+        question: String,
+        parts: Vec<Part>,
     },
     #[cfg(target_os = "macos")]
     Ask {
@@ -431,6 +463,63 @@ pub enum Request {
     },
 }
 
+#[cfg(target_os = "macos")]
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Part {
+    id: String,
+    excerpt: String,
+}
+
+#[cfg(target_os = "macos")]
+async fn linked(
+    window: &WebviewWindow,
+    state: &Documents,
+    question: &str,
+    parts: &[Part],
+) -> Result<Value> {
+    if !(2..=4).contains(&parts.len()) {
+        return Err(BLOCKED);
+    }
+    let mut held = Vec::new();
+    for part in parts {
+        let item = state.get(&part.id)?;
+        let doc = item.clone().try_lock_owned().map_err(|_| "editor_busy")?;
+        held.push((item, doc));
+    }
+    let mut snippets = Vec::new();
+    let first = held[0].1.source.endpoint().0;
+    let current = || {
+        crate::packaged(window)?;
+        for ((handle, doc), part) in held.iter().zip(parts) {
+            if !Arc::ptr_eq(handle, &state.get(&part.id)?)
+                || !service::same_host(first, doc.source.endpoint().0)
+            {
+                return Err("editor_closed");
+            }
+            doc.source.authorized(window)?;
+        }
+        Ok(())
+    };
+    current()?;
+    for ((_, doc), part) in held.iter().zip(parts) {
+        let (_, name) = doc.source.identity()?;
+        snippets.push((
+            name.rsplit('.').next().ok_or(BLOCKED)?,
+            part.excerpt.as_str(),
+        ));
+    }
+    let input = assistant::linked_input(question, &snippets)?;
+    let answer = crate::terminal::quick::model::bridge::document_answer(
+        window,
+        assistant::LINKED,
+        &input,
+        current,
+    )
+    .await?;
+    assistant::linked_response(&answer, &snippets)
+}
+
 #[tauri::command]
 pub async fn document(
     window: WebviewWindow,
@@ -440,6 +529,10 @@ pub async fn document(
     crate::packaged(&window)?;
     let base = window.path().app_data_dir().map_err(|_| IO)?;
     let path = match request {
+        #[cfg(target_os = "macos")]
+        Request::Linked { question, parts } => {
+            return linked(&window, &state, &question, &parts).await;
+        }
         Request::Pick => {
             #[cfg(target_os = "macos")]
             let file = crate::terminal::quick::native::choose(
@@ -453,6 +546,21 @@ pub async fn document(
             #[cfg(target_os = "linux")]
             let file = crate::owner::files::choose_file(window.clone(), None, true).await?;
             file
+        }
+        Request::Discover { target, service } => {
+            return state.1.discover(&window, target.as_ref(), service).await;
+        }
+        Request::Found { target, ticket } => {
+            let path = state.1.take(&ticket, target.as_ref())?;
+            if let Some(_target) = target {
+                #[cfg(target_os = "macos")]
+                return state.open(&window, Source::Remote(_target, path)).await;
+                #[cfg(target_os = "linux")]
+                return Err(BLOCKED);
+            }
+            crate::executor::confirm(&window, "打开定位到的本机配置？", path.clone(), "打开")
+                .await?;
+            PathBuf::from(path)
         }
         Request::Path { path } => {
             let path = PathBuf::from(path);
@@ -483,7 +591,12 @@ pub async fn document(
         }
         other => {
             let id = match &other {
-                Request::Save { id, .. } | Request::Previous { id } | Request::Reload { id } => id,
+                Request::Save { id, .. }
+                | Request::Previous { id, .. }
+                | Request::Versions { id }
+                | Request::Check { id, .. }
+                | Request::ReloadService { id, .. }
+                | Request::Reload { id } => id,
                 #[cfg(target_os = "macos")]
                 Request::Ask { id, .. } => id,
                 _ => return Err(BLOCKED),
@@ -499,16 +612,23 @@ pub async fn document(
             };
             doc.source.authorized(&window)?;
             let result = match &other {
-                Request::Previous { .. } => {
-                    json!({"text":decode(&backup::previous(&base,&doc.key,None)?)?})
+                Request::Previous { version, .. } => {
+                    json!({"text":decode(&backup::previous(&base,&doc.key,version.as_deref())?)?})
+                }
+                Request::Versions { .. } => json!(backup::versions(&base, &doc.key, None)?),
+                Request::Check { service, .. } => doc.check_service(&window, *service).await?,
+                Request::ReloadService { ticket, .. } => {
+                    doc.reload_service(&window, ticket, check).await?
                 }
                 Request::Reload { .. } => {
                     let latest = doc.source.read(&window).await?;
                     latest.text()?;
+                    doc.review = None;
                     doc.current = latest;
                     doc.display(id)?
                 }
                 Request::Save { text, .. } => {
+                    doc.review = None;
                     doc.save(&base, text, check, &window).await?;
                     Value::Null
                 }

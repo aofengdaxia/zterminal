@@ -1,3 +1,4 @@
+import { nextQuestion,serviceGoal } from "./editor/workflow";
 import { documentIntent } from "./editor/paths";
 import { bookIntent, type ManualRequest } from "./manuals";
 import { useLayoutEffect, useRef, useState } from "react";
@@ -11,7 +12,8 @@ import { emptyPrompt } from "./echoPrompt";
 import { CommandText } from "./preview/CommandText";
 import "./live-assistant.css";
 
-export type Ask = { initial?: string; diagnostic?: { question: string; revision: string; intent?: string } };
+type Resume = {quote: Conclusion; goal:string; code?:number; step:number};
+export type Ask = { resume?: Resume; initial?: string; diagnostic?: { question: string; revision: string; intent?: string } };
 type Props = {
   open?: Ask;
   conclusion?: Conclusion;
@@ -21,6 +23,7 @@ type Props = {
   close: () => void;
   settings: () => void;
   manuals: (intent:ManualRequest)=>void;
+  locateFiles: (question:string) => void;
   openFile: (intent: NonNullable<ReturnType<typeof documentIntent>>) => void;
   context?: () => string;
   forgetOrigin: () => void;
@@ -57,7 +60,7 @@ function anchor(node: HTMLElement, term: Terminal) {
   node.style.top = Math.max(0, Math.round(top - lift)) + "px";
 }
 
-export function LiveAssistant({ conclusion, open, term, canSuggest, focused, close, settings, manuals, openFile, context, insert, forgetOrigin }: Props) {
+export function LiveAssistant({ conclusion, open, term, canSuggest, focused, close, settings, manuals, openFile, locateFiles, context, insert, forgetOrigin }: Props) {
   const [attached, attach] = useState<Conclusion>();
   const [draft, edit] = useState("");
   const [history, remember] = useState<Turn[]>([]);
@@ -78,6 +81,7 @@ export function LiveAssistant({ conclusion, open, term, canSuggest, focused, clo
   const reply = latest && inlineReply(latest.answer);
   const command = reply?.command;
   const origin = suggestionOrigin(revision, question, command);
+  if (origin && open?.resume) origin.step = open.resume.step;
   const preview = useRef<HTMLElement>(null);
   const [fits, measure] = useState(false);
   const showing = !!command && !draft && !pending && !showPast;
@@ -112,7 +116,13 @@ export function LiveAssistant({ conclusion, open, term, canSuggest, focused, clo
     fail("");
     inform("");
     const diagnostic = open?.diagnostic;
-    if (diagnostic) {
+    const resume = open?.resume;
+    if (resume) {
+      const id = request.current;
+      queueMicrotask(() => {
+        if (request.current === id) void submit(nextQuestion(resume.goal,resume.code),undefined,resume);
+      });
+    } else if (diagnostic) {
       const id = request.current;
       queueMicrotask(() => {
         if (request.current === id) void submit(diagnostic.question, diagnostic.revision);
@@ -161,12 +171,14 @@ export function LiveAssistant({ conclusion, open, term, canSuggest, focused, clo
     field.current?.focus();
   }
 
-  async function submit(text = draft, automatic?: string) {
+  async function submit(text = draft, automatic?: string, resume?: Resume) {
     const question = text.trim();
     if (!question || (pending && !automatic)) return;
-    const document = !automatic && documentIntent(question);
+    if (resume && (resume.quote !== conclusion || Date.now()-resume.quote.at >= 900000 ||
+        (revision && revision !== resume.quote.revision))) return fail("结论已失效，请重新解读。");
+    const document = !resume && !automatic && documentIntent(question);
     if (document) { close(); openFile(document); return; }
-    const intent = !automatic && bookIntent(question);
+    const intent = !resume && !automatic && bookIntent(question);
     if(intent){ close(); manuals(intent); return; }
     const current = ++request.current;
     wait(automatic ? "diagnose" : "ask");
@@ -176,18 +188,18 @@ export function LiveAssistant({ conclusion, open, term, canSuggest, focused, clo
     fail("");
     inform("");
     try {
-      const previous = automatic && automatic !== revision ? [] : history.slice(-6);
-      const quote = !automatic && attached === conclusion ? attached : undefined;
+      const previous = resume || automatic && automatic !== revision ? [] : history.slice(-6);
+      const quote = resume?.quote ?? (!automatic && attached === conclusion ? attached : undefined);
       const response = await modelRequest({ op: "ask", question, history: previous, revision: automatic ?? revision ?? quote?.revision,
         ...(quote && {quote}),
-        automatic: !!automatic, context: context?.() });
+        automatic: !!automatic, context: resume ? undefined : context?.() });
       if (request.current !== current) return;
       if (response.kind !== "answer") throw "model_response";
       attach(undefined);
       const turn = { question, answer: response.answer };
       // A recovered question carries only its fixed topic. Never reuse
       // raw terminal text or an unrelated diagnostic as a question.
-      setQuestion(previous => automatic ? open?.diagnostic?.intent ?? "" : questionForExplanation(
+      setQuestion(previous => resume ? resume.goal : automatic ? open?.diagnostic?.intent ?? "" : questionForExplanation(
         revision === response.revision ? previous : "", question));
       identify(response.model);
       update(response.revision);
@@ -281,6 +293,10 @@ export function LiveAssistant({ conclusion, open, term, canSuggest, focused, clo
       <button onClick={close} title="返回终端 (Esc)" aria-label="收起 AI"><X /></button>
     </div>
     <div className="ai-response" aria-live="polite" data-notes={!!reply && !showPast && !pending && !error}>
+      {!pending && serviceGoal(draft) && !documentIntent(draft) && !showPast && <div className="ai-quote">
+        <button onClick={()=>locateFiles(draft)}>定位服务配置</button>
+        <span>在当前主机检查 Nginx 或 PHP-FPM · 回车仍向 AI 提问</span>
+      </div>}
       {conclusion && (!revision || revision === conclusion.revision) && !pending && !showPast && !open.diagnostic &&
         !showing && !latest && <div className="ai-quote">
           <button aria-pressed={attached === conclusion} title="只随这一次提问发送，不附带终端原文"

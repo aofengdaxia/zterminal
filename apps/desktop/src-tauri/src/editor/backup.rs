@@ -1,44 +1,136 @@
-//! A single previous version per file, bound to its identity with AEAD.
-//! The index contains neither paths nor host names.
+//! Each document has one atomically published, authenticated ring of versions.
+//! Build 26 stored a single plaintext payload inside this AEAD envelope.
 use super::{LIMIT, Result, random};
 use crate::vault::Vault;
 use ring::aead;
-use std::{io::Read, path::Path};
+use serde::Serialize;
+use std::{
+    io::Read,
+    path::Path,
+    time::{SystemTime, UNIX_EPOCH},
+};
 
 const BAD: &str = "editor_backup";
+const EMPTY: &str = "editor_no_backup";
+const KEEP: usize = 8;
+// The old payload was valid UTF-8, including the possible BOM.
+const HEADER: &[u8] = b"\xffZT27";
+const MAX: u64 = (LIMIT + 32) * KEEP as u64 + 64;
 
-pub(super) fn previous(base: &Path, id: &str, replace: Option<&[u8]>) -> Result<Vec<u8>> {
+#[derive(Serialize)]
+pub(super) struct Version {
+    id: String,
+    at: u64,
+    bytes: usize,
+    #[serde(skip)]
+    body: Vec<u8>,
+}
+
+impl Version {
+    fn new(at: u64, body: &[u8]) -> Self {
+        let digest = ring::digest::digest(&ring::digest::SHA256, body);
+        let id = digest
+            .as_ref()
+            .iter()
+            .map(|b| format!("{b:02x}"))
+            .collect::<String>();
+        Self {
+            id: format!("{at}-{id}"),
+            at,
+            bytes: body.len(),
+            body: body.to_vec(),
+        }
+    }
+}
+fn unpack(bytes: &[u8]) -> Result<Vec<Version>> {
+    let Some(mut data) = bytes.strip_prefix(HEADER) else {
+        if bytes.len() as u64 > LIMIT {
+            return Err(BAD);
+        }
+        return Ok(vec![Version::new(0, bytes)]);
+    };
+    let mut items = Vec::new();
+    while !data.is_empty() {
+        if items.len() >= KEEP {
+            return Err(BAD);
+        }
+        let (header, rest) = data.split_at_checked(12).ok_or(BAD)?;
+        let at = u64::from_be_bytes(header[..8].try_into().map_err(|_| BAD)?);
+        let len = u32::from_be_bytes(header[8..].try_into().map_err(|_| BAD)?) as usize;
+        if len as u64 > LIMIT {
+            return Err(BAD);
+        }
+        let (body, tail) = rest.split_at_checked(len).ok_or(BAD)?;
+        items.push(Version::new(at, body));
+        data = tail;
+    }
+    if items.is_empty() {
+        return Err(BAD);
+    }
+    Ok(items)
+}
+
+pub(super) fn versions(base: &Path, id: &str, save: Option<&[u8]>) -> Result<Vec<Version>> {
     let vault = Vault::open_directory(base, "editor-v1")?;
     let existing = vault.read(id)?;
-    if replace.is_none() && existing.is_none() {
-        return Err("editor_no_backup");
+    if save.is_none() && existing.is_none() {
+        return Err(EMPTY);
     }
     let master = vault.master(existing.is_none() && vault.empty_except_lock()?)?;
     let key = aead::LessSafeKey::new(
         aead::UnboundKey::new(&aead::AES_256_GCM, master.as_ref()).map_err(|_| BAD)?,
     );
-    let aad = aead::Aad::from(id.as_bytes());
-    if let Some(bytes) = replace {
-        let nonce = random::<12>()?;
-        let mut payload = bytes.to_vec();
-        key.seal_in_place_append_tag(aead::Nonce::assume_unique_for_key(nonce), aad, &mut payload)
-            .map_err(|_| BAD)?;
-        vault.replace(id, &[&nonce[..], &payload].concat())?;
-        Ok(Vec::new())
-    } else {
+    let mut items = if let Some(file) = existing {
         let mut buf = Vec::new();
-        existing
-            .ok_or(BAD)?
-            .take(LIMIT + 29)
-            .read_to_end(&mut buf)
-            .map_err(|_| BAD)?;
-        let (nonce, payload) = buf.split_at_mut_checked(12).ok_or(BAD)?;
+        file.take(MAX + 1).read_to_end(&mut buf).map_err(|_| BAD)?;
+        if buf.len() as u64 > MAX {
+            return Err(BAD);
+        }
+        let (nonce, body) = buf.split_at_mut_checked(12).ok_or(BAD)?;
         let nonce = aead::Nonce::try_assume_unique_for_key(nonce).map_err(|_| BAD)?;
-        Ok(key
-            .open_in_place(nonce, aad, payload)
+        unpack(
+            key.open_in_place(nonce, aead::Aad::from(id.as_bytes()), body)
+                .map_err(|_| BAD)?,
+        )?
+    } else {
+        vec![]
+    };
+    if let Some(bytes) = save {
+        if bytes.len() as u64 > LIMIT {
+            return Err(BAD);
+        }
+        if items.first().is_some_and(|v| v.body == bytes) {
+            return Ok(items);
+        }
+        let now = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
             .map_err(|_| BAD)?
-            .to_vec())
+            .as_millis() as u64;
+        items.insert(0, Version::new(now, bytes));
+        items.truncate(KEEP);
+        let mut payload = HEADER.to_vec();
+        for item in &items {
+            payload.extend_from_slice(&item.at.to_be_bytes());
+            payload.extend_from_slice(&(item.bytes as u32).to_be_bytes());
+            payload.extend_from_slice(&item.body);
+        }
+        let nonce = random::<12>()?;
+        key.seal_in_place_append_tag(
+            aead::Nonce::assume_unique_for_key(nonce),
+            aead::Aad::from(id.as_bytes()),
+            &mut payload,
+        )
+        .map_err(|_| BAD)?;
+        vault.replace(id, &[&nonce[..], &payload].concat())?;
     }
+    Ok(items)
+}
+pub(super) fn previous(base: &Path, id: &str, version: Option<&str>) -> Result<Vec<u8>> {
+    versions(base, id, None)?
+        .into_iter()
+        .find(|v| version.is_none_or(|s| s == v.id))
+        .map(|v| v.body)
+        .ok_or(EMPTY)
 }
 
 #[cfg(test)]
@@ -46,22 +138,40 @@ mod tests {
     use super::*;
     use std::fs;
     #[test]
-    fn versions_are_encrypted_and_bound_to_document() {
+    fn bounded_versions_resist_replay_to_another_file_and_keep_legacy_text() {
+        assert_eq!(unpack(b"legacy").unwrap()[0].at, 0);
+        assert!(unpack(b"\xffZT27bad").is_err());
         let temp = tempfile::tempdir().unwrap();
         let base = temp.path().join("private");
-        let body = b"unpublished change";
-        previous(&base, "one", Some(body)).unwrap();
-        assert_eq!(previous(&base, "one", None).unwrap(), body);
+        let old = versions(&base, "one", Some(b"old")).unwrap().remove(0);
+        for n in 0..3 {
+            versions(&base, "one", Some(format!("unpublished {n}").as_bytes())).unwrap();
+        }
+        assert_eq!(previous(&base, "one", Some(&old.id)).unwrap(), b"old");
+        assert_eq!(previous(&base, "one", None).unwrap(), b"unpublished 2");
+        assert_eq!(
+            versions(&base, "one", Some(b"unpublished 2"))
+                .unwrap()
+                .len(),
+            4
+        );
+        for n in 3..12 {
+            versions(&base, "one", Some(format!("unpublished {n}").as_bytes())).unwrap();
+        }
+        assert_eq!(versions(&base, "one", None).unwrap().len(), KEEP);
+        assert!(previous(&base, "one", Some(&old.id)).is_err());
         let path = base.join("editor-v1/one");
         assert!(
             !fs::read(&path)
                 .unwrap()
-                .windows(body.len())
-                .any(|w| w == body)
+                .windows(11)
+                .any(|w| w == b"unpublished")
         );
         fs::copy(&path, path.with_file_name("two")).unwrap();
         assert!(previous(&base, "two", None).is_err());
+        fs::write(&path, b"bad").unwrap();
+        assert!(versions(&base, "one", Some(b"new")).is_err());
         fs::remove_file(path.with_file_name("master.key")).unwrap();
-        assert!(previous(&base, "one", Some(b"new")).is_err());
+        assert!(versions(&base, "one", Some(b"new")).is_err());
     }
 }

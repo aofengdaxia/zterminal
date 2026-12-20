@@ -37,7 +37,8 @@ type Locate = ReturnType<typeof trackOutput>["actionPosition"];
 
 // The hint, progress indicator and answer use the same comment and anchor.
 // Keep all three outside xterm, including when a full line needs extra room.
-export function OutputNote({ term, locate, output, close, settings, explain, remember }: {
+export function OutputNote({ term, locate, output, close, settings, explain, remember, quote, resume, locateFiles }: {
+  quote?: Conclusion; resume: () => void; locateFiles?: () => void;
   term: Terminal; locate: Locate; output?: OutputExcerpt; close: () => void;
   settings: () => void; explain: () => void; remember: (value: Conclusion) => void;
 }) {
@@ -132,6 +133,11 @@ export function OutputNote({ term, locate, output, close, settings, explain, rem
       {output.localAnswer ? <OutputAnswer text={output.localAnswer} /> : output.text
         ? <AssistantExplanation remember={remember} target="output" text={output.text} exitCode={output.exitCode} origin={output.origin} restore={output.restore} settings={settings} />
         : <div className="ai-detail" role="status">{output.note}</div>}
+      {quote && <div className="ai-continue">
+        <button title={"只发送原问题、退出码和这条脱敏结论，下一条命令仍需确认\n" + quote.text}
+          onMouseDown={e=>e.preventDefault()} onClick={resume}>引用结论并继续排查{output.origin?.step ? " · 第 " + (output.origin.step+1) + " 步" : ""}</button>
+        {locateFiles && <button onClick={locateFiles}>定位服务配置</button>}
+      </div>}
     </div>
     <button onMouseDown={e => e.preventDefault()} onClick={close} title="收起解读 (Esc)" aria-label="收起解读"><X /></button>
   </div>;

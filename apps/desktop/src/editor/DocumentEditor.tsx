@@ -1,4 +1,4 @@
-import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { useContext, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { basicSetup } from "codemirror";
 import { EditorState } from "@codemirror/state";
 import { EditorView, keymap } from "@codemirror/view";
@@ -20,22 +20,28 @@ import {
   SendHorizontal,
   Server,
   Settings2,
+  ShieldCheck,
   Sparkles,
   X,
 } from "lucide-react";
-import type { Tab } from "../preview/layout";
+import type { Bindings, EditorTab, Version } from "./workflow";
+import { collect, proposals, reviewBatch, type Change, type Reply } from "./linked";
+import { ServicePanel } from "./ServicePanel";
 import { useCloseWarning } from "../CloseGuard";
 import { macHostsSupported } from "../owner";
 import { modelError } from "../liveModel";
-import { problem, request, type DraftFile } from "./client";
+import { OpenDocument, problem, request, type DraftFile } from "./client";
 import { describe, detect, locateSettings, replacement, type Suggestion } from "./understand";
 import { colors, language, theme } from "./language";
 import { Preview } from "./Preview";
 import { Changes } from "./Changes";
 import "./editor.css";
+import "./workflow.css";
 
 type Props = {
-  tab: Extract<Tab, { kind: "editor" }>;
+  tab: EditorTab;
+  peers: EditorTab[];
+  bindings: Bindings;
   active: boolean;
   visible: boolean;
   dirty: (value: boolean) => void;
@@ -46,6 +52,9 @@ type Review = {
   title: string;
   body?: string;
   proposal?: string;
+  batch?: Change[];
+  versions?: Version[];
+  selected?: string;
   compare?: boolean;
   reload?: boolean;
   error?: boolean;
@@ -69,10 +78,18 @@ const phrases = {
   "Selection deleted": "选区已删除",
 };
 
-export default function DocumentEditor({ tab, active, visible, dirty, settings }: Props) {
+export default function DocumentEditor({ tab, bindings, peers, active, visible, dirty, settings }: Props) {
   const { file, target, location } = tab;
+  const openFile = useContext(OpenDocument);
+  const [inspecting, inspect] = useState(false);
+  const [linked, link] = useState<string[]>([]);
+  const selected = peers.filter((t) => linked.includes(t.file.id));
+  useEffect(() => {
+    if (selected.length !== linked.length) link(selected.map((t) => t.file.id));
+  }, [peers]);
   const [format] = useState(() => detect(file.name, file.text));
   const visual = format === "Markdown" || format === "HTML";
+  const service = !file.demo && ["Nginx", "CONF", "INI"].includes(format);
   const ai = !file.demo && macHostsSupported();
   const parent = useRef<HTMLDivElement>(null);
   const field = useRef<HTMLInputElement>(null);
@@ -175,7 +192,31 @@ export default function DocumentEditor({ tab, active, visible, dirty, settings }
   const label = scope === "line" ? "第 " + cursor.line + " 行" : labels[scope];
   const title = target ? target.profile.alias : file.demo ? "离线示例" : "本机";
 
-  function apply(next: string) {
+  useLayoutEffect(() => {
+    bindings.set(file.id, {
+      read: () => ({ text: view.current!.state.doc.toString(), range, busy: !!busy }),
+      apply: (next) => {
+        apply(next, false);
+        if (question === tab.question) {
+          ask(false);
+          write("");
+        }
+      },
+    });
+    return () => {
+      bindings.delete(file.id);
+    };
+  });
+  function applyBatch(batch: Change[]) {
+    try {
+      reviewBatch(batch, bindings, true);
+      show(undefined);
+      notify("已应用到草稿，请逐份核对并保存");
+    } catch (e) {
+      failure(e);
+    }
+  }
+  function apply(next: string, focus = true) {
     const editor = view.current!;
     const prev = editor.state.doc.toString();
     let a = 0,
@@ -187,7 +228,7 @@ export default function DocumentEditor({ tab, active, visible, dirty, settings }
       selection: { anchor: a, head: next.length - b },
       scrollIntoView: true,
     });
-    editor.focus();
+    if (focus) editor.focus();
     show(undefined);
   }
   function explain() {
@@ -203,7 +244,7 @@ export default function DocumentEditor({ tab, active, visible, dirty, settings }
     });
   }
   async function save() {
-    if (busy || !modified || review?.proposal !== undefined || review?.reload) return;
+    if (busy || !modified || review?.batch || review?.proposal !== undefined || review?.reload) return;
     wait("正在保存");
     try {
       if (file.demo) remember(version.text);
@@ -211,30 +252,31 @@ export default function DocumentEditor({ tab, active, visible, dirty, settings }
       baseline({ ...version, text });
       show(undefined);
       notify(file.demo ? "已在内存中保存" : target ? "远程文件已保存并核验" : "已保存并核验");
-      if (!file.demo && format === "Nginx" && view.current?.state.doc.toString() === text)
-        show({
-          title: "已保存 · 尚未重载",
-          body: "请在同一主机的终端核对实际使用的配置，再运行 nginx -t 检查。检查通过后再决定是否重载服务。",
-        });
+      if (service && (format === "Nginx" || /^php\.ini$/i.test(file.name))) inspect(true);
     } catch (e) {
       failure(e);
     } finally {
       wait("");
     }
   }
-  async function load(previous: boolean) {
+  async function load(previous: boolean, versionId?: string) {
     if (busy) return;
     wait(previous ? "正在读取上一版" : "正在重新载入");
     try {
       if (previous) {
-        const result = file.demo ? history : (await request<{ text: string }>({ op: "previous", id: file.id })).text;
+        const versions = file.demo ? [] : await request<Version[]>({ op: "versions", id: file.id });
+        const selected = versionId ?? versions[0]?.id;
+        const result = file.demo
+          ? history
+          : (await request<{ text: string }>({ op: "previous", id: file.id, version: selected })).text;
         if (result === undefined) throw "editor_no_backup";
-        if (result === text) return show({ title: "上一版", body: "与当前内容相同。" });
         show({
-          title: "恢复上一版",
-          proposal: result,
+          title: versions.length > 1 ? "历史版本" : "恢复上一版",
+          proposal: result === text ? undefined : result,
           origin: text,
-          body: "核对差异后可恢复到草稿，保存后才会写回。",
+          versions,
+          selected,
+          body: result === text ? "与当前内容相同。" : "核对差异后可恢复到草稿，保存后才会写回。",
         });
       } else {
         const result = file.demo ? version : await request<DraftFile>({ op: "reload", id: file.id });
@@ -250,10 +292,32 @@ export default function DocumentEditor({ tab, active, visible, dirty, settings }
     }
   }
   async function submit() {
-    if (!ai || busy || !question.trim() || tooLarge || !excerpt.trim()) return;
+    if (!ai || busy || !question.trim() || (tooLarge && !selected.length) || !excerpt.trim()) return;
     wait("正在解读");
     show(undefined);
     try {
+      if (selected.length) {
+        const sources = collect([tab, ...selected], bindings, question);
+        const reply = await request<Reply>({
+          op: "linked",
+          question: question.trim(),
+          parts: sources.map(({ id, excerpt }) => ({ id, excerpt })),
+        });
+        if (!view.current) return;
+        const batch = proposals(sources, reply);
+        if (view.current.state.doc.toString() !== text) throw "editor_related_stale";
+        reviewBatch(batch.slice(1), bindings);
+        const changes = batch.filter((item) => item.after !== undefined);
+        show({
+          title: changes.length ? "关联修改 · " + changes.length + " 份草稿" : "关联解读",
+          body: reply.answer,
+          batch: changes.length ? batch : undefined,
+        });
+        ask(false);
+        link([]);
+        write("");
+        return;
+      }
       const result = await request<Suggestion>({
         op: "ask",
         id: file.id,
@@ -282,7 +346,7 @@ export default function DocumentEditor({ tab, active, visible, dirty, settings }
   useEffect(() => {
     if (!active) return;
     const key = (e: KeyboardEvent) => {
-      if (e.isComposing || e.defaultPrevented) return;
+      if (e.isComposing || e.defaultPrevented || busy) return;
       if (e.key === "Escape" && (review || asking)) {
         e.preventDefault();
         if (review) show(undefined);
@@ -343,6 +407,21 @@ export default function DocumentEditor({ tab, active, visible, dirty, settings }
           >
             <RefreshCw />
           </button>
+          {service && (
+            <button
+              title="检查与重载"
+              aria-label="检查与重载"
+              aria-pressed={inspecting && !review}
+              disabled={!!busy}
+              onClick={() => {
+                show(undefined);
+                inspect(!!review || !inspecting);
+              }}
+            >
+              <ShieldCheck />
+              <span>检查</span>
+            </button>
+          )}
           <button title="恢复上一版" disabled={!!busy} onClick={() => void load(true)}>
             <History />
           </button>
@@ -358,7 +437,7 @@ export default function DocumentEditor({ tab, active, visible, dirty, settings }
             className="doc-save"
             aria-label="保存"
             title={"保存 (" + mod + " S)"}
-            disabled={!!busy || !modified || proposal !== undefined || review?.reload}
+            disabled={!!busy || !modified || !!review?.batch || proposal !== undefined || review?.reload}
             onClick={() => void save()}
           >
             <Save />
@@ -367,13 +446,52 @@ export default function DocumentEditor({ tab, active, visible, dirty, settings }
         </div>
       </header>
       <div className={"doc-work" + (preview ? " previewing" : "")}>
-        <div ref={parent} className="doc-source" />
+        <div ref={parent} inert={busy === "正在核对服务"} className="doc-source" />
         {preview && <Preview markdown={format === "Markdown"} text={text} />}
       </div>
+      {service && inspecting && !review && (
+        <ServicePanel
+          id={file.id}
+          title={title}
+          initial={format === "INI" ? "fpm" : "nginx"}
+          dirty={modified}
+          peersDirty={peers.some((t) => t.dirty && /\.(conf|ini|config)$/i.test(t.file.name))}
+          close={() => inspect(false)}
+          restore={() => {
+            inspect(false);
+            void load(true);
+          }}
+          lock={(value) => wait(value ? "正在核对服务" : "")}
+          locate={() => openFile({ op: "locate", host: target }, { question })}
+        />
+      )}
       {review && (
-        <section className={"doc-review" + (review.error ? " issue" : "")} aria-label={review.title}>
+        <section
+          className={"doc-review" + (review.error ? " issue" : review.batch ? " linked" : "")}
+          aria-label={review.title}
+        >
           <header>
             <strong>{review.title}</strong>
+            {!!review.versions?.length && (
+              <select
+                disabled={!!busy}
+                aria-label="历史版本"
+                value={review.selected}
+                onChange={(event) => void load(true, event.target.value)}
+              >
+                {review.versions.map((v, i) => (
+                  <option key={v.id} value={v.id}>
+                    {i + 1} · {v.at ? new Date(v.at).toLocaleString() : "早期备份"} · {v.bytes} B
+                  </option>
+                ))}
+              </select>
+            )}
+            {review.batch && (
+              <button className="doc-apply" disabled={!!busy} onClick={() => applyBatch(review.batch!)}>
+                <Check />
+                全部应用到草稿
+              </button>
+            )}
             {review.error && ai && (
               <button title="模型设置" onClick={settings}>
                 <Settings2 />
@@ -400,6 +518,20 @@ export default function DocumentEditor({ tab, active, visible, dirty, settings }
           </header>
           <div className="doc-review-body">
             {review.body && <p role={review.error ? "alert" : "status"}>{review.body}</p>}
+            {review.batch && (
+              <>
+                <small>只更新草稿，需逐份确认保存。任一关联文档变化后需重新提问。</small>
+                {review.batch.map((item) => (
+                  <section className="doc-change" key={item.id}>
+                    <strong>
+                      {item.name}
+                      {item.after === undefined ? " · 无改动" : ""}
+                    </strong>
+                    {item.after !== undefined && <Changes before={item.before} after={item.after} />}
+                  </section>
+                ))}
+              </>
+            )}
             {(proposal !== undefined || review.compare) && (
               <Changes before={proposal === undefined ? version.text : text} after={proposal ?? text} />
             )}
@@ -480,7 +612,7 @@ export default function DocumentEditor({ tab, active, visible, dirty, settings }
             <button
               type="submit"
               aria-label="发送文档问题"
-              disabled={!!busy || !question.trim() || !excerpt.trim() || tooLarge}
+              disabled={!!busy || !question.trim() || !excerpt.trim() || (tooLarge && !selected.length)}
             >
               <SendHorizontal />
             </button>
@@ -488,7 +620,29 @@ export default function DocumentEditor({ tab, active, visible, dirty, settings }
               <X />
             </button>
           </div>
-          {located && (
+          {peers.length > 0 && (
+            <section className="doc-associate" aria-label="关联文档">
+              <span>关联</span>
+              {peers.map((t) => {
+                const checked = linked.includes(t.file.id);
+                return (
+                  <label key={t.id} title={t.location}>
+                    <input
+                      type="checkbox"
+                      checked={checked}
+                      disabled={!!busy || (!checked && selected.length >= 3)}
+                      onChange={() =>
+                        link(checked ? linked.filter((id) => id !== t.file.id) : [...linked, t.file.id])
+                      }
+                    />
+                    {t.file.name}
+                    {t.dirty ? " *" : ""}
+                  </label>
+                );
+              })}
+            </section>
+          )}
+          {located && !selected.length && (
             <button
               className="doc-locate"
               type="button"
@@ -505,9 +659,13 @@ export default function DocumentEditor({ tab, active, visible, dirty, settings }
             </button>
           )}
           <small>
-            {tooLarge
-              ? "范围过大，请选择最多 80 行、6 KiB 的片段。"
-              : label + " · " + excerpt.length + " 字符，发送前将在本机确认。修改需核对并手动保存。"}
+            {selected.length
+              ? "同一主机，共 " +
+                (selected.length + 1) +
+                " 份。使用各自选区或当前范围，全文优先定位相关设置。合计最多 80 行、6 KiB，发送前可核对。"
+              : tooLarge
+                ? "范围过大，请选择最多 80 行、6 KiB 的片段。"
+                : label + " · " + excerpt.length + " 字符，发送前将在本机确认。修改需核对并手动保存。"}
           </small>
         </form>
       )}

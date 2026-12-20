@@ -84,6 +84,88 @@ async fn fixture(
     (address, handle)
 }
 
+// Optional inference smoke test. Only a loopback port and synthetic snippets
+// are accepted. Never read the desktop profile or print model responses.
+#[tokio::test]
+#[ignore = "requires an isolated OpenAI-compatible model on loopback"]
+async fn local_document_inference() {
+    use crate::editor::assistant;
+    let port = std::env::var("ZT_TEST_MODEL_PORT")
+        .unwrap()
+        .parse::<u16>()
+        .unwrap();
+    let mut config = config(Format::Chat, format!("http://127.0.0.1:{port}/v1"));
+    config.model = std::env::var("ZT_TEST_MODEL_NAME").unwrap();
+    let account = Account {
+        config,
+        key: String::new(),
+    };
+    let excerpt = "memory_limit = 128M";
+    let input = assistant::input(
+        "ini",
+        "请把 memory_limit 从 128M 改为 256M，只替换 128M。",
+        excerpt,
+        true,
+    )
+    .unwrap();
+    let raw = account
+        .complete(assistant::INSTRUCTION, &input.to_string(), &[])
+        .await
+        .unwrap();
+    let reply = assistant::response(&raw, excerpt, true).unwrap();
+    assert!(reply["after"].as_str().is_some_and(|s| s.contains("256M")));
+    let note = account
+        .explain(
+            Explanation::Output,
+            "HTTP/1.1 413 Request Entity Too Large",
+            Some("上传失败的原因是什么？"),
+            None,
+            Some(0),
+        )
+        .await
+        .unwrap();
+    assert!(note.contains("413") || note.contains("过大") || note.contains("大小"));
+}
+
+#[tokio::test]
+#[ignore = "requires a local OpenAI-compatible model serving synthetic data"]
+async fn local_linked_inference() {
+    use crate::editor::assistant;
+    let port = std::env::var("ZT_TEST_MODEL_PORT")
+        .unwrap()
+        .parse::<u16>()
+        .unwrap();
+    let mut config = config(Format::Chat, format!("http://127.0.0.1:{port}/v1"));
+    config.model = std::env::var("ZT_TEST_MODEL_NAME").unwrap();
+    let account = Account {
+        config,
+        key: String::new(),
+    };
+    let snippets = [
+        ("conf", "client_max_body_size 10m;"),
+        ("ini", "upload_max_filesize = 8M"),
+    ];
+    let input = assistant::linked_input(
+        "把文档 1 的 10m 改为 50m，把文档 2 的 8M 改为 50M。只替换这两个值，分别给出两处 edits。",
+        &snippets,
+    )
+    .unwrap();
+    let raw = account
+        .complete(assistant::LINKED, &input.to_string(), &[])
+        .await
+        .unwrap();
+    let reply = assistant::linked_response(&raw, &snippets).unwrap();
+    for (index, (_, original)) in snippets.iter().enumerate() {
+        let edit = &reply["edits"][index];
+        let updated = original.replacen(
+            edit["before"].as_str().unwrap(),
+            edit["after"].as_str().unwrap(),
+            1,
+        );
+        assert_eq!(updated, original.replace("10m", "50m").replace("8M", "50M"));
+    }
+}
+
 #[tokio::test]
 async fn document_example_uses_just_one_reviewed_excerpt_without_terminal_history() {
     use crate::editor::assistant;

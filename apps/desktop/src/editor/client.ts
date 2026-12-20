@@ -5,6 +5,7 @@ import { macHostsSupported, message, terminalSupported, type SavedHost } from ".
 export type DraftFile = { id: string; name: string; text: string; crlf: boolean; demo?: boolean };
 export type Origin =
   | { op: "pick" }
+  | { op: "locate"; host: SavedHost | null }
   | { op: "path"; path: string }
   | { op: "local"; session: string; token: string }
   | { op: "remote"; path: string; host: SavedHost }
@@ -28,7 +29,7 @@ export const samples: Record<string, string> = {
     '<!doctype html>\n<html lang="zh-CN">\n  <head><title>服务状态</title></head>\n  <body>\n    <h1>服务状态</h1>\n    <p>所有服务均已启动。</p>\n  </body>\n</html>\n',
 };
 
-export function loadFile(origin: Origin) {
+export function loadFile(origin: Exclude<Origin, { op: "locate" }>) {
   if (origin.op === "demo")
     return Promise.resolve<DraftFile>({
       id: "demo-" + origin.name,
@@ -47,6 +48,15 @@ export function loadFile(origin: Origin) {
 export function problem(error: unknown) {
   const code = String(error);
   const errors: Record<string, string> = {
+    service_missing: "没有找到该服务或检查所需的工具，请检查安装位置及权限。",
+    service_inspection: "未能完成服务检查。请确认主机连接、配置读取权限和默认服务路径。",
+    service_unrelated: "这份文件未出现在该服务的默认配置中。请用「定位关联文件」核对实际位置。",
+    service_no_files: "没有找到可以安全打开的默认配置，请核对服务版本和权限。",
+    service_limit: "已达到定位上限，请稍后重试。",
+    service_invalid: "配置检查失败，重载已阻止。请核对语法和访问权限，必要时对比并回退。",
+    service_changed: "检查已过期，或配置、目标、服务进程已变化。请重新核对。",
+    service_unconfirmed: "无法确认重载结果，请在终端核实服务状态，避免重复重载。",
+    editor_related_stale: "关联文档已关闭、忙碌或发生变化，请核对草稿后重新提问。",
     editor_io: "未能读写文件，请检查文件、目录权限及连接。",
     editor_permissions: "无法保留所属用户或权限，请用有权编辑此文件的账号打开。",
     editor_rename: "服务器不支持原子替换，原文件已保留。",
@@ -57,7 +67,7 @@ export function problem(error: unknown) {
     editor_size: "编辑器支持 256 KiB 以内的文档。",
     editor_encoding: "仅支持 UTF-8 纯文本和统一的 LF 或 CRLF 换行。",
     editor_sensitive: "检测到可能的凭据或敏感信息，已拦截。请移除敏感值或缩小选区。",
-    editor_no_backup: "还没有上一版。每次保存前会在本机加密保留一版。",
+    editor_no_backup: "还没有上一版。保存前会在本机加密保留最近 8 版。",
     editor_backup: "无法验证本机备份，请检查应用数据目录。",
     editor_closed: "文档会话已失效，请重新打开文件。",
     editor_limit: "最多同时编辑 24 个文档，请先关闭部分标签。",

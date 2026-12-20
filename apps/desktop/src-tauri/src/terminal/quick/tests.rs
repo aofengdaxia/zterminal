@@ -357,6 +357,10 @@ async fn desktop_openssh_login() {
         tokio::spawn(async move { shell.forward(keys, &events).await })
     } else {
         let connection = login(load, &id, |_| {}, confirm).await.unwrap();
+        if std::env::var_os("ZT_DESKTOP_SERVICES").is_some() {
+            crate::editor::openssh_trial(connection).await;
+            return;
+        }
         let shell = match tag {
             Some(marker) => Shell::with_diagnostics(connection, SIZE, marker).await,
             None => Shell::open(connection, SIZE, None).await,

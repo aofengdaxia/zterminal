@@ -3016,7 +3016,7 @@ test("manual transfer receipts remain metadata and switching SSH machines requir
   assert.doesNotMatch(JSON.stringify(calls),/unexpected_side_effect|fixture\.bin|ops@|\.invalid/);
 });
 
-test("document editor opens via SFTP, protects dirty files, limits AI edits and isolates markup previews", async (t) => {
+async function editorPage(t) {
   const page = await createPage(t);
   await page.setViewportSize({ width: 1200, height: 720 });
   const network = [];
@@ -3081,7 +3081,24 @@ test("document editor opens via SFTP, protects dirty files, limits AI edits and 
             files[r.id] = r.text;
             return;
           }
-          if (r.op === "previous") return { text: window.previous };
+          if (r.op === "discover") {
+            const name=r.service==="nginx"?"nginx.conf":"php.ini";
+            return {running:true,files:[{ticket:name,name,location:name}]};
+          }
+          if (r.op === "found") return {id:r.ticket,name:r.ticket,text:files[r.ticket],crlf:false};
+          if (r.op === "linked") return {
+            answer:"请求体和 PHP 上传限制都需调整。表单总大小要留出余量。",
+            edits:r.parts.map(({id}) => id==="nginx.conf" ?
+              {before:"10m;",after:"50m;"} :
+              {before:"8M\npost_max_size = 12M",after:"50M\npost_max_size = 55M"}),
+          };
+          if (r.op === "check") {
+            if (window.invalid) throw "service_invalid";
+            return {ticket:"once",ready:true,count:2};
+          }
+          if (r.op === "reload_service") return {verified:r.ticket==="once"};
+          if (r.op === "versions") return [{id:"recent",at:1750000000000,bytes:160},{id:"older",at:1700000000000,bytes:160}];
+          if (r.op === "previous") return { text: r.version==="older"?window.previous.replace("10m;","2m;"):window.previous };
           const name =
             r.op === "pick"
               ? "php.ini"
@@ -3100,6 +3117,11 @@ test("document editor opens via SFTP, protects dirty files, limits AI edits and 
     };
   });
   await visit(page, "http://zt.invalid", true);
+  return {page,network};
+}
+
+test("document editor opens via SFTP, protects dirty files, limits AI edits and isolates markup previews", async (t) => {
+  const {page,network} = await editorPage(t);
   await page.getByTitle("新建标签", { exact: true }).click();
   await page.getByRole("button", { name: "文件传送", exact: true }).click();
   await page.getByRole("button", { name: "传送文件" }).click();
@@ -3211,4 +3233,97 @@ test("document editor opens via SFTP, protects dirty files, limits AI edits and 
   assert.equal(await pane.getByLabel("解读范围").inputValue(), "line");
   assert.equal(await pane.getByLabel("文档问题或修改要求").inputValue(), "帮我修改 当前文档 的内存上限");
   assert.equal((await docs()).filter((d) => d.op === "ask").length, 1);
+});
+
+test("continue diagnosis only quotes a reviewed conclusion and waits for a new Enter", async (t) => {
+  const page = await macShell(t);
+  const pane = page.locator(".pane.current");
+  const ask = pane.getByLabel("向 AI 提问", {exact:true});
+  await pane.locator(".xterm-rows").getByText(/dev@private/).first().waitFor();
+  await pane.locator(".xterm-helper-textarea").focus();
+  await page.keyboard.insertText("根目录");
+  await ask.press("Enter");
+  await pane.getByText("执行并解读").waitFor();
+  await page.keyboard.press("Enter");
+  await ask.waitFor({state:"detached"});
+  await page.evaluate(()=>window.finishStep(1,"root-volume 67Gi unused"));
+  const next = pane.getByRole("button",{name:"引用结论并继续排查",exact:true});
+  await next.waitFor();
+  const before = await page.evaluate(()=>window.keys);
+  if (process.env.ZT_SCREEN_DIR) await page.screenshot({path:process.env.ZT_SCREEN_DIR+"/continue.png"});
+  await next.click();
+  await pane.getByText("执行并解读").waitFor();
+  const {asks,keys} = await page.evaluate(()=>({asks:window.asks,keys:window.keys}));
+  assert.equal(asks.length,2);
+  assert.deepEqual(keys,before);
+  assert.deepEqual(asks[1].history,[]);
+  assert.equal(asks[1].automatic,false);
+  assert.equal(asks[1].revision,"v1");
+  assert.match(asks[1].quote.text,/67 GiB/);
+  assert.match(asks[1].question,/根目录.*退出码 1/);
+  assert.doesNotMatch(JSON.stringify(asks[1]),/root-volume|private-mac|df -h/);
+  await ask.press("Enter");
+  await ask.waitFor({state:"detached"});
+  await page.evaluate(()=>window.finishStep(0,"running"));
+  await pane.getByText(/继续排查 · 第 3 步/).waitFor();
+  assert.equal(await page.evaluate(()=>window.explanations.at(-1).question),"根目录");
+  assert.equal(await page.evaluate(()=>window.asks.length),2);
+});
+
+test("service workflow links two drafts and requires save, check and explicit reload", async (t) => {
+  const {page} = await editorPage(t);
+  const pane = page.locator(".pane.current .doc-editor");
+  const button = name => pane.getByRole("button",{name,exact:true});
+  const docs = op => page.evaluate(op=>window.docs.filter(d=>d.op===op),op);
+  const shot = async name => {
+    if (process.env.ZT_SCREEN_DIR) await page.screenshot({path:process.env.ZT_SCREEN_DIR+"/"+name+".png"});
+  };
+  await page.locator(".live-footer").getByLabel("定位服务配置").click();
+  const dialog = page.getByRole("dialog");
+  await dialog.getByLabel("排查目标").fill("网站上传失败，把上传限制改到 50M");
+  await dialog.getByText("定位 Nginx").click();
+  await dialog.getByText("定位 PHP-FPM").click();
+  await dialog.getByLabel("nginx.conf").check();
+  await dialog.getByLabel("php.ini").check();
+  await shot("finder");
+  await dialog.getByText(/打开所选文档/).click();
+  await pane.getByLabel("nginx.conf").check();
+  assert.equal((await docs("linked")).length,0);
+  assert.deepEqual((await docs("found")).map(d=>d.target),[null,null]);
+  await button("发送文档问题").click();
+  await button("全部应用到草稿").waitFor();
+  assert.equal(await pane.locator(".doc-change").count(),2);
+  const linked = (await docs("linked"))[0];
+  assert.equal(linked.parts.length,2);
+  assert.doesNotMatch(JSON.stringify(linked),/server_name|memory_limit|upstream/);
+  await shot("linked");
+  await button("全部应用到草稿").click();
+  assert.match(await pane.locator(".cm-content").innerText(),/55M/);
+  assert.equal((await docs("save")).length,0);
+  await button("保存").click();
+  await button("检查配置").click();
+  await pane.getByText(/其他关联文档尚未保存/).waitFor();
+  assert.equal(await button("确认重载").isDisabled(),true);
+  await page.locator(".tab-name").filter({hasText:"nginx.conf"}).click();
+  assert.match(await pane.locator(".cm-content").innerText(),/50m;/);
+  await button("保存").click();
+  await page.evaluate(()=>{window.invalid=true;});
+  await button("检查配置").click();
+  await pane.getByText(/重载已阻止/).waitFor();
+  assert.equal(await button("确认重载").isDisabled(),true);
+  await page.evaluate(()=>{window.invalid=false;});
+  await button("检查配置").click();
+  await pane.getByText(/已核对 2 个文件/).waitFor();
+  assert.equal((await docs("reload_service")).length,0);
+  await shot("check");
+  await button("确认重载").click();
+  await pane.getByText(/新的工作进程/).waitFor();
+  assert.equal((await docs("reload_service")).length,1);
+  assert.equal(await button("确认重载").isDisabled(),true);
+  await button("对比并回退").click();
+  await pane.getByRole("combobox",{name:"历史版本"}).selectOption("older");
+  await pane.locator(".doc-diff .added").getByText(/2m;/).waitFor();
+  await button("应用到草稿").click();
+  assert.match(await pane.locator(".cm-content").innerText(),/2m;/);
+  assert.equal((await docs("save")).length,2);
 });

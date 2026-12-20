@@ -4,7 +4,7 @@ import { maskAddresses, protectOutputAddresses } from "./outputAddresses.ts";
 
 // Only AI suggestions can carry this link. Never recover an intent from
 // arbitrary shell text or from the last conversation in the tab.
-export type Origin = { revision: string; question: string; command: string };
+export type Origin = { revision: string; question: string; command: string; step?: number };
 export type OutputExcerpt = {
   title: string; text?: string; note: string; origin?: Origin;
   exitCode?: number; localAnswer?: string; restore?: (answer: string) => string;

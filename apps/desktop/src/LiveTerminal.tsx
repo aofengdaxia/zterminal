@@ -1,4 +1,5 @@
 import { OpenDocument, supported as documentsSupported } from "./editor/client";
+import { serviceGoal } from "./editor/workflow";
 import { registerDocuments } from "./editor/paths";
 import { useContext, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { ManualGuide } from "./ManualGuide";
@@ -15,7 +16,7 @@ import { invoke } from "@tauri-apps/api/core";
 import { TerminalFind } from "./TerminalFind";
 import { FitAddon } from "@xterm/addon-fit";
 import { Terminal } from "@xterm/xterm";
-import { BookOpenText, GripVertical, RefreshCw, Sparkles, Unplug } from "lucide-react";
+import { BookOpenText, FileSearch, GripVertical, RefreshCw, Sparkles, Unplug } from "lucide-react";
 import { attachPrompt, type Completed } from "./bashPrompt";
 import { useLiveHistory } from "./LiveHistory";
 import { ConnectionStatus, failureTitle, phases, type ConnectionNotice, type Phase } from "./ConnectionStatus";
@@ -81,6 +82,16 @@ export default function LiveTerminal({ target, fontSize, focus, begin, tabId, se
   const browsing = useRef(false);
   browsing.current = history.visible || search;
   const openFile = useContext(OpenDocument);
+  const locateFiles = (question = "") => {
+    ask(undefined);
+    openFile({op:"locate",host:target},{question});
+  };
+  const resume = () => {
+    if (!note || !conclusion || !connected || focus < 0 || Date.now()-conclusion.at >= 900000 ||
+        note.origin && note.origin.revision !== conclusion.revision) return;
+    ask({resume:{quote:conclusion,goal:note.origin?.question || "分析最近一次命令的结果",
+      code:note.exitCode,step:(note.origin?.step ?? 1) + 1}});
+  };
   const p = target?.profile;
   const name = p ? [p.alias, p.login + "@" + p.address + ":" + p.port].join(" · ")
     : "本机 · " + localShell();
@@ -522,11 +533,13 @@ export default function LiveTerminal({ target, fontSize, focus, begin, tabId, se
         () => view.current?.term.focus(), connected && integrated, ()=>books({draft:true}),
         assistant && connected && target && !integrated && !historyShell ? newBash : undefined)}
       {connected && !editor && !search && (note || focus >= 0) && view.current?.output &&
-        <OutputNote remember={remember} term={view.current.term} output={note} settings={settings}
+        <OutputNote remember={remember} quote={note ? conclusion : undefined} resume={resume}
+          locateFiles={note && serviceGoal((note.origin?.question ?? "")+" "+(conclusion?.text ?? "")) ?
+            ()=>locateFiles(note.origin?.question) : undefined} term={view.current.term} output={note} settings={settings}
           locate={note ? view.current.output.actionPosition : view.current.output.hintPosition}
           explain={view.current.explainOutput} close={() => ask(undefined)} />}
       {connected && !asking && guide && !history.visible && !search && <ManualGuide session={guide} top={nearTop}/>}
-      {assistant && connected && <LiveAssistant manuals={books}
+      {assistant && connected && <LiveAssistant manuals={books} locateFiles={locateFiles}
         openFile={({path,line,question})=>openFile(target ? {op:"remote",host:target,path} : {op:"path",path}, {line,question})} key={modelGeneration} conclusion={conclusion} open={editor} term={view.current?.term} canSuggest={view.current?.canSuggest} focused={focus >= 0}
         close={() => ask(undefined)} settings={settings}
         context={view.current?.context}
@@ -546,6 +559,9 @@ export default function LiveTerminal({ target, fontSize, focus, begin, tabId, se
         {connected && integrated && <small>{(target ? "Bash" : localShell()) + (history.enabled ? " · 历史" : " · 高亮")}</small>}
         <small>{dimensions}</small>
         <span role="status" data-ended={done} data-pending={!!notice && !notice.code} title={label}>{label}</span>
+        {connected && !asking && documentsSupported() && (!target || assistant) &&
+          <button className="live-explain" aria-label="定位服务配置" title="定位服务配置 · Nginx / PHP-FPM"
+            onClick={()=>locateFiles()}><FileSearch/><small>配置</small></button>}
         {assistant && connected && !asking && <button className="live-explain" aria-label="解读输出"
           title="解读选区或最近一次可见输出，空提示符下可按 Tab"
           onMouseDown={e => e.preventDefault()} onClick={() => view.current?.explainOutput()}>

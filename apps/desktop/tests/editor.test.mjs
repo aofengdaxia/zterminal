@@ -61,3 +61,45 @@ test("opening beside a terminal keeps the original session and activating it twi
   assert.deepEqual([...measure(next.tree).panes.keys()], [ws.active, next.active]);
   assert.equal(openDocument(next, doc).tabs.length, 2);
 });
+
+import { collect, proposals, reviewBatch } from "../src/editor/linked.ts";
+import { nextQuestion, sameTarget, serviceGoal, wireTarget } from "../src/editor/workflow.ts";
+
+test("service shortcuts select a single host revision and never supply shell commands", () => {
+  const a = {id:"a", revision:"1"};
+  assert.equal(serviceGoal("网站上传大文件失败了"),true);
+  assert.equal(serviceGoal("查看空闲磁盘"),false);
+  assert.equal(sameTarget(null, null),true);
+  assert.equal(sameTarget(null, a),false);
+  assert.equal(sameTarget(a, {...a,revision:"2"}),false);
+  assert.equal(sameTarget(a, {...a,id:"b"}),false);
+  assert.deepEqual(wireTarget({...a,profile:{alias:"private"}}), {host_id:"a",revision:"1"});
+  assert.match(nextQuestion("上传失败",7),/上传失败.*退出码 7.*只读/);
+  assert.doesNotMatch(nextQuestion("检查"),/undefined/);
+});
+
+test("linked edits are scoped to unique directives, and a stale participant blocks all edits", () => {
+  const applied = [];
+  const tabs = ["nginx.conf","php.ini"].map(name=>({file:{name,id:name},location:name}));
+  const docs = ["# only a test\nclient_max_body_size 10m;\n","[PHP]\nupload_max_filesize = 8M\n"];
+  const fields = docs.map(text=>({text,range:{from:0,to:text.length},busy:false}));
+  const bindings = new Map(tabs.map(({file},i)=>[file.id,{read:()=>fields[i],apply:v=>applied.push(v)}]));
+  const src = collect(tabs,bindings,"调整上传限制");
+  assert.deepEqual(src.map(s=>s.excerpt),["client_max_body_size 10m;","upload_max_filesize = 8M"]);
+  assert.throws(()=>proposals(src,{edits:[{before:"test",after:"x"},null]}));
+  assert.throws(()=>proposals(src,{edits:[null]}));
+  const batch = proposals(src,{edits:[{before:"10m",after:"50m"},{before:"8M",after:"50M"}]});
+  fields[1].text = "updated";
+  assert.throws(()=>reviewBatch(batch,bindings,true));
+  fields[1].text = docs[1];
+  fields[1].busy = true;
+  assert.throws(()=>reviewBatch(batch,bindings,true));
+  fields[1].busy = false;
+  reviewBatch(batch,bindings);
+  assert.deepEqual(applied,[]);
+  reviewBatch(batch,bindings,true);
+  assert.deepEqual(applied,[docs[0].replace("10m","50m"),docs[1].replace("8M","50M")]);
+  bindings.delete("php.ini");
+  assert.throws(()=>reviewBatch(batch,bindings,true));
+  assert.equal(applied.length,2);
+});

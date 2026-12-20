@@ -2,6 +2,8 @@
 
 面向维护者、Codex 和 Claude Code 的跨平台终端项目。桌面、CLI 和 MCP 共用 Rust 后台。Linux 桌面另有独立的 SSH 认证服务。
 
+**[Build 27 · 从终端排查到配置生效](docs/build27.md)**　Mac 可从结果注释继续排查，关联同一主机的多份配置并核对 AI 修改。终端底部「配置」可定位 Nginx 和 PHP-FPM 默认文件，保存后可单独检查、确认重载或回退。Linux 版支持本机配置与多版本恢复。
+
 **[在终端旁编辑和解读文档](docs/build26.md)**　Mac 与 Linux 可从齿轮菜单打开本机文档。Mac 还可在文件传送中双击远程配置，用已配置的模型解读选区、预览修改并手动保存。Markdown 和 HTML 支持排版预览。离线版可从齿轮菜单打开文档示例。
 
 **[一键注册 MCP](docs/build25.md)**　Mac 和 Linux 安装版中，用运行 IDE 的账号打开「齿轮 → 设置 → MCP 接入」。可为检测到的 Codex、Claude Code、Qoder、Cursor、TRAE、Windsurf、Antigravity 等客户端批量添加工具。注册只修改当前用户配置。远程操作请先配对执行机，再用独立助手账号输入接入码。
