@@ -284,6 +284,16 @@
   flex: none;
   margin-inline: 12px;
 }
+/* AppKit draws the window controls above the webview. Keep this inset
+   outside the scrollable tab rail, including at compact widths. */
+.tabs[data-tauri-drag-region] {
+  height: 44px;
+  padding-left: 78px;
+}
+.tabs > .spacer[data-tauri-drag-region] {
+  align-self: stretch;
+  min-width: 48px;
+}
 .menu-anchor {
   position: relative;
   display: flex;

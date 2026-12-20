@@ -1,3 +1,4 @@
+import { isTauri } from "@tauri-apps/api/core";
 import { liveDatabases } from "../database/client";
 import { findShortcut, newTabShortcut } from "../newTabShortcut";
 import { useEffect, useRef, useState } from "react";
@@ -164,9 +165,13 @@ export function TabStrip({
   }, [menu]);
   const scroll = (direction: number) =>
     rail.current?.scrollBy({ left: direction * rail.current.clientWidth * 0.8, behavior: "smooth" });
+  // The native overlay is present in both dev and packaged Mac windows.
+  // Tauri's direct-hit regions leave tab gestures and controls to React.
+  const dragRegion = isTauri() && localShell() === "zsh" ? "true" : undefined;
   return (
-    <header className="tabs">
-      <img className="app-logo" width="25" height="25" src={icon} alt="zterminal" draggable={false} />
+    <header className="tabs" data-tauri-drag-region={dragRegion}>
+      <img className="app-logo" width="25" height="25" src={icon} alt="zterminal" draggable={false}
+        data-tauri-drag-region={dragRegion} />
       {overflow && (
         <button className="icon-btn shift" title="较早的标签" onClick={() => scroll(-1)}>
           <ChevronLeft />
@@ -222,7 +227,7 @@ export function TabStrip({
       >
         <Plus />
       </button>
-      <div className="spacer" />
+      <div className="spacer" data-tauri-drag-region={dragRegion} />
       {"target" in active ? (
         <div className="demo-sign live-sign" title="操作会影响真实主机">
           <Signal /><span>{kindNames[active.kind]}</span>

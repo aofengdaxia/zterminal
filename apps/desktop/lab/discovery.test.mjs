@@ -191,6 +191,7 @@ test("single-file HTML keeps demo connections and cannot invoke discovery", asyn
     return route.abort();
   });
   await page.setContent(await readFile(new URL("../dist-offline/index.html", import.meta.url), "utf8"));
+  assert.equal(await page.locator("[data-tauri-drag-region]").count(), 0);
   await page.getByTitle("新建标签", { exact: true }).click();
   const dialog = page.getByRole("dialog");
   await dialog.locator(".host-row").first().waitFor();
@@ -2215,6 +2216,51 @@ test("two narrow panes retain separate database identities and discarding a pend
   assert.deepEqual(await page.evaluate(() => window.closeReplies), [{ticket:2,proceed:true}]);
 });
 
+test("Mac titlebar reserves native controls and keeps a window drag area when tabs overflow", async t => {
+  const page = await databasePage(t);
+  const config = async file => JSON.parse(await readFile(new URL("../src-tauri/" + file, import.meta.url), "utf8")).app;
+  const base = await config("tauri.conf.json");
+  const mac = await config("tauri.macos.conf.json");
+  const [main] = mac.windows;
+  // Platform overrides replace the entire window array in Tauri.
+  for (const [key, value] of Object.entries(base.windows[0])) assert.deepEqual(main[key], value);
+  assert.equal(main.titleBarStyle, "Overlay");
+  assert.ok(main.hiddenTitle && main.decorations);
+  const bar = page.locator(".tabs");
+  const box = selector => bar.locator(selector).boundingBox();
+  const check = async width => {
+    await page.setViewportSize({ width, height: main.minHeight });
+    const logo = await box(".app-logo[data-tauri-drag-region]");
+    const rail = await box(".tab-scroll");
+    const free = await box(".spacer[data-tauri-drag-region]");
+    const menu = await box(".app-menu");
+    assert.ok(logo.x >= main.trafficLightPosition.x + 68);
+    assert.ok(rail.x >= logo.x + logo.width);
+    assert.ok(free.width >= 40 && free.height >= 40 && free.x >= rail.x + rail.width);
+    assert.ok(menu.x + menu.width <= width);
+    assert.equal(await bar.locator("button[data-tauri-drag-region], .tab [data-tauri-drag-region]").count(), 0);
+    assert.equal(await bar.evaluate(node => getComputedStyle(node).backgroundColor), "rgb(25, 27, 36)");
+    return logo;
+  };
+  const wide = await check(main.width);
+  const narrow = await check(main.minWidth);
+  assert.equal(wide.y + wide.height / 2, narrow.y + narrow.height / 2);
+  for (let i = 0; i < 4; i++) {
+    await page.getByTitle("新建标签", {exact:true}).click();
+    await page.getByRole("button", {name:"本地终端",exact:true}).click();
+    await page.locator(".pane.current .live-footer").getByText("已连接").waitFor();
+  }
+  await page.getByTitle("较早的标签").waitFor();
+  assert.deepEqual(await check(main.minWidth), narrow);
+  const previous = await bar.locator(".tab-scroll").evaluate(el => el.scrollLeft);
+  assert.ok(previous > 0);
+  await page.getByTitle("较早的标签").click();
+  await page.waitForFunction(x => document.querySelector(".tab-scroll").scrollLeft < x, previous);
+  await bar.locator(".tab-name").first().click();
+  await menu(page, "帮助");
+  await bar.locator(".tab.active").getByText("帮助").waitFor();
+});
+
 test("splitting a lone real database by menu or drag opens one fresh local PTY, never a demo", async t => {
   const page = await databasePage(t);
   await openTestDatabase(page,"订单服务","app","operator");
@@ -2284,6 +2330,7 @@ for (const [agent, shortcut, label] of [
     const windows = agent.startsWith("Windows");
     await visit(page, windows ? "http://tauri.localhost" : "http://zt.invalid", !windows);
     await page.locator(".live-footer").getByText("已连接").waitFor();
+    assert.equal(await page.locator(".tabs[data-tauri-drag-region]").count(), agent === "Macintosh" ? 1 : 0);
     const chooser = page.getByRole("dialog",{name:"新建标签"});
     await page.locator(".xterm-helper-textarea").focus();
     await page.keyboard.press("Control+k");
