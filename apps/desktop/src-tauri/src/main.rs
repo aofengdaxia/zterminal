@@ -163,6 +163,7 @@ fn main() {
             file_drop::watch_drops,
             database::database_request,
             terminal::quick::bridge::mac_local_files,
+            terminal::quick::bridge::mac_upload_sources,
             terminal::quick::bridge::mac_list_files,
             terminal::quick::bridge::mac_file_tasks,
             terminal::quick::bridge::mac_transfer

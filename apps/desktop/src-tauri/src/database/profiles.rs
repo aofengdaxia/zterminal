@@ -16,9 +16,19 @@ pub struct Tunnel {
     pub revision: String,
 }
 
+#[derive(Clone, Copy, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Environment {
+    Development,
+    Test,
+    Production,
+}
+
 #[derive(Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Profile {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub environment: Option<Environment>,
     pub name: String,
     pub engine: Engine,
     pub host: String,
@@ -63,7 +73,13 @@ impl Profile {
     }
     pub fn display(&self) -> String {
         format!(
-            "{} · {} · {}@{}:{} / {}",
+            "{}{} · {} · {}@{}:{} / {}",
+            match self.environment {
+                Some(Environment::Production) => "【生产】",
+                Some(Environment::Test) => "【测试】",
+                Some(Environment::Development) => "【开发】",
+                None => "",
+            },
             self.name,
             if self.engine.pg() {
                 "PostgreSQL"
@@ -71,7 +87,11 @@ impl Profile {
                 "MySQL"
             },
             self.user,
-            self.host,
+            if self.host.contains(':') {
+                format!("[{}]", self.host)
+            } else {
+                self.host.clone()
+            },
             self.port,
             self.database
         )
@@ -84,7 +104,7 @@ pub struct Saved {
     pub profile: Profile,
 }
 
-#[derive(Serialize, Deserialize)]
+#[derive(Serialize, Deserialize, Clone)]
 pub struct Record {
     pub saved: Saved,
     #[serde(flatten)]
@@ -169,6 +189,20 @@ impl Store {
             .iter()
             .find(|r| r.saved.id == id)
             .ok_or_else(|| Error::from("该连接已被删除，请刷新。"))
+    }
+    // A fresh id prevents a stale editor from overwriting a later revision.
+    pub fn remember(&mut self, record: &Record, replace: Option<&str>) -> Result<()> {
+        if let Some(id) = replace {
+            let prev = self
+                .records
+                .iter_mut()
+                .find(|item| item.saved.id == id)
+                .ok_or("原连接已更改或移除，请刷新连接列表。")?;
+            *prev = record.clone();
+        } else {
+            self.records.push(record.clone());
+        }
+        self.persist()
     }
     pub fn persist(&self) -> Result<()> {
         let mut bytes = Zeroizing::new(serde_json::to_vec(&self.records).map_err(|_| INVALID)?);

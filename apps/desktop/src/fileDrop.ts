@@ -3,7 +3,7 @@ import { Channel, invoke } from "@tauri-apps/api/core";
 export type DropNotice =
   | { kind: "hover"; x: number; y: number }
   | { kind: "leave" }
-  | { kind: "drop"; x: number; y: number; token: string | null };
+  | { kind: "drop"; x: number; y: number; token: string | null; count?: number };
 
 const panes = new Set<(event: DropNotice, hit: Element | null) => void>();
 let registered = false;

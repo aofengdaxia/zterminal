@@ -1135,7 +1135,27 @@ async fn sftp_roundtrip_rejects_overwrite_links_and_unverified_files() {
     assert!(files::validate("/../bad", None).is_err());
     assert!(files::validate("/tmp/file", Some((1 << 30) + 1)).is_err());
 
-    use files::operations::{Action, remote as operate};
+    use files::operations::{Action, create_folder, remote as operate};
+    create_folder(&sftp, folder, "新建").await.unwrap();
+    let created = remote.join("新建");
+    assert!(created.is_dir());
+    transfer_native_selection(&sftp, &created, &host).await;
+    assert_eq!(
+        create_folder(&sftp, folder, "新建").await,
+        Err("destination_exists")
+    );
+    for invalid in ["..", "items/log", " ", "."] {
+        assert!(create_folder(&sftp, folder, invalid).await.is_err());
+    }
+    let alias = remote.join("alias-for-dir");
+    std::os::unix::fs::symlink(&created, &alias).unwrap();
+    assert!(
+        create_folder(&sftp, alias.to_str().unwrap(), "no")
+            .await
+            .is_err()
+    );
+    assert!(!created.join("no").exists());
+    assert!(create_folder(&sftp, "/", "no").await.is_err());
     use std::os::unix::fs::MetadataExt;
     use zterminal_protocol::owner::{DirectoryEntry, EntryKind};
     let entry = |name: &str| {
@@ -1211,6 +1231,97 @@ async fn sftp_roundtrip_rejects_overwrite_links_and_unverified_files() {
     drop(sftp);
     shutdown.shutdown(std::net::Shutdown::Both).unwrap();
     child.wait().unwrap();
+}
+
+// Exercise the handles the UI actually receives over IPC, including a skipped
+// item, a collision between successes and two downloads to the same left pane.
+async fn transfer_native_selection(
+    sftp: &russh_sftp::client::SftpSession,
+    remote: &Path,
+    host: &Host,
+) {
+    use files::jobs::{Job, Jobs, Status};
+    let state = private_root();
+    let home = private_root();
+    let base = state.path();
+    let dir = remote.to_str().unwrap();
+    let mut browser = files::local::Browser::new(home.path().into(), base.into()).unwrap();
+    let names = ["empty", "existing", "excluded", "部署说明.txt"];
+    let sources = names
+        .iter()
+        .map(|n| home.path().join(n))
+        .collect::<Vec<_>>();
+    for (i, path) in sources.iter().enumerate() {
+        fs::write(path, vec![i as u8; i * 42]).unwrap();
+    }
+    fs::write(remote.join("existing"), b"keep").unwrap();
+    let batch = serde_json::to_value(browser.prepare(dir.into(), sources).unwrap()).unwrap();
+    let jobs = Jobs::default();
+    for item in batch["files"].as_array().unwrap() {
+        if item["name"] == "excluded" {
+            continue;
+        }
+        let token = item["token"].as_str().unwrap();
+        let path = browser.upload_source(token, dir).unwrap();
+        let mut job = Job::new(host, true, dir, path, None).unwrap();
+        jobs.start(base, &job).unwrap();
+        let result = jobs.run(base, sftp, &mut job, &|_| Ok(())).await;
+        let receipt = jobs.finish(base, &job.info.id, result);
+        if item["name"] == "existing" {
+            assert_eq!(receipt, Err("destination_exists"));
+        } else {
+            receipt.unwrap();
+        }
+    }
+    browser.discard_uploads(batch["id"].as_str().unwrap());
+    assert!(
+        browser
+            .upload_source(batch["files"][2]["token"].as_str().unwrap(), dir)
+            .is_err()
+    );
+    assert!(!remote.join("excluded").exists());
+    assert_eq!(fs::read(remote.join("existing")).unwrap(), b"keep");
+    let listing = serde_json::to_value(browser.list("~/", None, None).unwrap()).unwrap();
+    let root = listing["folder"].as_str().unwrap();
+    browser.create_folder(root, "收到").unwrap();
+    let dest = serde_json::to_value(browser.list("~/收到", None, None).unwrap()).unwrap();
+    for name in ["empty", "部署说明.txt"] {
+        let path = remote.join(name);
+        let expected = fs::read(home.path().join(name)).unwrap();
+        assert_eq!(fs::read(&path).unwrap(), expected);
+        let folder = browser.folder(dest["folder"].as_str().unwrap()).unwrap();
+        let mut job = Job::new(
+            host,
+            false,
+            path.to_str().unwrap(),
+            folder,
+            Some(expected.len() as u64),
+        )
+        .unwrap();
+        jobs.start(base, &job).unwrap();
+        let result = jobs.run(base, sftp, &mut job, &|_| Ok(())).await;
+        jobs.finish(base, &job.info.id, result).unwrap();
+        assert_eq!(
+            fs::read(home.path().join("收到").join(name)).unwrap(),
+            expected
+        );
+    }
+    assert!(matches!(Jobs::default().list(base), Err("login_busy")));
+    drop(jobs);
+    let reopened = Jobs::default().list(base).unwrap();
+    assert_eq!(reopened.len(), 5);
+    assert_eq!(
+        reopened
+            .iter()
+            .filter(|t| t.status == Status::Completed)
+            .count(),
+        4
+    );
+    assert!(
+        reopened
+            .iter()
+            .any(|t| t.name == "existing" && t.status == Status::Conflict)
+    );
 }
 
 pub(crate) async fn database_tunnel_for_test(

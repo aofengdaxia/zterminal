@@ -10,6 +10,8 @@ use std::{
 };
 use zterminal_protocol::owner::{DirectoryCursor, DirectoryEntry, EntryKind};
 
+pub mod uploads;
+
 const INVALID: &str = "directory_unavailable";
 const STALE: &str = "entry_changed";
 const PAGE: usize = 96;
@@ -25,6 +27,7 @@ pub struct Row {
 pub struct Listing {
     path: String,
     folder: String,
+    can_download: bool,
     label: Option<String>,
     entries: Vec<Row>,
     next: Option<DirectoryCursor>,
@@ -152,6 +155,7 @@ pub struct Browser {
     extra: Option<PathBuf>,
     current: Option<(String, Item)>,
     items: HashMap<String, Item>,
+    uploads: Option<uploads::Batch>,
 }
 
 impl Browser {
@@ -162,6 +166,7 @@ impl Browser {
             extra: None,
             current: None,
             items: HashMap::new(),
+            uploads: None,
         })
     }
 
@@ -332,6 +337,7 @@ impl Browser {
             label,
             path: display,
             folder,
+            can_download: meta.mode() & 0o022 == 0,
             entries,
             next,
             truncated,
@@ -342,6 +348,27 @@ impl Browser {
         let item = self.items.get(token).ok_or(STALE)?;
         item.check()?;
         Ok(item.clone())
+    }
+
+    pub fn create_folder(&self, token: &str, name: &str) -> Result<()> {
+        super::operations::check_name(name)?;
+        let path = self.folder(token)?;
+        self.allowed(&path.join(name))?;
+        let directory = rfs::open(
+            &path,
+            OFlags::RDONLY | OFlags::DIRECTORY | OFlags::NOFOLLOW | OFlags::CLOEXEC,
+            Mode::empty(),
+        )
+        .map_err(|_| STALE)?;
+        let stat = rfs::fstat(&directory).map_err(|_| STALE)?;
+        let stamp = self.current.as_ref().ok_or(STALE)?.1.stamp;
+        if stat.st_ino != stamp.ino || i128::from(stat.st_dev) != i128::from(stamp.dev) {
+            return Err(STALE);
+        }
+        rfs::mkdirat(&directory, name, Mode::RWXU).map_err(|err| match err {
+            rustix::io::Errno::EXIST => super::EXISTS,
+            _ => "directory_change_failed",
+        })
     }
 
     pub fn folder(&self, token: &str) -> Result<PathBuf> {
@@ -367,7 +394,7 @@ mod tests {
     use super::*;
     use crate::terminal::quick::files::operations::Preview;
     use std::os::unix::fs::symlink;
-    fn fixture() -> (tempfile::TempDir, Browser) {
+    pub(super) fn fixture() -> (tempfile::TempDir, Browser) {
         let base = tempfile::tempdir().unwrap();
         let home = base.path().join("home");
         let private = home.join("protected");
@@ -441,6 +468,31 @@ mod tests {
                 .contains(base.path().to_str().unwrap())
         );
         assert_eq!(browser.folder(&selected.folder).unwrap(), extra);
+    }
+
+    #[test]
+    fn new_directories_require_the_same_live_parent_and_a_safe_name() {
+        let (_base, mut browser) = fixture();
+        let home = browser.home.clone();
+        let key = browser.list("~/", None, None).unwrap().folder;
+        browser.create_folder(&key, "发布包").unwrap();
+        assert_eq!(
+            fs::metadata(home.join("发布包")).unwrap().mode() & 0o777,
+            0o700
+        );
+        assert_eq!(
+            browser.create_folder(&key, "发布包"),
+            Err(super::super::EXISTS)
+        );
+        for name in ["..", "x/y", ".ssh", "protected", " ", "id_rsa", "db.key"] {
+            assert!(browser.create_folder(&key, name).is_err());
+        }
+        let child = browser.list("~/发布包", None, None).unwrap().folder;
+        assert!(browser.create_folder(&key, "expired").is_err());
+        fs::rename(home.join("发布包"), home.join("moved")).unwrap();
+        fs::create_dir(home.join("发布包")).unwrap();
+        assert!(browser.create_folder(&child, "wrong").is_err());
+        assert!(!home.join("发布包/wrong").exists());
     }
 
     #[test]

@@ -1,9 +1,11 @@
-import { invoke } from "@tauri-apps/api/core";
+import { type Channel, invoke } from "@tauri-apps/api/core";
 import { macHostsSupported, terminalSupported } from "../owner";
 
 export const liveDatabases = () => macHostsSupported() || terminalSupported();
 export const engines = { mysql: "MySQL", postgres: "PostgreSQL" };
+export const environments = { development: "开发", test: "测试", production: "生产" } as const;
 export type Profile = {
+  environment?: keyof typeof environments;
   engine: keyof typeof engines;
   name: string;
   host: string;
@@ -18,7 +20,7 @@ export type Connection = { id: string; profile: Profile };
 export type Table = { schema: string; name: string };
 export type Relation = Table & { view: boolean };
 export type Catalog = { databases: string[]; relations: Relation[]; more: boolean };
-export type Session = Connection & { catalog: Catalog };
+export type Session = Connection & { catalog: Catalog; via?: string };
 export type Field = {
   name: string;
   kind: string;
@@ -55,17 +57,44 @@ export type Job =
   | { kind: "sql"; text: string; write: boolean }
   | { kind: "export_result"; token: string }
   | { kind: "export" | "import"; table: Table };
-export type Connect = { op: "connect"; profile: Profile; save: boolean } | { op: "open"; key: string };
+export type Connect =
+  | { op: "connect"; profile: Profile; save: boolean; replace?: string }
+  | { op: "open"; key: string }
+  | { op: "enter"; ticket: string; save: boolean };
+export type Probe = {
+  ticket: string | null;
+  version: string;
+  elapsed_ms: number;
+  objects: number;
+  more: boolean;
+};
+export type TestConnection = {
+  op: "test";
+  source: { kind: "draft"; profile: Profile; replace?: string } | { kind: "saved"; key: string };
+};
 type Request =
   | Connect
+  | TestConnection
+  | { op: "release"; ticket: string }
+  | { op: "cancel_connect"; attempt: string }
   | { op: "list" }
   | { op: "forget"; key: string }
   | { op: "close" | "stop"; id: string }
   | { op: "write"; id: string; database: string; enable: boolean }
   | { op: "run"; id: string; database: string; job: Job };
 
-export function request<T = void>(request: Request) {
-  return invoke<T>("database_request", { request });
+export const stages = {
+  certificate: "选择 CA 证书",
+  password: "在系统窗口输入密码",
+  confirm: "确认保存",
+  tunnel: "建立 SSH 隧道",
+  login: "连接数据库并验证身份",
+  catalog: "读取数据库和表",
+  saving: "加密保存到本机",
+};
+export type Stage = keyof typeof stages;
+export function request<T = void>(request: Request, attempt?: string, progress?: Channel<Stage>) {
+  return invoke<T>("database_request", { request, attempt, progress });
 }
 export function errorText(reason: unknown) {
   if (reason === "tls_unavailable")

@@ -627,6 +627,8 @@ test("Mac SSH and SFTP share named hosts, opaque targets and native credentials"
       if (cmd === "mac_list_files" && args.id === "files-session") return {
         kind: "directory", path: "/home/example", entries: [{ kind: "file", name: "example.txt", bytes: 4, modified: null }],
       };
+      if (cmd === "mac_upload_sources" && args.request.op==="prepare") return {id:"selection",files:[{name:"test.log",token:"opaque",bytes:4}]};
+      if (cmd === "mac_upload_sources" && args.request.op==="discard") return;
       if (cmd === "mac_transfer") { window.uploads.push(args.request); return; }
       if (cmd === "open_terminal") return { id: window.targets.push(args.target), tag: null };
       if (cmd === "terminal_read") {
@@ -693,8 +695,8 @@ test("Mac SSH and SFTP share named hosts, opaque targets and native credentials"
   await files.getByText("下载", { exact: true }).click();
   await files.getByText("已校验并下载文件").waitFor();
   assert.deepEqual(await page.evaluate(() => window.uploads), [
-    { op: "upload", directory: "/home/example" },
-    { op: "download", source: "/home/example/example.txt", bytes: 4 },
+    { op: "upload", directory: "/home/example", token:"opaque" },
+    { op: "download", source: "/home/example/example.txt", bytes: 4,folder:"home" },
   ]);
   await page.getByTitle("关闭 文件 · 杭州主机", { exact: true }).click();
   await page.waitForFunction(() => window.closedFiles === "files-session");
@@ -1693,7 +1695,7 @@ test("Mac Enter executes exactly one visible step, diagnostics require consent, 
   assert.equal(await page.evaluate(() => window.explanations.at(-1).question), "查询内存占用");
 });
 
-test("Mac file manager scopes typed paths, preview, edit and both drag directions to the displayed folders", async t => {
+async function fileWorkspace(t) {
   const page = await createPage(t);
   await page.setViewportSize({ width: 1200, height: 720 });
   await page.addInitScript(() => {
@@ -1797,6 +1799,12 @@ test("Mac file manager scopes typed paths, preview, edit and both drag direction
   };
   const actions = () => page.evaluate(() => window.operations);
   const click = (pane, title) => pane.getByTitle(title, { exact: true }).click();
+  return {page,files,left,right,entry,local,remote,go,actions,click};
+}
+
+test("Mac file manager scopes typed paths, preview, edit and both drag directions to the displayed folders", async t => {
+  const {page,files,left,right,entry,local,remote,go,actions,click}=await fileWorkspace(t);
+  const dialog=page.getByRole("dialog");
   await entry(left, "Projects").dblclick();
   await entry(left, "app.py").waitFor();
   assert.equal(await local.inputValue(), "~/Projects");
@@ -1920,7 +1928,16 @@ test("Mac file manager scopes typed paths, preview, edit and both drag direction
   await files.getByText("已取消操作").waitFor();
   assert.deepEqual((await actions()).at(-1), { op: "local", token: "local-4", action: { op: "delete" } });
   await page.setViewportSize({ width: 540, height: 400 });
-  for (const pane of [left, right]) assert.ok(await pane.evaluate((n) => n.scrollWidth <= n.clientWidth));
+  for (const pane of [left, right]) {
+    assert.ok(await pane.evaluate(n => n.scrollWidth <= n.clientWidth));
+    assert.ok(await pane.locator(".fm-head").evaluate(head => {
+      const rect = head.getBoundingClientRect();
+      return [...head.querySelectorAll("button")].every(btn => {
+        const item = btn.getBoundingClientRect();
+        return !item.height || (item.top >= rect.top - 1 && item.bottom <= rect.bottom + 1);
+      });
+    }), "compact sort controls fit the sticky header");
+  }
   await rightClick(right, "启动说明.txt");
   const bounds = await contextMenu.boundingBox();
   assert.ok(
@@ -1976,6 +1993,257 @@ test("Mac file manager scopes typed paths, preview, edit and both drag direction
   await jobs.getByText("暂无传输任务").waitFor();
 });
 
+async function fileQueuePage(t) {
+  const desk = await fileWorkspace(t);
+  const { page, files, left, right, entry, remote, go } = desk;
+  await page.evaluate(() => {
+    const native = window.__TAURI_INTERNALS__.invoke;
+    window.selections = [];
+    window.transferResults = [];
+    window.respond = [];
+    window.__TAURI_INTERNALS__.invoke = async (cmd, args) => {
+      const r = args?.request;
+      if (cmd === "mac_upload_sources") {
+        window.selections.push(r);
+        if (r.op === "discard") return;
+        return {
+          id: "native-selection",
+          files: ["bundle.tar", "config.ini"].map((name, i) => ({
+            name,
+            bytes: 1234 + i,
+            token: "one-use-" + i,
+          })),
+        };
+      }
+      if (cmd === "mac_transfer" && ["upload", "download"].includes(r.op)) {
+        const i = window.transferResults.push(r);
+        const result = window.respond.shift();
+        if (result === "destination_exists") throw { task: "task-" + i, code: result };
+        args.progress.onmessage({ task: "task-" + i, phase: "writing", bytes: 17, total: 50 });
+        if (result === "slow") return new Promise((resolve) => (window.releaseUpload = resolve));
+        if (result) throw result;
+        return;
+      }
+      if (cmd === "mac_file_tasks" && r.op === "version") {
+        window.versioned = r.id;
+        return [{ id: r.id, name: "deploy-copy.sh", upload: true, status: "completed" }];
+      }
+      return native(cmd, args);
+    };
+  });
+  await entry(left, "Projects").dblclick();
+  await entry(left, "app.py").waitFor();
+  await go(remote, "/srv/web-api");
+  await page.waitForFunction(
+    () => document.querySelector('[aria-label="远程地址栏"]').value === "/srv/web-api",
+  );
+  const button = (name) => entry(files, name);
+  const sent = () => page.evaluate(() => window.transferResults);
+  const answer = (...values) => page.evaluate((values) => (window.respond = values), values);
+  const shot = async (name) => {
+    if (process.env.ZT_FILES_SCREENSHOTS)
+      await page.screenshot({
+        path: process.env.ZT_FILES_SCREENSHOTS + "/" + name + ".png",
+        animations: "disabled",
+      });
+  };
+  return { ...desk, button, sent, answer, shot, panel: files.getByRole("region", { name: "传输队列" }) };
+}
+
+test("Mac file browser keeps independent histories on errors, creates safe folders, sorts and supports explicit save locations", async (t) => {
+  const { page, files, left, right, entry, remote, local, go, click, actions, sent } = await fileQueuePage(t);
+  await go(remote, "/missing");
+  await right
+    .getByRole("alert")
+    .getByText(/missing/)
+    .waitFor();
+  await entry(right, "重试").click();
+  await right.getByText(/无法打开/).waitFor();
+  await click(right, "后退");
+  await page.waitForFunction(
+    () => document.querySelector('[aria-label="远程地址栏"]').value === "/home/tester",
+  );
+  assert.equal(await local.inputValue(), "~/Projects");
+  await click(right, "前进");
+  await entry(left, "app.py").press("Alt+ArrowLeft");
+  await entry(left, "Projects").waitFor();
+  await entry(left, "Projects").press("Alt+ArrowRight");
+  await entry(left, "app.py").waitFor();
+  assert.equal(await remote.inputValue(), "/srv/web-api");
+  await click(left, "新建文件夹");
+  const name = left.getByLabel("文件夹名称");
+  await name.fill("../bad");
+  assert(await left.getByTitle("创建文件夹").isDisabled());
+  await go(name, "本地包");
+  await files.getByText("已新建文件夹 本地包").waitFor();
+  await right.locator(".fm-head").click({ button: "right" });
+  await page.getByRole("menuitem", { name: "新建文件夹" }).click();
+  await go(right.getByLabel("文件夹名称"), "部署包");
+  await files.getByText("已新建文件夹 部署包").waitFor();
+  assert.deepEqual(await actions(), [
+    { op: "create_local", folder: "folder-id", name: "本地包" },
+    { op: "create_remote", directory: "/srv/web-api", name: "部署包" },
+  ]);
+  await entry(right, "按大小排序").click();
+  assert.equal(await right.locator(".fm-row:has(.fm-send) .fm-name").first().innerText(), "access.log");
+  await entry(right, "access.log").click({ button: "right" });
+  await page.getByRole("menuitem", { name: "下载到其他目录…" }).click();
+  await files.getByText("已校验并下载文件").waitFor();
+  assert.equal((await sent())[0].folder, undefined);
+  await entry(right, "app.conf").click({ button: "right" });
+  await page.getByRole("menuitem", { name: "下载", exact: true }).click();
+  await page.waitForFunction(() => window.transferResults.length === 2);
+  assert.equal((await sent())[1].folder, "folder-id");
+  await go(remote, "/missing");
+  await entry(right, "重新连接").click();
+  await entry(right, "access.log").waitFor();
+  assert.equal(await remote.inputValue(), "/srv/web-api");
+});
+
+test("Mac file queue isolates conflicts, stops on unclear results and never resubmits past requests", async (t) => {
+  const { page, files, left, right, entry, button, sent, answer, shot, panel } = await fileQueuePage(t);
+  const box = (name) => left.getByRole("checkbox", { name: "选择 " + name });
+  await box("app.py").check();
+  await entry(left, "nginx.conf").click({ modifiers: ["Shift"] });
+  assert.equal(await left.locator(".fm-row.selected").count(), 4);
+  await entry(left, "deploy.sh").click({ button: "right" });
+  await page.getByRole("menuitem", { name: "上传所选" }).waitFor();
+  assert.equal(await page.getByRole("menuitem", { name: "删除" }).count(), 0);
+  await page.keyboard.press("Escape");
+  await shot("selected");
+  const source = await entry(left, "app.py").boundingBox();
+  const dest = await right.boundingBox();
+  await page.mouse.move(source.x + 25, source.y + 12);
+  await page.mouse.down();
+  await page.mouse.move(dest.x + 90, dest.y + 135, { steps: 8 });
+  await page.mouse.up();
+  await panel.getByText("确认上传 4 项").waitFor();
+  await panel.getByText(/杭州测试机.*\/srv\/web-api/).waitFor();
+  assert.equal((await sent()).length, 0);
+  assert(await right.getByLabel("远程地址栏").isDisabled());
+  await shot("queue-review");
+  await answer(null, "destination_exists", "publication_unknown", null);
+  await button("开始上传").click();
+  await button("继续剩余 1 项").waitFor();
+  assert.equal((await sent()).length, 3);
+  assert.equal(await panel.locator(".unknown").count(), 1);
+  assert.equal(await panel.locator(".conflict").count(), 1);
+  await button("继续剩余 1 项").click();
+  await panel.getByText("完成 2 / 4 · 重名 1 · 需核对 1").waitFor();
+  assert.deepEqual(
+    (await sent()).map((r) => r.token),
+    ["local-4", "local-5", "local-6", "local-7"],
+  );
+  assert((await sent()).every((r) => r.directory === "/srv/web-api"));
+  await shot("queue-done");
+  await button("另存版本").click();
+  await files
+    .getByText(/已另存为 deploy-copy/)
+    .first()
+    .waitFor();
+  assert.equal(await page.evaluate(() => window.versioned), "task-2");
+  assert.equal((await sent()).length, 4);
+  await panel.getByTitle("关闭队列").click();
+  await left.getByTitle("筛选本页").click();
+  await left.getByLabel("筛选本机文件").fill("conf");
+  assert.equal(await left.locator(".fm-row.selected").count(), 0);
+  assert.deepEqual(await left.locator(".fm-row .fm-name").allTextContents(), ["config","nginx.conf"]);
+});
+
+test("Mac file queue handles Finder, native picker, pausing after current, skipping, and downloads to displayed folder", async (t) => {
+  const { page, files, right, entry, button, sent, answer, shot, panel } = await fileQueuePage(t);
+  const selections = () => page.evaluate(() => window.selections);
+  const dest = await right.boundingBox();
+  await page.evaluate(
+    (dest) =>
+      window.dropReceiver.onmessage({
+        kind: "drop",
+        token: "finder-source",
+        count: 2,
+        x: dest.x + 40,
+        y: dest.y + 100,
+      }),
+    dest,
+  );
+  await panel.getByText("确认上传 2 项").waitFor();
+  await button("取消").click();
+  assert.equal((await sent()).length, 0);
+  assert.deepEqual(await selections(), [
+    { op: "prepare", drop_token: "finder-source", directory: "/srv/web-api" },
+    { op: "discard", batch: "native-selection" },
+  ]);
+  await button("上传文件").click();
+  await panel.getByText("bundle.tar").waitFor();
+  await answer("slow");
+  await button("开始上传").click();
+  await button("暂停后续").click();
+  await page.evaluate(() => window.releaseUpload());
+  await button("继续剩余 1 项").waitFor();
+  assert.equal((await sent()).length, 1);
+  await button("跳过剩余").click();
+  await panel.getByText(/未发送 1/).waitFor();
+  assert.deepEqual((await selections()).at(-1), { op: "discard", batch: "native-selection" });
+  await panel.getByTitle("关闭队列").click();
+  await right.getByRole("checkbox", { name: "全选本页可传输文件" }).check();
+  assert.equal(await right.locator(".fm-row.selected").count(), 4);
+  await button("下载所选").click();
+  await panel.getByText("确认下载 4 项").waitFor();
+  await panel.getByText("本机 ~/Projects").waitFor();
+  await page.setViewportSize({ width: 540, height: 400 });
+  await shot("queue-compact");
+  assert(await panel.evaluate((e) => e.scrollWidth <= e.clientWidth + 1));
+  await button("开始下载").click();
+  await panel.getByText(/完成 4 \/ 4/).waitFor({ state: "attached" });
+  const calls = await sent();
+  assert.equal(calls.length, 5);
+  assert.equal(calls[0].token, "one-use-0");
+  assert(
+    calls
+      .slice(1)
+      .every((r) => r.op === "download" && r.folder === "folder-id" && r.source.startsWith("/srv/web-api/")),
+  );
+  await panel.getByTitle("关闭队列").click();
+  await page.setViewportSize({ width: 1100, height: 700 });
+  await entry(right, "access.log").press("Control+a");
+  assert.equal(await right.locator(".fm-row.selected").count(), 4);
+  await entry(right, "access.log").press("Escape");
+  assert.equal(await right.locator(".fm-row.selected").count(), 0);
+  assert.equal(await files.getByRole("alert").count(), 0);
+});
+
+test("Mac file queue review can exclude individual files before sending any native request", async (t) => {
+  const { button, sent, panel, shot } = await fileQueuePage(t);
+  await button("上传文件").click();
+  const include = (name) => panel.getByRole("checkbox",{ name: "本次传送 " + name });
+  await include("bundle.tar").uncheck();
+  await include("config.ini").uncheck();
+  assert(await button("开始上传").isDisabled());
+  await include("config.ini").check();
+  await panel.getByText("确认上传 1 项").waitFor();
+  assert.equal((await sent()).length, 0);
+  await shot("queue-exclude");
+  await button("开始上传").click();
+  await panel.getByText("完成 1 / 1").waitFor();
+  assert.deepEqual((await sent()).map((r) => r.token), ["one-use-1"]);
+  assert.equal(await panel.locator("li").count(), 1);
+});
+
+test("Mac file queue closing the tab stops sending the remaining files", async (t) => {
+  const { page, files, left, button, sent, answer } = await fileQueuePage(t);
+  await left.getByRole("checkbox", { name: "全选本页可传输文件" }).check();
+  await button("上传所选").click();
+  await answer("slow");
+  await button("开始上传").click();
+  await button("暂停后续").waitFor();
+  await page.getByTitle("关闭 文件 · 杭州测试机", { exact: true }).click();
+  const dialog = page.getByRole("dialog");
+  await dialog.getByText(/尚未开始的文件/).waitFor();
+  await dialog.getByRole("button", { name: /关闭/ }).last().click();
+  await files.waitFor({ state: "detached" });
+  await page.evaluate(() => window.releaseUpload());
+  assert.equal((await sent()).length, 1);
+});
+
 test("Linux remote address submits only a directory request and preserves the native upload flow", async t => {
   const page = await createPage(t);
   await page.addInitScript(() => {
@@ -1996,7 +2264,10 @@ test("Linux remote address submits only a directory request and preserves the na
       if (cmd === "manage_hosts" && args.request.op === "list") return { kind: "hosts", hosts: [host] };
       if (cmd === "manage_hosts" && args.request.op === "directory") {
         window.fileRequests.push(args.request);
-        return { kind: "directory", path: args.request.path ?? "/home/ops", entries: [], truncated: false };
+        if (args.request.path === "/missing") return {kind:"error",code:"directory_unavailable"};
+        const rows = ["20.txt","3.txt"].map((name,index)=>({name,kind:"file",bytes:5+index,modified:null}));
+        const entries = args.request.path === "/srv/临时 文件" ? rows : [];
+        return { kind: "directory", path: args.request.path ?? "/home/ops", entries, truncated: false };
       }
       if (cmd === "desktop_transfer") { window.fileRequests.push(args.request); throw "cancelled"; }
       if (!["terminal_input", "close_terminal", "terminal_history"].includes(cmd)) throw new Error(cmd);
@@ -2023,6 +2294,33 @@ test("Linux remote address submits only a directory request and preserves the na
   await files.getByText("已取消操作。").waitFor();
   assert.deepEqual(await page.evaluate(() => window.fileRequests.at(-1)),
     { op: "upload", target, directory: "/srv/临时 文件", drop_token: "ticket" });
+  await input.fill("/missing");
+  await input.press("Enter");
+  await files.getByText(/无法打开.*missing/).waitFor();
+  assert.equal(await input.inputValue(), "/srv/临时 文件");
+  await files.getByTitle("后退").click();
+  await files.getByText("目录为空").waitFor();
+  await files.getByTitle("前进").click();
+  await files.getByRole("button",{name:"按大小排序"}).click();
+  assert.equal(await files.locator(".remote-name").first().innerText(),"3.txt");
+  await files.locator(".remote-entry").filter({hasText:"20.txt"}).click({button:"right"});
+  await page.getByRole("menuitem",{name:"下载并校验…"}).click();
+  const submit = files.getByRole("button",{name:"校验并暂存"});
+  assert(await submit.isDisabled());
+  const checksum = files.getByPlaceholder("填入可信来源提供的 SHA-256");
+  await checksum.fill("ab".repeat(32));
+  assert(await submit.isEnabled());
+  if(process.env.ZT_FILES_SCREENSHOTS)await page.screenshot({path:process.env.ZT_FILES_SCREENSHOTS+"/linux-files.png"});
+  for(const width of [1024,390]){
+    await page.setViewportSize({width,height:630});
+    assert(await files.locator("nav").evaluate(nav =>
+      nav.scrollWidth <= nav.clientWidth && [...nav.querySelectorAll("label")].every(label =>
+        label.clientWidth > 0 && label.scrollWidth <= label.clientWidth)));
+    if(width===390&&process.env.ZT_FILES_SCREENSHOTS)
+      await page.screenshot({path:process.env.ZT_FILES_SCREENSHOTS+"/linux-narrow.png"});
+  }
+  await submit.click();
+  assert.deepEqual(await page.evaluate(()=>window.fileRequests.at(-1)),{op:"download",target,source:"/srv/临时 文件/20.txt",bytes:5,sha256:"ab".repeat(32)});
 });
 
 async function databasePage(t) {
@@ -2050,7 +2348,7 @@ async function databasePage(t) {
     window.opened = [];
     window.released = [];
     let stop, session = 0;
-    window.__TAURI_INTERNALS__={invoke:async(cmd,{request:r,id,target}={})=>{
+    window.__TAURI_INTERNALS__={transformCallback:()=>17,invoke:async(cmd,{request:r,id,target}={})=>{
       if(cmd==="open_terminal")return {id:window.opened.push(target),tag:null};
       if(cmd==="close_terminal")return window.released.push(id);
       if(cmd==="terminal_read"){
@@ -2058,7 +2356,7 @@ async function databasePage(t) {
         ready.add(id);
         return {kind:"ready"};
       }
-      if(cmd==="mac_hosts")return {kind:"hosts",hosts:[{id:"local",revision:"rev",profile:{alias:"开发机",address:"db.example.test"}}]};
+      if(cmd==="mac_hosts")return {kind:"hosts",hosts:[{id:"local",revision:"rev",profile:{alias:"开发机",address:"db.example.test",login:"dev"}}]};
       if(cmd==="manuals" && r.op==="list")return [];
       if(cmd!=="database_request")return;
       window.calls.push(r);
@@ -2105,6 +2403,217 @@ async function databasePage(t) {
   await page.locator(".live-footer").getByText("已连接").waitFor();
   return page;
 }
+
+async function connectionPage(t) {
+  const page = await databasePage(t);
+  await page.evaluate(() => {
+    const profile = {
+      name: "订单服务",
+      engine: "postgres",
+      user: "reader",
+      database: "app",
+      host: "pg.example.test",
+      port: 5432,
+      tls: true,
+      tunnel: null,
+      environment: "production",
+    };
+    window.savedDatabases = [
+      { id: "prod", profile },
+      {
+        id: "test",
+        profile: {
+          ...profile,
+          name: "订单联调",
+          host: "stage.example.test",
+          environment: "test",
+          tls: false,
+          tunnel: { host_id: "local", revision: "rev" },
+        },
+      },
+      {
+        id: "dev",
+        profile: {
+          ...profile,
+          name: "库存分析",
+          host: "dev.example.test",
+          engine: "mysql",
+          user: "operator",
+          port: 3306,
+          environment: "development",
+        },
+      },
+      {
+        id: "old",
+        profile: {
+          ...profile,
+          name: "数据归档",
+          host: "127.0.0.1",
+          tls: false,
+          tunnel: { host_id: "local", revision: "old" },
+          environment: undefined,
+        },
+      },
+    ];
+    const native = window.__TAURI_INTERNALS__.invoke;
+    window.attempts = [];
+    let ticket = 0,
+      typed,
+      cancel;
+    window.__TAURI_INTERNALS__.invoke = async (cmd, arg) => {
+      if (cmd === "database_request") {
+        const { request: r, attempt } = arg;
+        window.attempts.push({ r, attempt });
+        if (r.op === "cancel_connect") return cancel?.(r.attempt);
+        if (r.op === "test") {
+          arg.progress.onmessage("login");
+          if (window.delayTest)
+            return new Promise((resolve, reject) => {
+              cancel = (id) =>
+                id === attempt &&
+                (window.lateTest
+                  ? resolve({ ticket: "late", version: "17.1", elapsed_ms: 55, objects: 2 })
+                  : reject("已取消连接。"));
+            });
+          typed = r.source.profile;
+          return {
+            ticket: typed ? "pass-" + ++ticket : null,
+            version: "17.2",
+            objects: 5,
+            more: false,
+            elapsed_ms: 42,
+          };
+        }
+        if (r.op === "enter") return native(cmd, { request: { op: "connect", profile: typed } });
+      }
+      return native(cmd, arg);
+    };
+  });
+  await page.getByTitle("新建标签", { exact: true }).click();
+  await page.getByRole("button", { name: "数据库管理", exact: true }).click();
+  await page.getByText("库存分析", { exact: true }).waitFor();
+  return page;
+}
+
+test("database edits test the selected profile, release stale logins and enter with an opaque ticket", async (t) => {
+  const page = await connectionPage(t);
+  const button = (name) => page.getByRole("button", { name, exact: true });
+  const item = (name) => page.getByRole("menuitem", { name, exact: true });
+  const search = page.getByLabel("搜索连接");
+  const draft = page.getByLabel("连接名称", {exact:true});
+  await draft.fill("另一个数据库草稿");
+  await search.fill("开发机 reader");
+  assert.deepEqual(await page.locator(".db-profile strong").allTextContents(), ["订单联调"]);
+  await search.fill("生产 reader");
+  assert.equal(await page.locator(".db-profile").count(), 1);
+  await button("连接 订单服务").click({ button: "right" });
+  await item("测试连接").click();
+  await button("打开此连接").waitFor();
+  assert.deepEqual(await page.evaluate(() => window.attempts.at(-1).r), {
+    op: "test",
+    source: { kind: "saved", key: "prod" },
+  });
+  assert.equal(await draft.count(),0);
+  assert.equal(await page.locator(".db-setup .primary").count(),1);
+  assert.match(await page.locator(".db-target").innerText(), /reader@pg\.example\.test:5432/);
+  await button("重新测试").click();
+  await button("打开此连接").waitFor();
+  assert.deepEqual(await page.evaluate(() => window.attempts.at(-1).r.source),{kind:"saved",key:"prod"});
+  if (process.env.ZT_DB_SCREENSHOTS)
+    await page.screenshot({path: process.env.ZT_DB_SCREENSHOTS+"/saved-test.png", animations:"disabled"});
+  await button("返回表单").click();
+  assert.equal(await draft.inputValue(),"另一个数据库草稿");
+  await search.press("Escape");
+  await button("订单服务 连接操作").click();
+  await item("编辑连接").click();
+  assert.equal(await page.getByRole("combobox",{name:"环境",exact:true}).inputValue(), "production");
+  const port = page.getByLabel("端口", { exact: true });
+  await port.fill("5454");
+  await button("测试连接").click();
+  await page.getByText(/测试成功 · PostgreSQL 17.2/).waitFor();
+  const { r, attempt } = await page.evaluate(() => window.attempts.at(-1));
+  assert.match(attempt, /^[a-f0-9]{32}$/);
+  assert.equal(r.source.replace, "prod");
+  assert.equal(r.source.profile.port, 5454);
+  assert(!("save" in r));
+  if (process.env.ZT_DB_SCREENSHOTS)
+    await page.screenshot({ path: process.env.ZT_DB_SCREENSHOTS + "/tested.png", animations: "disabled" });
+  await page.getByLabel("用户名").fill("reader2");
+  assert.equal(await page.locator(".db-test-ok").count(), 0);
+  assert.deepEqual(await page.evaluate(() => window.attempts.at(-1).r), { op: "release", ticket: "pass-1" });
+  await button("测试连接").click();
+  await page.getByText(/测试成功/).waitFor();
+  await button("连接数据库").click();
+  await page.locator(".db-live .db-env.production").getByText("生产").waitFor();
+  assert.deepEqual(await page.evaluate(() => window.attempts.find(({ r }) => r.op === "enter").r), {
+    op: "enter",
+    ticket: "pass-2",
+    save: true,
+  });
+  assert.equal(
+    await page.evaluate(() => window.attempts.some(({ r }) => r.op === "release" && r.ticket === "pass-2")),
+    false,
+  );
+});
+
+test("database paste and cancel keep credentials out of IPC, preserve edits and ignore a late probe", async (t) => {
+  const page = await connectionPage(t);
+  const button = (name) => page.getByRole("button", { name, exact: true });
+  const host = page.getByLabel("服务器地址");
+  const paste = async (value) =>
+    host.evaluate((node, value) => {
+      const data = new DataTransfer();
+      data.setData("text/plain", value);
+      node.dispatchEvent(
+        new ClipboardEvent("paste", { clipboardData: data, bubbles: true, cancelable: true }),
+      );
+    }, value);
+  await paste("mysql://u:sample-private@db.example.test/a");
+  await page
+    .getByRole("alert")
+    .getByText(/请移除连接串/)
+    .waitFor();
+  assert.equal(await host.inputValue(), "127.0.0.1");
+  await page.getByLabel("TLS 设置").selectOption("off");
+  await paste("postgresql://dev@db.example.test:5442/app");
+  await page.getByText(/已填入连接信息/).waitFor();
+  assert.equal(await page.getByLabel("TLS 设置").inputValue(), "verify");
+  assert.equal(await host.inputValue(), "db.example.test");
+  assert.equal(await page.getByLabel("端口", { exact: true }).inputValue(), "5442");
+  assert.equal(await page.getByLabel("用户名").inputValue(), "dev");
+  await page.evaluate(() => {
+    window.delayTest = true;
+  });
+  for (const late of [false, true]) {
+    await page.evaluate((late) => {
+      window.lateTest = late;
+    }, late);
+    await button("测试连接").click();
+    assert(await host.isDisabled());
+    await page.getByText("连接数据库并验证身份",{exact:true}).waitFor();
+    await button("取消连接").click();
+    await page.getByText("已取消连接。").waitFor();
+    assert.equal(await page.locator(".db-test-ok").count(), 0);
+    assert.equal(await host.inputValue(), "db.example.test");
+  }
+  assert.equal(await page.evaluate(() => JSON.stringify(window.attempts).includes("sample-private")), false);
+  assert.deepEqual(await page.evaluate(() => window.attempts.at(-1).r), { op: "release", ticket: "late" });
+  await page.setViewportSize({ width: 470, height: 695 });
+  await button("已保存").click();
+  if (process.env.ZT_DB_SCREENSHOTS)
+    await page.screenshot({
+      path: process.env.ZT_DB_SCREENSHOTS + "/saved-compact.png",
+      animations: "disabled",
+    });
+  await button("数据归档 连接操作").click();
+  await page.getByRole("menuitem", { name: "复制为新连接" }).click();
+  await page.getByText(/原 SSH 主机已变更/).waitFor();
+  assert(await button("连接数据库").isDisabled());
+  await page.getByLabel("连接方式").selectOption("local");
+  assert(await button("连接数据库").isEnabled());
+  assert(!(await page.getByRole("checkbox").isChecked()));
+  assert(await page.locator(".db-setup").evaluate((e) => e.scrollWidth <= e.clientWidth + 1));
+});
 
 test("database TLS errors keep verification on and offer CA or an explicit SSH route", async (t) => {
   const page = await databasePage(t);
@@ -2231,6 +2740,7 @@ test("live database connects in the desktop, reviews row edits, runs SQL and sco
   await page.setViewportSize({width:540,height:580});
   await page.locator(".db-live.compact").waitFor();
   const identity = page.getByRole("group", { name: "当前数据库连接" });
+  await identity.getByText("SSH · 开发机", {exact:true}).waitFor();
   for (const value of ["订单服务", "app", "public.orders", "operator@127.0.0.1:5432"]) {
     await identity.getByText(value, { exact: true }).waitFor();
   }

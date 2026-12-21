@@ -75,6 +75,16 @@ fn tls_hint(error: &sqlx::Error) -> Option<&'static str> {
 
 fn db_error(err: sqlx::Error) -> String {
     if let sqlx::Error::Database(e) = err {
+        if let Some(my) = e.try_downcast_ref::<sqlx::mysql::MySqlDatabaseError>() {
+            match my.number() {
+                1049 => return "数据库不存在，请检查库名或留空后重试。".into(),
+                1044 => return "当前账号没有访问该库的权限，请核对库名与授权。".into(),
+                1045 => return "认证失败，请核对账号、密码和来源地址授权。".into(),
+                1130 => return "数据库未授权当前来源地址，请核对来源地址授权。".into(),
+                1040 => return "数据库连接数已满，请稍后重试。".into(),
+                _ => (),
+            }
+        }
         let code = e.code().unwrap_or_default();
         let hint = match code.as_ref() {
             "28P01" | "28000" => "认证失败，请检查账号、密码和来源地址授权",
@@ -105,6 +115,19 @@ fn db_error(err: sqlx::Error) -> String {
     }
     if let Some(hint) = tls_hint(&err) {
         return hint.into();
+    }
+    if let sqlx::Error::Io(ref io) = err {
+        use std::io::ErrorKind;
+        match io.kind() {
+            ErrorKind::ConnectionRefused => {
+                return "目标端口拒绝连接，请核对端口和数据库监听地址。".into();
+            }
+            ErrorKind::TimedOut => return "连接超时，请检查网络、端口与来源 IP 白名单。".into(),
+            ErrorKind::NetworkUnreachable | ErrorKind::HostUnreachable => {
+                return "无法到达数据库，请检查网络或 SSH 隧道。".into();
+            }
+            _ => (),
+        }
     }
     "无法连接数据库或读取结果，请检查地址、端口、白名单与 TLS。若执行了写入，请先核对结果。".into()
 }
@@ -211,6 +234,26 @@ impl Db {
             .await
             .map_err(|_| "数据库连接超时，请检查网络和端口。")?
             .map_err(db_error)
+    }
+    pub async fn server_version(&mut self) -> Result<String> {
+        let sql = if self.engine().pg() {
+            "SHOW server_version"
+        } else {
+            "SELECT VERSION()"
+        };
+        let result = self.rows(sql, 1).await?;
+        let version = result
+            .rows
+            .first()
+            .and_then(|r| r.first())
+            .and_then(Option::as_deref)
+            .ok_or("没有收到数据库版本信息。")?;
+        // Do not relay arbitrary server banners or OS build details.
+        Ok(version
+            .chars()
+            .take(24)
+            .take_while(|c| c.is_ascii_digit() || *c == '.')
+            .collect())
     }
     pub fn engine(&self) -> Engine {
         match self {

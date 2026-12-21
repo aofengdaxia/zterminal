@@ -5,7 +5,7 @@ use super::{
 use crate::{file_drop::Drops, packaged};
 use files::{
     jobs::{Job, Jobs, Summary},
-    local::{Browser, Listing},
+    local::{Browser, Listing, uploads::Prepared},
     operations::{self, Action, Preview},
 };
 use serde::{Deserialize, Serialize};
@@ -199,9 +199,13 @@ pub async fn mac_open_files(
     window: WebviewWindow,
     state: State<'_, Files>,
     target: Target,
+    progress: Channel<ConnectStage>,
 ) -> Result<String> {
     packaged(&window)?;
-    let connection = connect(&window, &target, true, |_| {}).await?;
+    let connection = connect(&window, &target, true, |stage| {
+        let _ = progress.send(stage);
+    })
+    .await?;
     store::open(&window)?.record(&target)?;
     let id = store::id()?;
     let local = Browser::new(
@@ -307,7 +311,80 @@ pub async fn mac_local_files(
 
 #[derive(Deserialize)]
 #[serde(tag = "op", rename_all = "snake_case", deny_unknown_fields)]
+pub enum UploadSources {
+    Prepare {
+        directory: String,
+        drop_token: Option<String>,
+    },
+    Discard {
+        batch: String,
+    },
+}
+
+#[tauri::command]
+pub async fn mac_upload_sources(
+    window: WebviewWindow,
+    state: State<'_, Files>,
+    drops: State<'_, Drops>,
+    id: String,
+    request: UploadSources,
+) -> Result<Option<Prepared>> {
+    packaged(&window)?;
+    let session = state.get(&id)?;
+    let (directory, drop_token) = match request {
+        UploadSources::Discard { batch } => {
+            session
+                .local
+                .lock()
+                .map_err(|_| "session_closed")?
+                .discard_uploads(&batch);
+            return Ok(None);
+        }
+        UploadSources::Prepare {
+            directory,
+            drop_token,
+        } => (directory, drop_token),
+    };
+    files::validate(&directory, None)?;
+    let details = store::open(&window)?
+        .record(&session.target)?
+        .host
+        .profile
+        .description();
+    let paths = match drop_token {
+        Some(token) => drops.take_many(&token)?,
+        None => {
+            let note = format!(
+                "{details}\n上传到 {directory}。可选 1 至 96 个文件，单个不超过 1 GiB，不覆盖已有文件。"
+            );
+            native::choose_uploads(&window, note).await?
+        }
+    };
+    state.get(&id)?;
+    store::open(&window)?.record(&session.target)?;
+    tauri::async_runtime::spawn_blocking(move || {
+        session
+            .local
+            .lock()
+            .map_err(|_| "session_closed")?
+            .prepare(directory, paths)
+            .map(Some)
+    })
+    .await
+    .map_err(|_| "invalid_local_file")?
+}
+
+#[derive(Deserialize)]
+#[serde(tag = "op", rename_all = "snake_case", deny_unknown_fields)]
 pub enum Transfer {
+    CreateLocal {
+        folder: String,
+        name: String,
+    },
+    CreateRemote {
+        directory: String,
+        name: String,
+    },
     Upload {
         directory: String,
         token: Option<String>,
@@ -383,6 +460,21 @@ async fn sftp(connection: &Connection) -> Result<russh_sftp::client::SftpSession
     Ok(sftp)
 }
 
+// A very fast failure can reach the webview before its first progress
+// event. Return the accepted task id with the error so conflict actions
+// always use the correct task, even when no progress has been rendered.
+#[derive(Serialize)]
+#[serde(untagged)]
+pub enum TransferFailure {
+    Before(&'static str),
+    Task { task: String, code: &'static str },
+}
+impl From<&'static str> for TransferFailure {
+    fn from(code: &'static str) -> Self {
+        Self::Before(code)
+    }
+}
+
 #[tauri::command]
 pub async fn mac_transfer(
     window: WebviewWindow,
@@ -391,10 +483,9 @@ pub async fn mac_transfer(
     id: String,
     request: Transfer,
     progress: Channel<TransferProgress>,
-) -> Result<()> {
+) -> std::result::Result<(), TransferFailure> {
     packaged(&window)?;
     let session = state.get(&id)?;
-    let connection = session.connection.try_lock().map_err(|_| "login_busy")?;
     let host = store::open(&window)?.record(&session.target)?.host.clone();
     let details = host.profile.description();
     let browser = || session.local.lock().map_err(|_| "session_closed");
@@ -409,6 +500,29 @@ pub async fn mac_transfer(
         Remote(String, DirectoryEntry, Action),
     }
     let work = match request {
+        Transfer::CreateLocal { folder, name } => {
+            check()?;
+            let local = session.clone();
+            return tauri::async_runtime::spawn_blocking(move || {
+                local
+                    .local
+                    .lock()
+                    .map_err(|_| "session_closed")?
+                    .create_folder(&folder, &name)
+            })
+            .await
+            .map_err(|_| "directory_change_failed")?
+            .map_err(Into::into);
+        }
+        Transfer::CreateRemote { directory, name } => {
+            operations::child(&directory, &name)?;
+            let connection = session.connection.try_lock().map_err(|_| "login_busy")?;
+            let client = sftp(&connection).await?;
+            check()?;
+            return operations::create_folder(&client, &directory, &name)
+                .await
+                .map_err(Into::into);
+        }
         Transfer::Local { token, action } => {
             let item = browser()?.item(&token)?;
             if matches!(action, Action::Delete {}) {
@@ -422,7 +536,8 @@ pub async fn mac_transfer(
                 Action::Delete {} => item.change(None),
             })
             .await
-            .map_err(|_| "file_unavailable")?;
+            .map_err(|_| "file_unavailable")?
+            .map_err(Into::into);
         }
         Transfer::Remote {
             directory,
@@ -442,7 +557,7 @@ pub async fn mac_transfer(
         } => {
             files::validate(&directory, None)?;
             let path = match (token, drop_token) {
-                (Some(key), None) => browser()?.item(&key)?.file()?.to_owned(),
+                (Some(key), None) => browser()?.upload_source(&key, &directory)?,
                 (None, Some(key)) => drops.take(&key)?,
                 (None, None) => {
                     native::choose(
@@ -454,7 +569,7 @@ pub async fn mac_transfer(
                     )
                     .await?
                 }
-                _ => return Err("invalid_local_file"),
+                _ => return Err("invalid_local_file".into()),
             };
             browser()?.allowed(&path.canonicalize().map_err(|_| "invalid_local_file")?)?;
             Work::Upload(directory, path)
@@ -480,6 +595,7 @@ pub async fn mac_transfer(
         }
     };
     check()?;
+    let connection = session.connection.try_lock().map_err(|_| "login_busy")?;
     let mut job = match work {
         Work::Upload(directory, path) => Job::new(&host, true, &directory, path, None)?,
         Work::Download(source, bytes, dir) => Job::new(&host, false, &source, dir, Some(bytes))?,
@@ -531,6 +647,7 @@ pub async fn mac_transfer(
     }
     .await;
     jobs.finish(&base, &task, result)
+        .map_err(|code| TransferFailure::Task { task, code })
 }
 
 #[derive(Deserialize)]
@@ -629,6 +746,15 @@ pub(crate) async fn database_tunnel(
     )
     .await?;
     super::forward_database(connection, host, port).await
+}
+
+pub(crate) fn database_host_label(window: &WebviewWindow, target: &Target) -> Result<String> {
+    let catalog = store::open(window)?;
+    let p = &catalog.record(target)?.host.profile;
+    Ok(format!(
+        "{} （{}@{} · 端口 {}）",
+        p.alias, p.login, p.address, p.port
+    ))
 }
 
 pub(crate) fn database_target_current(window: &WebviewWindow, target: &Target) -> Result<()> {

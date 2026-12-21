@@ -40,7 +40,11 @@ async fn dialog(
                 (accept, ResponseType::Accept),
             ],
         );
-        dialog.set_default_response(ResponseType::Cancel);
+        dialog.set_default_response(if password {
+            ResponseType::Accept
+        } else {
+            ResponseType::Cancel
+        });
         let area = dialog.content_area();
         area.set_border_width(18);
         area.set_spacing(10);
@@ -51,11 +55,15 @@ async fn dialog(
         let field = gtk::Entry::new();
         if password {
             field.set_visibility(false);
+            field.set_activates_default(true);
             field.set_input_purpose(gtk::InputPurpose::Password);
             field.set_placeholder_text(Some("数据库密码"));
             area.add(&field);
         }
         dialog.show_all();
+        if password {
+            field.grab_focus();
+        }
         let accepted = dialog.run() == ResponseType::Accept;
         let value = Zeroizing::new(field.text().to_string());
         field.set_text("");
@@ -70,29 +78,55 @@ async fn dialog(
     crate::packaged(window)?;
     answer.map_err(translate)
 }
-pub async fn password(window: &WebviewWindow, profile: &Profile, save: bool) -> Result<String> {
+// Resolve the route again in the trusted process. A loopback database
+// endpoint can refer to different servers depending on the SSH host.
+pub(super) fn route(_window: &WebviewWindow, profile: &Profile) -> Result<String> {
+    #[cfg(target_os = "macos")]
+    if let Some(ref ssh) = profile.tunnel {
+        let host = crate::terminal::quick::bridge::database_host_label(
+            _window,
+            &zterminal_protocol::terminal::Target {
+                host_id: ssh.host_id.clone(),
+                revision: ssh.revision.clone(),
+            },
+        )
+        .map_err(|_| "SSH 主机已变更或移除，请重新选择隧道。")?;
+        return Ok(format!("SSH 隧道 · {host}"));
+    }
+    Ok(if profile.custom_ca {
+        "校验 TLS 证书及主机名，额外信任所选 CA"
+    } else if profile.tls {
+        "校验 TLS 证书及主机名"
+    } else {
+        "未启用 TLS，仅限可信网络"
+    }
+    .into())
+}
+pub(super) fn saved_description(window: &WebviewWindow, profile: &Profile) -> String {
+    let method = route(window, profile).unwrap_or_else(|_| "SSH 主机已变更或移除".into());
+    format!("{}\n{method}", profile.display())
+}
+
+pub async fn password(
+    window: &WebviewWindow,
+    profile: &Profile,
+    test: bool,
+    storage: &str,
+) -> Result<String> {
     let mut value = dialog(
         window,
-        "连接数据库",
+        if test {
+            "测试数据库连接"
+        } else {
+            "连接数据库"
+        },
         format!(
             "{}\n{}\n{}",
             profile.display(),
-            if profile.tunnel.is_some() {
-                "通过已验证的 SSH 主机连接"
-            } else if profile.custom_ca {
-                "校验 TLS 证书及主机名，额外信任所选 CA"
-            } else if profile.tls {
-                "校验 TLS 证书及主机名"
-            } else {
-                "未启用 TLS，仅限可信网络"
-            },
-            if save {
-                "保存连接、密码及所选 CA 到本机加密目录"
-            } else {
-                "仅本次使用密码"
-            }
+            route(window, profile)?,
+            storage
         ),
-        "连接",
+        if test { "测试" } else { "连接" },
         true,
     )
     .await?;

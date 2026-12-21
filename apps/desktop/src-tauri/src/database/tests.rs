@@ -7,6 +7,7 @@ fn fixture(engine: Engine) -> (Profile, Credentials) {
     );
     let port = if engine.pg() { "pg-port" } else { "my-port" };
     let profile = Profile {
+        environment: None,
         name: "测试".into(),
         engine,
         host: "127.0.0.1".into(),
@@ -71,6 +72,33 @@ async fn verified(profile: &Profile, password: &Credentials) -> (Profile, Creden
         .expect("SAN covers only 127.0.0.1");
     assert!(error.contains("服务器地址不匹配"), "{error}");
     let mut db = Db::open(&secure, &credentials).await.unwrap();
+    let version = db.server_version().await.unwrap();
+    assert!(version.starts_with(if profile.engine.pg() { "17." } else { "8.4." }));
+    let mut missing = secure.clone();
+    missing.database = "zt_missing_connection_test".into();
+    let failure = Db::open(&missing, &credentials)
+        .await
+        .err()
+        .expect("reject unknown database");
+    assert!(failure.contains("数据库不存在"), "{failure}");
+    if !secure.engine.pg() {
+        missing.database = "zt_forbidden".into();
+        let failure = Db::open(&missing, &credentials)
+            .await
+            .err()
+            .expect("reject unauthorized database");
+        assert!(failure.contains("没有访问该库的权限"), "{failure}");
+    }
+    let mut wrong = credentials.clone();
+    wrong.password = profiles::id().unwrap();
+    let failure = Db::open(&secure, &wrong)
+        .await
+        .err()
+        .expect("reject wrong password");
+    assert!(
+        failure.contains("认证失败") && !failure.contains(&wrong.password),
+        "{failure}"
+    );
     let sql = if profile.engine.pg() {
         "SELECT ssl::text FROM pg_stat_ssl WHERE pid = pg_backend_pid()"
     } else {
@@ -89,7 +117,12 @@ async fn verified(profile: &Profile, password: &Credentials) -> (Profile, Creden
 #[tokio::test]
 #[ignore = "requires disposable MySQL 8 and PostgreSQL 17 databases"]
 async fn real_databases() {
-    for engine in [Engine::Postgres, Engine::Mysql] {
+    let engine = match std::env::var("ZT_DB_ENGINE").as_deref() {
+        Ok("pg") => Engine::Postgres,
+        Ok("my") => Engine::Mysql,
+        _ => panic!("use tests/desktop-databases.sh"),
+    };
+    {
         let (profile, pass) = fixture(engine);
         println!("Testing {engine:?}");
         let (secure, credentials) = verified(&profile, &pass).await;
@@ -535,8 +568,9 @@ async fn table_actions(db: &mut Db, table: &Table, secure: &Profile, auth: &Cred
     db.execute("DROP TABLE zt_renamed").await.unwrap();
 }
 
-fn sample_profile() -> Profile {
+pub(super) fn sample_profile() -> Profile {
     Profile {
+        environment: None,
         engine: Engine::Postgres,
         host: "localhost".into(),
         name: "测试连接".into(),
@@ -685,6 +719,10 @@ fn saved_login_is_native_and_missing_key_preserves_ciphertext() {
 fn reject_invalid_endpoints_and_webview_secrets() {
     let mut p = sample_profile();
     assert!(p.validate().is_ok());
+    assert!(json!(p).get("environment").is_none());
+    p.environment = Some(profiles::Environment::Production);
+    assert!(p.display().starts_with("【生产】"));
+    assert_eq!(json!(p)["environment"], "production");
     for db in ["", "-f", "dbname=x", "postgres://other", "dev\nprod"] {
         p.database = db.into();
         assert!(p.validate().is_err());
@@ -698,6 +736,13 @@ fn reject_invalid_endpoints_and_webview_secrets() {
     assert!(serde_json::from_value::<Request>(request.clone()).is_ok());
     request["profile"]["password"] = json!("not-allowed");
     assert!(serde_json::from_value::<Request>(request).is_err());
+    for request in [
+        json!({"op":"test","source":{"kind":"saved","key":"a","profile":sample_profile()}}),
+        json!({"op":"enter","ticket":"test","profile":sample_profile(),"save":true}),
+        json!({"op":"test","source":{"kind":"draft","profile":sample_profile(),"password":"x"}}),
+    ] {
+        assert!(serde_json::from_value::<Request>(request).is_err());
+    }
     let write = json!({"kind":"sql","text":"DELETE FROM example","write":true});
     assert!(serde_json::from_value::<Job>(write).unwrap().writes());
     let job = json!({"kind":"apply","table":{"schema":"public","name":"orders"},

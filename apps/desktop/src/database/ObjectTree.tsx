@@ -167,7 +167,7 @@ export function ObjectTree({
         </button>
       </div>
       <div className="db-server-info" {...db.popup}>
-        <span>
+        <span className={!profile.tunnel && !profile.tls ? "db-plaintext" : undefined}>
           {engines[profile.engine]} ·{" "}
           {profile.tunnel
             ? "SSH 隧道"

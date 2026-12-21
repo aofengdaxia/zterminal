@@ -102,6 +102,24 @@ impl Preview {
     }
 }
 
+pub async fn create_folder(sftp: &SftpSession, directory: &str, name: &str) -> Result<()> {
+    let dest = child(directory, name)?;
+    if !sftp
+        .symlink_metadata(directory)
+        .await
+        .map_err(|_| "directory_unavailable")?
+        .is_dir()
+        || sftp.canonicalize(directory).await.map_err(|_| IO)? != directory
+    {
+        return Err(UNSAFE);
+    }
+    absent(sftp, &dest).await?;
+    sftp.create_dir(dest).await.map_err(|err| match err {
+        russh_sftp::client::error::Error::Status(_) => "directory_change_failed",
+        _ => "change_unknown",
+    })
+}
+
 pub async fn remote(
     sftp: &SftpSession,
     directory: &str,

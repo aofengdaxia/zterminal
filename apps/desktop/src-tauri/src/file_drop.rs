@@ -21,26 +21,36 @@ pub enum Notice {
         x: f64,
         y: f64,
         token: Option<String>,
+        count: usize,
     },
 }
 
+pub(crate) const MAX_UPLOADS: usize = 96;
+
 struct Pending {
     token: String,
-    path: PathBuf,
+    paths: Vec<PathBuf>,
     created: Instant,
 }
 
 impl Pending {
     fn new(paths: &[PathBuf]) -> Option<Self> {
-        let [path] = paths else { return None };
-        if !path.is_absolute() {
+        let limit = if cfg!(target_os = "macos") {
+            MAX_UPLOADS
+        } else {
+            1
+        };
+        Self::with_limit(paths, limit)
+    }
+    fn with_limit(paths: &[PathBuf], limit: usize) -> Option<Self> {
+        if paths.is_empty() || paths.len() > limit || paths.iter().any(|p| !p.is_absolute()) {
             return None;
         }
         let mut random = [0; 16];
         SystemRandom::new().fill(&mut random).ok()?;
         Some(Self {
             token: format!("{:032x}", u128::from_be_bytes(random)),
-            path: path.clone(),
+            paths: paths.to_vec(),
             created: Instant::now(),
         })
     }
@@ -85,6 +95,7 @@ impl Drops {
                     x: position.x,
                     y: position.y,
                     token: pending.as_ref().map(|drop| drop.token.clone()),
+                    count: paths.len(),
                 }
             }
             _ => return,
@@ -92,13 +103,18 @@ impl Drops {
         let _ = channel.send(notice);
     }
     pub(super) fn take(&self, token: &str) -> Result<PathBuf, &'static str> {
-        self.pending
-            .lock()
-            .ok()
-            .and_then(|mut slot| slot.take())
-            .filter(|drop| drop.matches(token))
-            .map(|drop| drop.path)
-            .ok_or("drop_expired")
+        let mut paths = self.take_many(token)?;
+        if paths.len() != 1 {
+            return Err("invalid_local_file");
+        }
+        paths.pop().ok_or("drop_expired")
+    }
+    pub(super) fn take_many(&self, token: &str) -> Result<Vec<PathBuf>, &'static str> {
+        let mut slot = self.pending.lock().map_err(|_| "drop_expired")?;
+        if !slot.as_ref().is_some_and(|drop| drop.matches(token)) {
+            return Err("drop_expired");
+        }
+        slot.take().map(|drop| drop.paths).ok_or("drop_expired")
     }
 }
 
@@ -118,8 +134,36 @@ mod tests {
     use super::*;
 
     #[test]
+    fn grouped_drops_are_bounded_single_use_and_not_silently_reduced_to_one() {
+        let paths = vec![PathBuf::from("/fixture/a"), PathBuf::from("/fixture/b")];
+        assert!(Pending::with_limit(&[], MAX_UPLOADS).is_none());
+        assert!(Pending::with_limit(&paths, 1).is_none());
+        assert!(
+            Pending::with_limit(&vec![paths[0].clone(); MAX_UPLOADS + 1], MAX_UPLOADS).is_none()
+        );
+        assert!(
+            Pending::with_limit(&[paths[0].clone(), PathBuf::from("relative")], MAX_UPLOADS)
+                .is_none()
+        );
+        let drops = Drops::default();
+        for single in [true, false] {
+            let item = Pending::with_limit(&paths, MAX_UPLOADS).unwrap();
+            let token = item.token.clone();
+            *drops.pending.lock().unwrap() = Some(item);
+            assert!(drops.take_many("wrong").is_err());
+            if single {
+                assert!(drops.take(&token).is_err())
+            } else {
+                assert_eq!(drops.take_many(&token).unwrap(), paths)
+            }
+            assert!(drops.take_many(&token).is_err());
+        }
+    }
+
+    #[test]
     fn paths_never_cross_the_renderer_boundary_or_survive_token_reuse() {
         let path = std::path::Path::new("/fixture/local.txt").to_path_buf();
+        #[cfg(not(target_os = "macos"))]
         assert!(Pending::new(&[path.clone(), path.clone()]).is_none());
         assert!(Pending::new(&[PathBuf::from("relative")]).is_none());
         let drops = Drops::default();
@@ -129,6 +173,7 @@ mod tests {
             x: 1.,
             y: 2.,
             token: Some(token.clone()),
+            count: 1,
         })
         .unwrap();
         assert!(!data.contains("fixture"));

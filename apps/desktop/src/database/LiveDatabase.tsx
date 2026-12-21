@@ -21,6 +21,7 @@ import { useCloseWarning } from "../CloseGuard";
 import { DataGrid } from "../preview/DataGrid";
 import { SqlEditor } from "../preview/SqlConsole";
 import { ConnectForm } from "./ConnectForm";
+import { endpoint } from "./connectionFields";
 import { Review, TableView, startPage } from "./TableView";
 import {
   closeSession,
@@ -29,7 +30,7 @@ import {
   type Alter,
   type Schema,
   type Catalog,
-  type Connect,
+  environments,
   type Data,
   type Edit,
   type Job,
@@ -52,8 +53,7 @@ export function LiveDatabase() {
       if (id.current) closeSession(id.current);
     };
   }, []);
-  async function connect(action: Connect) {
-    const opened = await request<Session>(action);
+  function connect(opened: Session) {
     if (!active.current) return closeSession(opened.id);
     id.current = opened.id;
     set(opened);
@@ -107,8 +107,17 @@ function Workbench({ session, disconnect }: { session: Session; disconnect: () =
   const schema = data?.schema ?? definition;
   const isView = catalog.relations.find((r) => same(r, table))?.view ?? true;
   const opened = compact ? overlay : !collapsed;
-  const sessionName = profile.user + "@" + profile.host + ":" + profile.port;
-  const target = profile.name + " · " + sessionName + " / " + database;
+  const sessionName = endpoint(profile);
+  const route = session.via ? "SSH · " + session.via : undefined;
+  const env = profile.environment && environments[profile.environment];
+  const target =
+    (env ? "【" + env + "】" : "") +
+    profile.name +
+    " · " +
+    (route ? route + " · " : "") +
+    sessionName +
+    " / " +
+    database;
   const relation = table && mode !== "sql" ? table.schema + "." + table.name : "";
   const destination = relation ? target + " · " + relation : target;
   useCloseWarning(
@@ -428,6 +437,7 @@ function Workbench({ session, disconnect }: { session: Session; disconnect: () =
           </button>
           <div className="db-identity" aria-label="当前数据库连接" role="group" title={destination}>
             <div>
+              {env && <em className={"db-env " + profile.environment}>{env}</em>}
               <strong title={profile.name}>{profile.name}</strong>
               <ChevronRight />
               <b title={database}>{database}</b>
@@ -438,7 +448,11 @@ function Workbench({ session, disconnect }: { session: Session; disconnect: () =
                 </>
               )}
             </div>
-            <small title={sessionName}>{sessionName}</small>
+            <small title={target}>
+              <span>{sessionName}</span>
+              {route && <em className="db-via">{route}</em>}
+              {!profile.tunnel && !profile.tls && <em className="db-plaintext">未加密</em>}
+            </small>
           </div>
           <div className="db-modes">
             <button aria-pressed={mode === "data"} disabled={locked} onClick={() => view("data")}>

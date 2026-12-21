@@ -6,28 +6,42 @@
   font-size: 13px;
   color: var(--sub);
 }
-.linux-files :is(header, nav, form, footer), .file-actions {
+.linux-files :is(header, nav, form, footer),
+.file-actions {
   display: flex;
   align-items: center;
   gap: 10px;
   padding: 10px 18px;
   border-bottom: 1px solid var(--stroke);
 }
-.linux-files strong { color: var(--green); font-family: var(--mono); }
-.linux-files :is(button, input), .file-actions button {
+.linux-files strong {
+  color: var(--green);
+  font-family: var(--mono);
+}
+.linux-files :is(button, input),
+.file-actions button {
   border-radius: 6px;
   font-size: 12px;
   padding: 6px 8px;
   flex-shrink: 0;
 }
-.linux-files svg, .file-actions svg { width: 15px; height: 15px; flex-shrink: 0; }
-.linux-files :is(header span, code), .remote-name span {
+.linux-files svg,
+.file-actions svg {
+  width: 15px;
+  height: 15px;
+  flex-shrink: 0;
+}
+.linux-files :is(header span, code),
+.remote-name span {
   flex: 1;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
 }
-.linux-files nav, .linux-files footer { background: var(--surface); }
+.linux-files nav,
+.linux-files footer {
+  background: var(--surface);
+}
 .linux-files nav label {
   display: flex;
   align-items: center;
@@ -37,10 +51,22 @@
   border-radius: 6px;
   min-width: 0;
 }
-.linux-files input { width: 100%; font-family: var(--mono); }
-.linux-files form label { flex: 1; overflow-wrap: anywhere; }
-.linux-files form input { background: var(--raised); margin-top: 6px; }
-.remote-table { overflow: auto; flex: 1; }
+.linux-files input {
+  width: 100%;
+  font-family: var(--mono);
+}
+.linux-files form label {
+  flex: 1;
+  overflow-wrap: anywhere;
+}
+.linux-files form input {
+  background: var(--raised);
+  margin-top: 6px;
+}
+.remote-table {
+  overflow: auto;
+  flex: 1;
+}
 .remote-entry {
   display: grid;
   align-items: center;
@@ -50,7 +76,9 @@
   border-bottom: 1px solid var(--soft);
   font-size: 12px;
 }
-.remote-entry:hover { background: var(--surface); }
+.remote-entry:hover {
+  background: var(--surface);
+}
 .remote-entry.headings {
   position: sticky;
   top: 0;
@@ -59,28 +87,76 @@
   min-height: 34px;
   color: var(--mute);
 }
-.remote-entry .remote-name { text-align: left; padding-left: 0; font-size: 13px; justify-content: flex-start; color: var(--text); }
-.remote-name:not(:disabled) svg { color: var(--accent); }
-.remote-name:disabled { opacity: 1; cursor: default; }
-.linux-files p { margin: 14px 18px; }
-.linux-files [role=alert] { color: var(--red); }
-.linux-files footer { flex-wrap: wrap; border-top: 1px solid var(--stroke); font-size: 12px; }
-.linux-files footer > button { margin-left: auto; color: var(--accent); }
-.file-actions { padding: 0; border: none; flex-wrap: wrap; }
+.remote-entry .remote-name {
+  text-align: left;
+  padding-left: 0;
+  font-size: 13px;
+  justify-content: flex-start;
+  color: var(--text);
+}
+.remote-name:not(:disabled) svg {
+  color: var(--accent);
+}
+.remote-name:disabled {
+  opacity: 1;
+  cursor: default;
+}
+.linux-files p {
+  margin: 14px 18px;
+}
+.linux-files [role="alert"] {
+  color: var(--red);
+}
+.linux-files footer {
+  flex-wrap: wrap;
+  border-top: 1px solid var(--stroke);
+  font-size: 12px;
+}
+.linux-files footer > button {
+  margin-left: auto;
+  color: var(--accent);
+}
+.file-actions {
+  padding: 0;
+  border: none;
+  flex-wrap: wrap;
+}
 @container (max-width: 610px) {
-  .remote-entry { grid-template-columns: minmax(0, 1fr) 76px 68px; padding-inline: 10px; }
-  .remote-entry > :nth-child(3) { display: none; }
-  .linux-files :is(header, nav, form, footer) { padding: 7px 10px; gap: 5px; }
-  .linux-files form { flex-wrap: wrap; }
-  .linux-files form label { flex-basis: 100%; }
-  .linux-files nav label { flex-basis: 100px; }
+  .remote-entry {
+    grid-template-columns: minmax(0, 1fr) 76px 68px;
+    padding-inline: 10px;
+  }
+  .remote-entry > :nth-child(3),
+  .linux-files .headings button.file-sort:nth-child(3) {
+    display: none;
+  }
+  .linux-files :is(header, nav, form, footer) {
+    padding: 7px 10px;
+    gap: 5px;
+  }
+  .linux-files form {
+    flex-wrap: wrap;
+  }
+  .linux-files form label {
+    flex-basis: 100%;
+  }
+  .linux-files nav label {
+    flex-basis: 100px;
+  }
 }
-@container (max-width: 400px) {
-  .linux-files nav label { display: none; }
+.linux-files {
+  position: relative;
 }
-.linux-files { position: relative; }
-.remote-pages { display: flex; align-items: center; gap: 4px; }
-.linux-files progress { width: 128px; height: 6px; accent-color: var(--accent); }
+.remote-pages {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+}
+.linux-files progress {
+  width: 128px;
+  height: 6px;
+  accent-color: var(--accent);
+}
 .file-drop {
   position: absolute;
   z-index: 2;
@@ -95,10 +171,18 @@
   align-items: center;
   pointer-events: none;
 }
-.file-drop svg { width: 24px; height: 24px; color: var(--accent); }
-.linux-files .file-drop code { flex: 0 1 auto; max-width: 90%; }
+.file-drop svg {
+  width: 24px;
+  height: 24px;
+  color: var(--accent);
+}
+.linux-files .file-drop code {
+  flex: 0 1 auto;
+  max-width: 90%;
+}
 
-.file-address, .linux-files nav label.file-address {
+.file-address,
+.linux-files nav label.file-address {
   flex: 1;
   display: flex;
   align-items: center;
@@ -110,12 +194,93 @@
   border-radius: 6px;
   color: var(--text);
 }
-.file-address:focus-within, .linux-files nav label.file-address:focus-within { border-color: var(--ink); }
-.file-address input, .linux-files .file-address input {
+.file-address:focus-within,
+.linux-files nav label.file-address:focus-within {
+  border-color: var(--ink);
+}
+.file-address input,
+.linux-files .file-address input {
   width: 100%;
   padding: 6px 0;
   font: 12px/18px var(--mono);
   user-select: text;
 }
-.file-address svg { color: var(--mute); }
-.file-address:focus-within svg { color: var(--accent); }
+.file-address svg {
+  color: var(--mute);
+}
+.file-address:focus-within svg {
+  color: var(--accent);
+}
+
+:is(.file-manager, .linux-files) button.file-sort {
+  display: flex;
+  padding: 0;
+  justify-content: flex-start;
+  min-width: 0;
+  gap: 4px;
+  font-size: 11px;
+  color: var(--mute);
+  white-space: nowrap;
+}
+:is(.file-manager, .linux-files) button.file-sort[aria-pressed="true"] {
+  color: var(--sub);
+}
+:is(.file-manager, .linux-files) button.file-sort:hover {
+  color: var(--text);
+  background: transparent;
+}
+:is(.file-manager, .linux-files) button.file-sort svg {
+  width: 12px;
+  height: 12px;
+  flex: none;
+  color: var(--accent);
+}
+.remote-entry.selected {
+  background: var(--wash);
+}
+.linux-files .remote-copy {
+  position: absolute;
+  bottom: 64px;
+  right: 18px;
+  background: var(--raised);
+  border-radius: 5px;
+  padding: 7px 10px;
+  color: var(--green);
+}
+.linux-files nav {
+  gap: 4px;
+  flex-wrap: wrap;
+}
+.linux-files nav label.file-address {
+  min-width: min(122px, 100%);
+}
+.linux-files nav label:has([aria-label="筛选文件"]) {
+  margin-left: 6px;
+}
+.linux-files nav input {
+  flex: 1;
+  min-width: 0;
+}
+.linux-files footer span {
+  overflow-wrap: anywhere;
+  min-width: 0;
+}
+.linux-files .fm-error {
+  font-size: 12px;
+}
+.linux-files .remote-pages span {
+  flex: none;
+}
+@container (max-width:530px) {
+  .linux-files nav button {
+    padding: 5px;
+  }
+  .linux-files nav label:has([aria-label="筛选文件"]) {
+    flex: 1 1 100%;
+    display: flex;
+    margin-left: 0;
+  }
+  .linux-files nav label.file-address {
+    display: flex;
+  }
+}

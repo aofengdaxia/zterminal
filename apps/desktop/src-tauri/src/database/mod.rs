@@ -1,4 +1,5 @@
 //! Native database sessions are scoped to the packaged window, separate from the AI.
+mod connection;
 mod driver;
 mod files;
 
@@ -48,6 +49,20 @@ pub enum Request {
     Connect {
         profile: Profile,
         save: bool,
+        replace: Option<String>,
+    },
+    Test {
+        source: connection::TestSource,
+    },
+    Enter {
+        ticket: String,
+        save: bool,
+    },
+    Release {
+        ticket: String,
+    },
+    CancelConnect {
+        attempt: String,
     },
     Open {
         key: String,
@@ -137,6 +152,7 @@ struct Session {
     result: Mutex<Option<Arc<QueryResult>>>,
     record: Record,
     endpoint: Profile,
+    route: String,
     tunnel: Option<tokio::task::JoinHandle<()>>,
     writable: Mutex<Option<String>>,
     stop: Mutex<Option<oneshot::Sender<()>>>,
@@ -175,14 +191,20 @@ impl Session {
     fn display(&self, database: &str) -> String {
         let mut p = self.record.saved.profile.clone();
         p.database = database.to_owned();
-        p.display()
+        format!("{}\n{}", p.display(), self.route)
     }
-    async fn new(window: &WebviewWindow, record: Record) -> Result<(Self, tables::Catalog)> {
+    async fn new(
+        window: &WebviewWindow,
+        record: Record,
+        test: bool,
+        report: &(impl Fn(connection::Stage) + Sync),
+    ) -> Result<(Self, tables::Catalog, Option<String>)> {
         record.saved.profile.validate()?;
         #[allow(unused_mut)]
         let mut session = Self {
             result: Mutex::default(),
             endpoint: record.saved.profile.clone(),
+            route: native::route(window, &record.saved.profile)?,
             record,
             tunnel: None,
             writable: Mutex::default(),
@@ -191,6 +213,7 @@ impl Session {
         };
         #[cfg(target_os = "macos")]
         if let Some(ssh) = &session.endpoint.tunnel {
+            report(connection::Stage::Tunnel);
             let (port, task) = crate::terminal::quick::bridge::database_tunnel(
                 window,
                 &zterminal_protocol::terminal::Target {
@@ -207,11 +230,21 @@ impl Session {
             session.tunnel = Some(task);
         }
         session.check(window)?;
+        report(connection::Stage::Login);
         let mut db = Db::open(&session.endpoint, &session.record.credentials).await?;
-        let data = timeout(Duration::from_secs(20), tables::catalog(&mut db))
-            .await
-            .map_err(|_| "读取数据库列表超时。")??;
-        Ok((session, data))
+        report(connection::Stage::Catalog);
+        let data = timeout(Duration::from_secs(20), async {
+            let version = if test {
+                Some(db.server_version().await?)
+            } else {
+                None
+            };
+            let catalog = tables::catalog(&mut db).await?;
+            Ok::<_, Error>((catalog, version))
+        })
+        .await
+        .map_err(|_| "读取数据库列表超时。")??;
+        Ok((session, data.0, data.1))
     }
     async fn run(
         &self,
@@ -417,17 +450,21 @@ impl Session {
 const CLOSED: &str = "会话已关闭，请重新连接。";
 const BUSY: &str = "请等待当前数据库操作完成。";
 #[derive(Default)]
-pub struct Sessions(Mutex<HashMap<String, Arc<Session>>>);
+pub struct Sessions {
+    active: Mutex<HashMap<String, Arc<Session>>>,
+    pending: connection::Pending,
+}
 impl Sessions {
     pub fn clear(&self) {
-        if let Ok(mut map) = self.0.lock() {
+        self.pending.clear();
+        if let Ok(mut map) = self.active.lock() {
             for (_, session) in map.drain() {
                 session.stop();
             }
         }
     }
     fn get(&self, id: &str) -> Result<Arc<Session>> {
-        self.0
+        self.active
             .lock()
             .map_err(|_| CLOSED)?
             .get(id)
@@ -441,6 +478,8 @@ pub async fn database_request(
     window: WebviewWindow,
     state: State<'_, Sessions>,
     request: Request,
+    attempt: Option<String>,
+    progress: Option<tauri::ipc::JavaScriptChannelId>,
 ) -> Result<Value> {
     crate::packaged(&window)?;
     let load = || {
@@ -450,43 +489,30 @@ pub async fn database_request(
             .map_err(|_| "无法访问连接目录。")?;
         Store::load(&base.join("database"))
     };
-    let mut remember = false;
-    let record = match request {
-        Request::List {} => {
-            return Ok(json!(
-                load()?.records.iter().map(|r| &r.saved).collect::<Vec<_>>()
-            ));
-        }
-        Request::Connect { profile, save } => {
-            profile.validate()?;
-            remember = save;
-            let ca_pem = if profile.custom_ca {
-                let path = native::choose(
+    match request {
+        Request::List {} => Ok(json!(
+            load()?.records.iter().map(|r| &r.saved).collect::<Vec<_>>()
+        )),
+        Request::CancelConnect { attempt } => state.pending.cancel(&attempt),
+        Request::Release { ticket } => state.pending.release(&ticket),
+        Request::Connect { .. }
+        | Request::Open { .. }
+        | Request::Test { .. }
+        | Request::Enter { .. } => {
+            state
+                .pending
+                .dial(
                     &window,
-                    "选择数据库 CA 证书（PEM 格式，不含私钥）".into(),
-                    false,
+                    &state,
+                    &load,
+                    attempt,
+                    request,
+                    progress.map(|p| p.channel_on(window.as_ref().clone())),
                 )
-                .await?;
-                Some(files::read_ca(&path)?)
-            } else {
-                None
-            };
-            let password = native::password(&window, &profile, save).await?;
-            Record {
-                saved: Saved {
-                    id: profiles::id()?,
-                    profile,
-                },
-                credentials: Credentials { password, ca_pem },
-            }
+                .await
         }
-        Request::Open { key } => load()?
-            .records
-            .into_iter()
-            .find(|r| r.saved.id == key)
-            .ok_or("已保存的连接不存在。")?,
         Request::Forget { key } => {
-            let detail = load()?.get(&key)?.saved.profile.display();
+            let detail = native::saved_description(&window, &load()?.get(&key)?.saved.profile);
             native::confirm(
                 &window,
                 "移除本机保存的连接？",
@@ -495,19 +521,20 @@ pub async fn database_request(
             )
             .await?;
             let mut store = load()?;
+            store.get(&key)?;
             store.records.retain(|r| r.saved.id != key);
             store.persist()?;
-            return Ok(Value::Null);
+            Ok(Value::Null)
         }
         Request::Close { id } => {
-            if let Some(session) = state.0.lock().map_err(|_| CLOSED)?.remove(&id) {
+            if let Some(session) = state.active.lock().map_err(|_| CLOSED)?.remove(&id) {
                 session.stop();
             }
-            return Ok(Value::Null);
+            Ok(Value::Null)
         }
         Request::Stop { id } => {
             state.get(&id)?.stop();
-            return Ok(Value::Null);
+            Ok(Value::Null)
         }
         Request::Write {
             id,
@@ -528,7 +555,7 @@ pub async fn database_request(
             }
             session.check(&window)?;
             *session.writable.lock().map_err(|_| CLOSED)? = enable.then_some(database);
-            return Ok(Value::Null);
+            Ok(Value::Null)
         }
         Request::Run { id, database, job } => {
             let session = state.get(&id)?;
@@ -538,26 +565,7 @@ pub async fn database_request(
             state.get(&id)?;
             let result = session.run(&window, database, job, rx).await;
             session.stop.lock().map_err(|_| CLOSED)?.take();
-            return result;
+            result
         }
-    };
-    let (session, catalog) = Session::new(&window, record).await?;
-    crate::packaged(&window)?;
-    if remember {
-        let mut store = load()?;
-        let r = &session.record;
-        store.records.push(Record {
-            saved: r.saved.clone(),
-            credentials: r.credentials.clone(),
-        });
-        store.persist()?;
     }
-    let id = profiles::id()?;
-    let reply = json!({"id":id,"profile":session.record.saved.profile,"catalog":catalog});
-    let mut sessions = state.0.lock().map_err(|_| CLOSED)?;
-    if sessions.len() >= 16 {
-        return Err("最多同时打开 16 个数据库连接。".into());
-    }
-    sessions.insert(id, Arc::new(session));
-    Ok(reply)
 }

@@ -168,6 +168,37 @@ pub async fn choose(
     .await
 }
 
+pub async fn choose_uploads(window: &WebviewWindow, details: String) -> Result<Vec<PathBuf>> {
+    dialog(window, move |mtm| {
+        let panel = NSOpenPanel::openPanel(mtm);
+        panel.setCanChooseFiles(true);
+        panel.setCanChooseDirectories(false);
+        panel.setAllowsMultipleSelection(true);
+        panel.setResolvesAliases(false);
+        panel.setMessage(Some(&NSString::from_str(&details)));
+        panel.setPrompt(Some(&NSString::from_str("选择文件")));
+        if panel.runModal() != NSModalResponseOK {
+            return Err("cancelled");
+        }
+        let urls = panel.URLs();
+        if !(1..=crate::file_drop::MAX_UPLOADS).contains(&urls.count()) {
+            return Err("upload_count");
+        }
+        (0..urls.count())
+            .map(|i| {
+                let url = urls.objectAtIndex(i);
+                if !url.isFileURL() {
+                    return Err("invalid_local_file");
+                }
+                Ok(PathBuf::from(
+                    url.path().ok_or("invalid_local_file")?.to_string(),
+                ))
+            })
+            .collect()
+    })
+    .await
+}
+
 fn read_key(path: &Path) -> Result<Zeroizing<String>> {
     let file = OpenOptions::new()
         .read(true)

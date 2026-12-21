@@ -1,7 +1,7 @@
 import { useEffect, useState } from "react";
 import { ArrowDownToLine, ArrowUpFromLine, ListChecks, RefreshCw, Search } from "lucide-react";
 import { phases } from "./owner";
-import { formatSize } from "./FilePane";
+import { formatSize } from "./fileBrowser";
 import { fileTask, listTasks, transferError, type TaskAction, type TransferRow } from "./transferTasks";
 
 const labels = {
