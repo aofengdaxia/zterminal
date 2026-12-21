@@ -3,6 +3,7 @@ import { markdown } from "@codemirror/lang-markdown";
 import { json } from "@codemirror/lang-json";
 import { yaml } from "@codemirror/lang-yaml";
 import { toml } from "@codemirror/legacy-modes/mode/toml";
+import { shell } from "@codemirror/legacy-modes/mode/shell";
 import { HighlightStyle, StreamLanguage, syntaxHighlighting } from "@codemirror/language";
 import { tags as t } from "@lezer/highlight";
 import { EditorView } from "@codemirror/view";
@@ -55,6 +56,8 @@ export function language(format: Format) {
       return json();
     case "TOML":
       return StreamLanguage.define(toml);
+    case "Shell":
+      return StreamLanguage.define(shell);
     case "INI":
       return config(true);
     case "Nginx":

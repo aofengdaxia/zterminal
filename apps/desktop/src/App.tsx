@@ -1,4 +1,4 @@
-import { OpenDocument, loadFile, problem, request, samples, supported, type Open, type DraftFile } from "./editor/client";
+import { FileEditorPanel, OpenDocument, loadFile, problem, request, samples, supported, type Open, type DraftFile } from "./editor/client";
 import { sameTarget, wireTarget, type EditorTab, type Bindings, type Candidate } from "./editor/workflow";
 import { LiveDatabase } from "./database/LiveDatabase";
 import { PaneCloseScope, useCloseGuard } from "./CloseGuard";
@@ -46,6 +46,8 @@ import {
   connectShell,
   connectFiles,
   openDocument,
+  fileEditor,
+  toggleFileEditor,
   dock,
   unsplit,
   previousTab,
@@ -197,6 +199,7 @@ export function App() {
           question: options?.question,
         },
         options?.beside,
+        active.id,
       ),
     );
     toast("");
@@ -425,20 +428,39 @@ export function App() {
     return () => window.removeEventListener("keydown", keys, capture);
   }, [dialog, guard.prompt, active, search, zoom, demo.sessions]);
 
+  function toggleEditor(browser: string) {
+    setWorkspace(old => toggleFileEditor(old, browser));
+    setZoom(false);
+    refocus();
+  }
+
   function page(tab: Tab) {
     const { id } = tab;
-    if (tab.kind === "editor") return (
-      <Suspense fallback={<p role="status">正在加载编辑器…</p>}>
-        <DocumentEditor tab={tab} bindings={bindings}
-          peers={tabs.filter((t): t is EditorTab => t.kind === "editor" && t.id !== id &&
-            !t.file.demo && sameTarget(t.target, tab.target))}
-          visible={panes.has(id)} active={active.id === id && !dialog && !guard.prompt}
-          settings={() => openTool("settings")} dirty={dirty => setWorkspace(old => ({
-            ...old, tabs: old.tabs.map(t => t.id === id && t.kind === "editor" ? { ...t, dirty } : t),
-          }))} />
-      </Suspense>
-    );
-    if (tab.kind === "sftp") return <RemoteFiles host={tab.target} tasks={() => openTool("tasks")} />;
+    if (tab.kind === "editor") {
+      const browser = tabs.find(t => t.kind === "sftp" && t.side?.editor === id && fileEditor(ws, t.id)?.expanded);
+      return (
+        <Suspense fallback={<p role="status">正在加载编辑器…</p>}>
+          <DocumentEditor tab={tab} bindings={bindings}
+            panel={browser && { collapse: () => toggleEditor(browser.id), close: () => guard.closeTab(id) }}
+            peers={tabs.filter((t): t is EditorTab => t.kind === "editor" && t.id !== id &&
+              !t.file.demo && sameTarget(t.target, tab.target))}
+            visible={panes.has(id)} active={active.id === id && !dialog && !guard.prompt}
+            settings={() => openTool("settings")} dirty={dirty => setWorkspace(old => ({
+              ...old, tabs: old.tabs.map(t => t.id === id && t.kind === "editor" ? { ...t, dirty } : t),
+            }))} />
+        </Suspense>
+      );
+    }
+    if (tab.kind === "sftp") {
+      const side = fileEditor(ws, id);
+      return (
+        <FileEditorPanel value={side && {
+          expanded: side.expanded, name: side.editor.file.name, toggle: () => toggleEditor(id),
+        }}>
+          <RemoteFiles host={tab.target} tasks={() => openTool("tasks")} />
+        </FileEditorPanel>
+      );
+    }
     if (tab.kind === "shell") return (
       <Suspense fallback={<p role="status">正在加载终端…</p>}>
         <LiveTerminal manuals={openManual} target={tab.target} historyShell={tab.historyShell} newBash={() => openShell(tab.target,true)}

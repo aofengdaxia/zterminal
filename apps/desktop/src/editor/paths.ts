@@ -4,8 +4,10 @@ import type { SavedHost } from "../owner";
 
 export type DirectoryKey = { session: number; directory: number };
 export type DocumentAddress = { path: string; line: number; base?: DirectoryKey };
-export const editable = (name: string) =>
-  /\.(?:ini|conf|config|properties|json|toml|ya?ml|md|markdown|html?|txt)$/i.test(name);
+const extension = /\.(?:ini|conf|config|properties|json|toml|ya?ml|md|markdown|html?|txt|sh)/i;
+const supportedName = new RegExp(extension.source + "$", "i");
+const beforeChinese = new RegExp(extension.source + "(?=[\\u3400-\\u9fff])", "i");
+export const editable = (name: string) => supportedName.test(name);
 
 // Explicitly submitted paths can contain spaces. Do not expand anything
 // (including ~, environment variables or shell escapes) in the live shell.
@@ -29,6 +31,9 @@ export function documentAddress(input: string): DocumentAddress | undefined {
 
 // Relative names are for terminal links only. AI intents still require absolute paths.
 export function documentPaths(text: string, includeNames = false) {
+  // ls -F adds '*' to executable script names. Preserve the cell offsets
+  // and never interpret wildcards in a path entered by the user.
+  if (includeNames) text = text.replace(/(\.sh)\*(?=$|\s)/gi, "$1 ");
   const pattern =
     /(?:^|[\s(\x60=，：（])("[^"\r\n]+"|'[^'\r\n]+'|(?:~\/)?[\/\p{L}\p{N}_.@+-]+)(:[1-9]\d{0,5}(?::\d+)?)?(?=$|[\s)\x60,;:，。；）])/gu;
   return [...text.matchAll(pattern)].flatMap((match) => {
@@ -54,7 +59,7 @@ export function documentIntent(question: string) {
   const links = documentPaths(
     question
       .replace(/^([^/]*[\u3400-\u9fff])\//, "$1 /")
-      .replace(/(\.(?:ini|conf|config|properties|json|toml|ya?ml|md|markdown|html?|txt))(?=[\u3400-\u9fff])/i, "$1 "),
+      .replace(beforeChinese, "$& "),
   );
   if (links.length !== 1) return;
   const { path, line, text } = links[0];

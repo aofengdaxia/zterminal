@@ -1,4 +1,5 @@
-import { useEffect, useEffectEvent, useRef, useState, type PointerEvent } from "react";
+import { useContext, useEffect, useEffectEvent, useRef, useState, type PointerEvent } from "react";
+import { FileEditorPanel } from "./editor/client";
 import { watchDrops, type DropNotice } from "./fileDrop";
 import type { SavedHost } from "./owner";
 import { FilePane } from "./FilePane";
@@ -30,6 +31,15 @@ export function MacFileManager({
   const gesture = useRef<Drag | undefined>(undefined);
   const [over, hover] = useState<Side>();
   const [dragging, drag] = useState<Side>();
+  const panel = useContext(FileEditorPanel);
+  // Keep each directory mounted, including its current page and selection.
+  // Opening a document makes room for it without losing the browsing layout.
+  const [folded, fold] = useState({ browsing: false, editing: true });
+  const mode = panel?.expanded ? "editing" : "browsing";
+  const localHidden = folded[mode];
+  const destinationName = local.dir && actions.hasDestination
+    ? [local.dir.label, local.dir.path].filter(Boolean).join(" · ")
+    : undefined;
 
   function hitSide(hit: Element | null) {
     const target = hit?.closest<HTMLElement>("[data-file-side]");
@@ -99,7 +109,7 @@ export function MacFileManager({
         }
       }}
     >
-      <div className="fm-columns">
+      <div className="fm-columns" data-local-hidden={localHidden}>
         {[local, remote].map((folder) => (
           <FilePane
             session={session}
@@ -108,6 +118,9 @@ export function MacFileManager({
             host={host}
             busy={!!busy || planned || (folder.side === "remote" && local.loading)}
             activeDrop={over === folder.side}
+            localHidden={localHidden}
+            toggleLocal={() => fold(old => ({ ...old, [mode]: !old[mode] }))}
+            destination={destinationName}
             actions={actions}
             reconnect={reconnect}
             begin={begin}

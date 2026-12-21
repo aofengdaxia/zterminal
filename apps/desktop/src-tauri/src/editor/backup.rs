@@ -1,20 +1,25 @@
-//! Each document has one atomically published, authenticated ring of versions.
+//! Unix stores authenticated version rings. Windows keeps versions in the
+//! open document only, so closing the tab drops all previous text.
 //! Build 26 stored a single plaintext payload inside this AEAD envelope.
-use super::{LIMIT, Result, random};
+#[cfg(unix)]
+use super::random;
+use super::{LIMIT, Result};
+#[cfg(unix)]
 use crate::vault::Vault;
+#[cfg(unix)]
 use ring::aead;
 use serde::Serialize;
-use std::{
-    io::Read,
-    path::Path,
-    time::{SystemTime, UNIX_EPOCH},
-};
+use std::time::{SystemTime, UNIX_EPOCH};
+#[cfg(unix)]
+use std::{io::Read, path::Path};
 
 const BAD: &str = "editor_backup";
 const EMPTY: &str = "editor_no_backup";
 const KEEP: usize = 8;
 // The old payload was valid UTF-8, including the possible BOM.
+#[cfg(unix)]
 const HEADER: &[u8] = b"\xffZT27";
+#[cfg(unix)]
 const MAX: u64 = (LIMIT + 32) * KEEP as u64 + 64;
 
 #[derive(Serialize)]
@@ -42,6 +47,31 @@ impl Version {
         }
     }
 }
+pub(super) fn remember(items: &mut Vec<Version>, bytes: &[u8]) -> Result<bool> {
+    if bytes.len() as u64 > LIMIT {
+        return Err(BAD);
+    }
+    if items.first().is_some_and(|v| v.body == bytes) {
+        return Ok(false);
+    }
+    let now = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_err(|_| BAD)?
+        .as_millis() as u64;
+    items.insert(0, Version::new(now, bytes));
+    items.truncate(KEEP);
+    Ok(true)
+}
+
+pub(super) fn selected<'a>(items: &'a [Version], version: Option<&str>) -> Result<&'a [u8]> {
+    items
+        .iter()
+        .find(|v| version.is_none_or(|s| s == v.id))
+        .map(|v| v.body.as_slice())
+        .ok_or(EMPTY)
+}
+
+#[cfg(unix)]
 fn unpack(bytes: &[u8]) -> Result<Vec<Version>> {
     let Some(mut data) = bytes.strip_prefix(HEADER) else {
         if bytes.len() as u64 > LIMIT {
@@ -70,6 +100,7 @@ fn unpack(bytes: &[u8]) -> Result<Vec<Version>> {
     Ok(items)
 }
 
+#[cfg(unix)]
 pub(super) fn versions(base: &Path, id: &str, save: Option<&[u8]>) -> Result<Vec<Version>> {
     let vault = Vault::open_directory(base, "editor-v1")?;
     let existing = vault.read(id)?;
@@ -95,19 +126,9 @@ pub(super) fn versions(base: &Path, id: &str, save: Option<&[u8]>) -> Result<Vec
     } else {
         vec![]
     };
-    if let Some(bytes) = save {
-        if bytes.len() as u64 > LIMIT {
-            return Err(BAD);
-        }
-        if items.first().is_some_and(|v| v.body == bytes) {
-            return Ok(items);
-        }
-        let now = SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .map_err(|_| BAD)?
-            .as_millis() as u64;
-        items.insert(0, Version::new(now, bytes));
-        items.truncate(KEEP);
+    if let Some(bytes) = save
+        && remember(&mut items, bytes)?
+    {
         let mut payload = HEADER.to_vec();
         for item in &items {
             payload.extend_from_slice(&item.at.to_be_bytes());
@@ -125,15 +146,12 @@ pub(super) fn versions(base: &Path, id: &str, save: Option<&[u8]>) -> Result<Vec
     }
     Ok(items)
 }
+#[cfg(unix)]
 pub(super) fn previous(base: &Path, id: &str, version: Option<&str>) -> Result<Vec<u8>> {
-    versions(base, id, None)?
-        .into_iter()
-        .find(|v| version.is_none_or(|s| s == v.id))
-        .map(|v| v.body)
-        .ok_or(EMPTY)
+    Ok(selected(&versions(base, id, None)?, version)?.to_vec())
 }
 
-#[cfg(test)]
+#[cfg(all(test, unix))]
 mod tests {
     use super::*;
     use std::fs;

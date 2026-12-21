@@ -3,7 +3,6 @@
 mod close;
 #[cfg(any(target_os = "linux", target_os = "macos"))]
 mod database;
-#[cfg(any(target_os = "linux", target_os = "macos"))]
 mod editor;
 #[cfg(any(target_os = "macos", target_os = "linux"))]
 mod executor;
@@ -53,6 +52,7 @@ fn main() {
     let builder = tauri::Builder::default()
         .manage(client)
         .manage(close::CloseGuard::default())
+        .manage(editor::Documents::default())
         .manage(terminal::Sessions::default())
         .on_page_load(|window, payload| {
             use tauri::Manager;
@@ -63,7 +63,6 @@ fn main() {
             window.state::<file_drop::Drops>().clear();
             #[cfg(any(target_os = "linux", target_os = "macos"))]
             window.state::<database::Sessions>().clear();
-            #[cfg(any(target_os = "linux", target_os = "macos"))]
             window.state::<editor::Documents>().clear();
             window.state::<terminal::Sessions>().close_all();
             #[cfg(target_os = "macos")]
@@ -92,7 +91,6 @@ fn main() {
                 window.state::<file_drop::Drops>().clear();
                 #[cfg(any(target_os = "linux", target_os = "macos"))]
                 window.state::<database::Sessions>().clear();
-                #[cfg(any(target_os = "linux", target_os = "macos"))]
                 window.state::<editor::Documents>().clear();
                 window.state::<terminal::Sessions>().close_all();
                 #[cfg(target_os = "macos")]
@@ -107,7 +105,6 @@ fn main() {
         .manage(owner::Pending::default())
         .manage(file_drop::Drops::default())
         .manage(database::Sessions::default())
-        .manage(editor::Documents::default())
         .manage(owner::access::Reviewed::default())
         .invoke_handler(tauri::generate_handler![
             editor::document,
@@ -138,7 +135,6 @@ fn main() {
     let builder = builder
         .manage(file_drop::Drops::default())
         .manage(database::Sessions::default())
-        .manage(editor::Documents::default())
         .manage(terminal::quick::model::Pending::default())
         .manage(terminal::quick::bridge::Files::default())
         .invoke_handler(tauri::generate_handler![
@@ -170,6 +166,7 @@ fn main() {
         ]);
     #[cfg(not(any(target_os = "linux", target_os = "macos")))]
     let builder = builder.invoke_handler(tauri::generate_handler![
+        editor::document,
         close::watch_window_close,
         close::resolve_window_close,
         service_status,

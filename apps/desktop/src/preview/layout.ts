@@ -5,7 +5,7 @@ import type { SavedHost } from "../owner";
 export type ResourceKind = "terminal" | "files" | "database";
 export type ToolKind = "books" | "tasks" | "settings" | "help";
 type View = { kind: ResourceKind | ToolKind } | { kind: "shell"; target: SavedHost | null; historyShell?: boolean }
-  | { kind: "sftp"; target: SavedHost }
+  | { kind: "sftp"; target: SavedHost; side?: { editor: string; ratio: number } }
   | { kind: "editor"; target: SavedHost | null; file: DraftFile; location: string; line?: number; question?: string; jump?: number; dirty?: boolean };
 export type TabKind = View["kind"];
 export type Tab = { id: string; host: string; number: number } & View;
@@ -81,6 +81,7 @@ function detach(tree: Tree, id: string): Tree | undefined {
 export function activate(ws: Workspace, id: string): Workspace {
   if (id === ws.active || !ws.tabs.some((t) => t.id === id)) return ws;
   if (contains(ws.tree, id)) return { ...ws, active: id };
+  if (fileEditor(ws, ws.active)?.editor.id === id) return toggleFileEditor(ws, ws.active);
   return { ...ws, active: id, lastHidden: ws.active, tree: replace(ws.tree, ws.active, id) };
 }
 export function connect(ws: Workspace, host: string, kind: ResourceKind | ToolKind = "terminal"): Workspace {
@@ -92,28 +93,80 @@ export function connectFiles(ws: Workspace, target: SavedHost): Workspace {
 export function connectShell(ws: Workspace, target: SavedHost | null, historyShell = false): Workspace {
   return attach(ws, target ? "ssh:" + target.id : "pty:local", { kind: "shell", target, ...(historyShell && { historyShell }) });
 }
-export function openDocument(ws: Workspace, view: Extract<View, {kind: "editor"}>, beside = false): Workspace {
-  const found = ws.tabs.find(t => t.kind === "editor" && t.file.id === view.file.id);
-  if (found) {
-    const next = view.line || view.question ? { ...ws, tabs: ws.tabs.map(t =>
-      t.id === found.id && t.kind === "editor"
-        ? {...t, line:view.line, question:view.question, jump:(t.jump ?? 0)+1} : t) } : ws;
-    return beside && found.id !== ws.active ? dock(next, found.id, ws.active, "right") : activate(next, found.id);
-  }
-  const next = attach(ws, view.file.id, view);
-  if (!beside) return next;
-  return dock({ ...ws, tabs: next.tabs, next: next.next }, next.active, ws.active, "right");
+// A file browser owns one optional editor slot, using the same tabs, resize
+// handles and close protection as every other split. An unrelated split
+// created by dragging must never be replaced by a subsequent file open.
+function splitRatio(tree: Tree, browser: string, editor: string): number | undefined {
+  if (typeof tree === "string") return;
+  if (tree.axis === "x" && tree.first === browser && tree.second === editor) return tree.ratio;
+  return splitRatio(tree.first, browser, editor) ?? splitRatio(tree.second, browser, editor);
 }
-function attach(ws: Workspace, host: string, view: View): Workspace {
+
+export function fileEditor(ws: Workspace, browser: string) {
+  const tab = ws.tabs.find(t => t.id === browser);
+  if (tab?.kind !== "sftp" || !tab.side || !contains(ws.tree, browser)) return;
+  const editor = ws.tabs.find(t => t.id === tab.side?.editor);
+  if (editor?.kind !== "editor") return;
+  const ratio = splitRatio(ws.tree, browser, editor.id);
+  if (ratio === undefined && contains(ws.tree, editor.id)) return;
+  return { editor, expanded: ratio !== undefined, ratio: ratio ?? tab.side.ratio };
+}
+
+function pairEditor(ws: Workspace, browser: string, editor: string, ratio: number): Workspace {
+  const tabs = ws.tabs.map(t => {
+    if (t.kind !== "sftp") return t;
+    if (t.id === browser) return { ...t, side: { editor, ratio } };
+    return t.side?.editor === editor ? { ...t, side: undefined } : t;
+  });
+  return { ...ws, tabs };
+}
+
+export function toggleFileEditor(ws: Workspace, browser: string): Workspace {
+  const side = fileEditor(ws, browser);
+  if (!side) return ws;
+  const { editor: { id }, ratio } = side;
+  if (side.expanded) {
+    return pairEditor({ ...unsplit(ws, id), active: browser }, browser, id, ratio);
+  }
+  const tree = replace(ws.tree, browser, { axis: "x", ratio, first: browser, second: id });
+  return { ...ws, tree, active: id };
+}
+
+export function openDocument(ws: Workspace, view: Extract<View, {kind: "editor"}>, beside = false, source = ws.active): Workspace {
+  const found = ws.tabs.find(t => t.kind === "editor" && t.file.id === view.file.id);
+  const [base, editor] = found ? [ws, found.id] : appendTab(ws, view.file.id, view);
+  // Never replace an existing editor's draft with freshly fetched text.
+  const next = found && (view.line || view.question) ? { ...base, tabs: base.tabs.map(t =>
+    t.id === editor && t.kind === "editor"
+      ? { ...t, line: view.line, question: view.question, jump: (t.jump ?? 0) + 1 } : t) } : base;
+  if (!beside || editor === source || !contains(ws.tree, source)) return activate(next, editor);
+  if (!ws.tabs.some(t => t.kind === "sftp" && t.id === source)) {
+    return dock(next, editor, source, "right");
+  }
+  if (contains(ws.tree, editor)) return activate(next, editor);
+  const side = fileEditor(ws, source);
+  const ratio = side?.ratio ?? 0.44;
+  const tree = side?.expanded
+    ? replace(ws.tree, side.editor.id, editor)
+    : replace(ws.tree, source, { axis: "x", ratio, first: source, second: editor });
+  const lastHidden = side?.expanded ? side.editor.id : ws.lastHidden;
+  return pairEditor({ ...next, tree, active: editor, lastHidden }, source, editor, ratio);
+}
+
+function appendTab(ws: Workspace, host: string, view: View): [Workspace, string] {
   const { kind } = view;
   const number =
     1 + ws.tabs.reduce((n, t) => (t.host === host && t.kind === kind ? Math.max(n, t.number) : n), 0);
   const tab = { id: "tab-" + ws.next, host, ...view, number };
-  return activate({ ...ws, tabs: [...ws.tabs, tab], next: ws.next + 1 }, tab.id);
+  return [{ ...ws, tabs: [...ws.tabs, tab], next: ws.next + 1 }, tab.id];
+}
+function attach(ws: Workspace, host: string, view: View): Workspace {
+  return activate(...appendTab(ws, host, view));
 }
 export function closeTab(ws: Workspace, id: string): Workspace {
   if (ws.tabs.length === 1) return ws;
-  const tabs = ws.tabs.filter((t) => t.id !== id);
+  const tabs = ws.tabs.filter((t) => t.id !== id).map(t =>
+    t.kind === "sftp" && t.side?.editor === id ? { ...t, side: undefined } : t);
   const oldIndex = ws.tabs.findIndex((tab) => tab.id === id);
   const tree = detach(ws.tree, id) ?? tabs[Math.max(0, oldIndex - 1)].id;
   const active = ws.active === id ? measure(tree).panes.keys().next().value! : ws.active;

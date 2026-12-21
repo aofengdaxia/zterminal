@@ -916,7 +916,7 @@ test("Mac live AI uses the native key reference, real model actions and no termi
       if (cmd === "mac_model") {
         const r = args.request;
         window.modelCalls.push(r);
-        if (r.op === "read") return saved ? { kind: "settings", config: saved, has_key: true } : { kind: "empty", legacy: true };
+        if (r.op === "read") return saved ? { kind: "settings", config: saved, has_key: true, revision: "v1" } : { kind: "empty", legacy: true };
         if (r.op === "credential") return { kind: "key", token: "native-reference" };
         if (r.op === "list") return { kind: "models", models: ["fixture-chat", "fixture-coder"] };
         if (r.op === "save") saved = r.config;
@@ -1149,6 +1149,7 @@ test("Mac live AI uses the native key reference, real model actions and no termi
   await live.getByText("选区或输出的说明").waitFor();
   assert.equal((await details()).at(-1).text, "fresh-output");
   assert.ok(!("question" in (await details()).at(-1)));
+  assert.ok(!("command" in (await details()).at(-1)));
   await page.keyboard.press("Escape");
   await live.locator(".live-ai").waitFor({ state: "detached" });
 
@@ -1319,6 +1320,10 @@ test("Mac inline Tab explains once, passes completion keys to the shell and disc
   await page.keyboard.press("Tab");
   await page.waitForFunction(() => !!window.finishAnswer);
   assert.equal(await page.evaluate(() => window.explanations.length), 1);
+  assert.deepEqual(await page.evaluate(() => window.explanations[0]), {
+    op: "explain", target: "output", revision: "v1", command: "df -h /",
+    text: result.replace("\r\n", "\n"), exit_code: 0,
+  });
   assert.deepEqual(await page.evaluate(() => window.keys), ["df -h /", "\r"]);
   await page.evaluate(() => window.finishAnswer());
   await note.getByText(/根分区还剩/).waitFor();
@@ -1556,7 +1561,9 @@ test("Mac Enter executes exactly one visible step, diagnostics require consent, 
   assert.equal(await page.evaluate(() => window.keys.length), priorInput);
   const manual = await page.evaluate(() => window.explanations.at(-1));
   assert.equal(manual.text, "91% /");
-  assert.ok(!("question" in manual) && !("command" in manual));
+  assert.ok(!("question" in manual));
+  assert.equal(manual.command, "df -h");
+  assert.equal(manual.revision, "v1");
   await page.keyboard.press("Escape");
   // Tab preserves the original question only for an untouched suggestion.
   for (const suffix of ["", " -a"]) {
@@ -1580,7 +1587,7 @@ test("Mac Enter executes exactly one visible step, diagnostics require consent, 
     await root.locator(".ai-result-text").waitFor();
     const result = await page.evaluate(() => window.explanations.at(-1));
     assert.equal(result.question, suffix ? undefined : "查看容器");
-    assert.equal(result.command, suffix ? undefined : "docker ps");
+    assert.equal(result.command, "docker ps" + suffix);
     await page.keyboard.press("Escape");
     if (!suffix) {
       await page.evaluate(() => window.announce());
@@ -2102,8 +2109,8 @@ test("Mac file browser keeps independent histories on errors, creates safe folde
 
 test("Mac file queue isolates conflicts, stops on unclear results and never resubmits past requests", async (t) => {
   const { page, files, left, right, entry, button, sent, answer, shot, panel } = await fileQueuePage(t);
-  const box = (name) => left.getByRole("checkbox", { name: "选择 " + name });
-  await box("app.py").check();
+  assert.equal(await files.getByRole("checkbox").count(), 0);
+  await entry(left, "app.py").click();
   await entry(left, "nginx.conf").click({ modifiers: ["Shift"] });
   assert.equal(await left.locator(".fm-row.selected").count(), 4);
   await entry(left, "deploy.sh").click({ button: "right" });
@@ -2184,6 +2191,7 @@ test("Mac file queue handles Finder, native picker, pausing after current, skipp
   await panel.getByText(/未发送 1/).waitFor();
   assert.deepEqual((await selections()).at(-1), { op: "discard", batch: "native-selection" });
   await panel.getByTitle("关闭队列").click();
+  await right.getByRole("button", { name: "多选文件" }).click();
   await right.getByRole("checkbox", { name: "全选本页可传输文件" }).check();
   assert.equal(await right.locator(".fm-row.selected").count(), 4);
   await button("下载所选").click();
@@ -2230,6 +2238,7 @@ test("Mac file queue review can exclude individual files before sending any nati
 
 test("Mac file queue closing the tab stops sending the remaining files", async (t) => {
   const { page, files, left, button, sent, answer } = await fileQueuePage(t);
+  await left.getByRole("button", { name: "多选文件" }).click();
   await left.getByRole("checkbox", { name: "全选本页可传输文件" }).check();
   await button("上传所选").click();
   await answer("slow");
@@ -3713,6 +3722,7 @@ async function editorPage(t, platform = "Macintosh") {
       profile: { alias: "演练主机", login: "tester", address: "test.invalid", port: 22, method: "password" },
     };
     const files = {
+      "check.sh": '#!/usr/bin/env bash\nset -eu\nif [ -d "$HOME" ]; then\n  echo "ready"\nfi\n',
       "nginx.conf":
         "# 上传服务\nserver {\n    listen 8080;\n    server_name example.test;\n\n    client_max_body_size 10m;\n    location /api/ {\n        proxy_pass http://upstream;\n        proxy_read_timeout 60s;\n    }\n}\n",
       "php.ini": "[PHP]\nmemory_limit = 128M\nupload_max_filesize = 8M\npost_max_size = 12M\n",
@@ -3754,7 +3764,7 @@ async function editorPage(t, platform = "Macintosh") {
         if (cmd === "mac_open_files") return "session";
         if (cmd === "mac_local_files")
           return { path: "~/", folder: "home", entries: rows(["README.md", "index.html"]) };
-        if (cmd === "mac_list_files") return { path: "/etc/nginx", entries: rows(["nginx.conf"]) };
+        if (cmd === "mac_list_files") return { path: "/etc/nginx", entries: rows(["nginx.conf", "check.sh"]) };
         if (cmd === "document") {
           const r = args.request;
           window.docs.push(r);
@@ -3792,7 +3802,7 @@ async function editorPage(t, platform = "Macintosh") {
           if (r.op === "previous") return { text: r.version==="older"?window.previous.replace("10m;","2m;"):window.previous };
           const name =
             r.op === "pick"
-              ? "php.ini"
+              ? (platform.startsWith("Windows") ? "check.sh" : "php.ini")
               : r.op === "local"
                 ? r.token === "local-0"
                   ? "README.md"
@@ -3807,9 +3817,125 @@ async function editorPage(t, platform = "Macintosh") {
       },
     };
   }, platform);
-  await visit(page, "http://zt.invalid", true);
+  if (platform.startsWith("Windows")) await visit(page, "http://tauri.localhost");
+  else await visit(page, "http://zt.invalid", true);
   return {page,network};
 }
+
+test("Windows opens local scripts through the picker, edits, saves and restores without sending paths or terminal input", async t => {
+  const { page } = await editorPage(t, "Windows NT 10.0");
+  const docs = () => page.evaluate(() => window.docs);
+  const pane = page.locator(".pane.current .doc-editor");
+  const source = pane.locator(".cm-content");
+  await page.locator(".live-footer").getByText("已连接").waitFor();
+  assert.equal(await page.getByLabel("定位服务配置").count(), 0);
+  await page.getByRole("button", {name:"打开文件", exact:true}).click();
+  await pane.locator(".doc-format").getByText("Shell", {exact:true}).waitFor();
+  assert.deepEqual(await docs(), [{op:"pick"}]);
+  assert.equal(await pane.getByRole("button", {name:"AI 问答与修改"}).count(), 0);
+  await source.click();
+  await page.keyboard.press("Control+End");
+  await page.keyboard.insertText("# test the draft");
+  await pane.getByLabel("未保存", {exact:true}).waitFor();
+  await page.keyboard.press("Control+s");
+  await pane.getByText("已保存并核验").waitFor();
+  const saved = (await docs()).at(-1);
+  assert.deepEqual(saved, {op:"save", id:"check.sh", text:saved.text});
+  assert.match(saved.text, /test the draft/);
+  await pane.getByTitle("恢复上一版").click();
+  await pane.getByRole("button", {name:"应用到草稿", exact:true}).click();
+  assert.doesNotMatch(await source.innerText(), /test the draft/);
+  await page.locator(".tab-name").getByText("本地 PowerShell").click();
+  await page.keyboard.press("Control+Shift+o");
+  await source.waitFor();
+  assert.deepEqual((await docs()).at(-1), {op:"pick"});
+  assert.doesNotMatch(await source.innerText(), /test the draft/);
+  assert.deepEqual(await page.evaluate(() => window.typed), []);
+});
+
+test("Mac file selections work without checkboxes and survive local collapse and restore", async t => {
+  const { page, files, left, right, entry, sent, shot } = await fileQueuePage(t);
+  const checks = files.getByRole("checkbox");
+  const toggle = left.getByRole("button", { name: "多选文件" });
+  assert.equal(await checks.count(), 0);
+  await entry(left, "app.py").click();
+  await entry(left, "nginx.conf").click({ modifiers: ["Meta"] });
+  assert.equal(await left.locator(".fm-row.selected").count(), 2);
+  assert.equal(await checks.count(), 0);
+  await toggle.click();
+  assert.ok(await left.getByLabel("选择 app.py").isChecked());
+  await left.getByLabel("选择 deploy.sh").check();
+  await toggle.click();
+  assert.equal(await left.locator(".fm-row.selected").count(), 3);
+  assert.equal(await checks.count(), 0);
+  await left.getByLabel("折叠本机栏").click();
+  await left.waitFor({state:"hidden"});
+  await right.locator(".fm-destination").getByText("~/Projects").waitFor();
+  await shot("remote-only");
+  await entry(right, "access.log").click();
+  await entry(right, "server.py").click({ modifiers: ["Control"] });
+  await right.getByRole("button", {name:"下载所选", exact:true}).waitFor();
+  await right.getByLabel("展开本机栏").click();
+  await left.waitFor();
+  assert.equal(await left.locator(".fm-row.selected").count(), 3);
+  assert.equal(await right.locator(".fm-row.selected").count(), 2);
+  await entry(left, "app.py").press("Escape");
+  assert.equal(await left.locator(".fm-row.selected").count(), 0);
+  assert.deepEqual(await sent(), []);
+});
+
+test("Mac file side editor opens a highlighted Shell script, folds without discarding, and closes through the guard", async t => {
+  const { page } = await editorPage(t);
+  await page.setViewportSize({ width: 1230, height: 680 });
+  await page.getByTitle("新建标签", {exact:true}).click();
+  await page.getByRole("button", {name:"文件传送",exact:true}).click();
+  await page.getByRole("button", {name:"传送文件"}).click();
+  const remote = page.locator('[data-file-side="remote"]');
+  const local = page.locator('[data-file-side="local"]');
+  const button = (root, name) => root.getByRole("button", {name,exact:true});
+  const editor = page.locator(".pane:visible .doc-editor");
+  const source = editor.locator(".cm-content");
+  const open = name => button(remote, name).dblclick();
+  await open("check.sh");
+  await editor.locator(".doc-format").getByText("Shell", {exact:true}).waitFor();
+  assert.ok(await remote.isVisible());
+  assert.ok(!await local.isVisible());
+  assert.equal((await page.evaluate(() => window.docs[0])).path, "/etc/nginx/check.sh");
+  assert.ok(await source.locator(".cm-line span").evaluateAll(nodes => new Set(nodes.map(n => getComputedStyle(n).color)).size >= 3));
+  if (process.env.ZT_SCREEN_DIR) await page.screenshot({ path: process.env.ZT_SCREEN_DIR + "/script-side.png" });
+  await button(remote, "展开本机栏").click();
+  await local.waitFor();
+  await button(local, "折叠本机栏").click();
+  await source.click();
+  await page.keyboard.press("Control+End");
+  await page.keyboard.insertText("# keep this draft");
+  await editor.getByLabel("未保存", {exact:true}).waitFor();
+  await button(editor, "折叠右侧编辑器").click();
+  await local.waitFor();
+  await editor.waitFor({state:"hidden"});
+  assert.equal(await page.evaluate(() => window.docs.length), 1);
+  await button(remote, "展开右侧编辑器").click();
+  await source.getByText(/keep this draft/).waitFor();
+  await open("nginx.conf");
+  await editor.locator(".doc-place").getByText(/nginx.conf/).waitFor();
+  assert.equal(await page.locator(".pane:visible").count(), 2);
+  await open("check.sh");
+  await source.getByText(/keep this draft/).waitFor();
+  assert.equal(await page.locator(".pane:visible").count(), 2);
+  await button(editor, "关闭右侧编辑器").click();
+  await page.getByRole("dialog").getByText(/未保存/).waitFor();
+  await button(page, "取消").click();
+  await button(editor, "保存").click();
+  await editor.getByText("远程文件已保存并核验").waitFor();
+  await page.setViewportSize({ width: 560, height: 410 });
+  assert.ok(await editor.locator(".doc-tools").evaluate(el => el.scrollWidth <= el.clientWidth + 1));
+  await button(editor, "关闭右侧编辑器").click();
+  await local.waitFor();
+  await editor.waitFor({state:"hidden"});
+  assert.equal(await button(remote, "展开右侧编辑器").count(), 0);
+  assert.deepEqual(await page.evaluate(() => window.typed), []);
+  assert.deepEqual(await page.evaluate(() => window.docs.filter(r => r.op === "close")), [{ op:"close",id:"check.sh" }]);
+});
 
 test("document editor opens via SFTP, protects dirty files, limits AI edits and isolates markup previews", async (t) => {
   const {page,network} = await editorPage(t);

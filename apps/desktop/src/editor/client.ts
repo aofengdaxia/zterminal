@@ -1,6 +1,6 @@
 import { invoke } from "@tauri-apps/api/core";
 import { createContext } from "react";
-import { macHostsSupported, message, terminalSupported, type SavedHost } from "../owner";
+import { localShell, localTerminalSupported, macHostsSupported, message, type SavedHost } from "../owner";
 
 export type DraftFile = { id: string; name: string; text: string; crlf: boolean; location?: string; demo?: boolean };
 export type Origin =
@@ -14,12 +14,17 @@ export type Origin =
   | { op: "demo"; name: string };
 export type Open = (origin: Origin, options?: { line?: number; beside?: boolean; question?: string }) => void;
 export const OpenDocument = createContext<Open>(() => {});
-export const supported = () => macHostsSupported() || terminalSupported();
+export const FileEditorPanel = createContext<{
+  expanded: boolean; name: string; toggle: () => void;
+} | undefined>(undefined);
+export const supported = localTerminalSupported;
 export { editable } from "./paths";
 export const shortcut = macHostsSupported() ? "⌘ O" : "Ctrl Shift O";
 export const request = <T = void>(request: object) => invoke<T>("document", { request });
 
 export const samples: Record<string, string> = {
+  "check.sh":
+    '#!/usr/bin/env bash\nset -eu\n\n# 查看当前目录和剩余空间\ntarget="${1:-.}"\nif [ -d "$target" ]; then\n  df -h "$target"\nfi\n',
   "nginx.conf":
     "# 上传服务 · 示例\nserver {\n    listen 8080;\n    server_name example.test;\n\n    client_max_body_size 10m;\n    location /api/ {\n        proxy_pass http://upstream;\n        proxy_read_timeout 60s;\n    }\n}\n",
   "php.ini":
@@ -69,11 +74,13 @@ export function problem(error: unknown) {
     editor_conflict: "原文件已被改动，已停止保存。请先复制草稿，再重新载入核对。",
     editor_unconfirmed: "无法确认写入结果。请先重新载入核对，避免重复写入。",
     editor_cleanup: "未能清理临时文件，请检查目标目录中的 .zt-edit- 文件。",
-    editor_blocked: "此路径、文件类型或链接不支持编辑。请选择普通配置文件或文档。",
+    editor_blocked: "此路径、文件类型或链接不支持编辑。请选择普通配置文件、.sh 脚本或文档。",
     editor_size: "编辑器支持 256 KiB 以内的文档。",
     editor_encoding: "仅支持 UTF-8 纯文本和统一的 LF 或 CRLF 换行。",
     editor_sensitive: "检测到可能的凭据或敏感信息，已拦截。请移除敏感值或缩小选区。",
-    editor_no_backup: "还没有上一版。保存前会在本机加密保留最近 8 版。",
+    editor_no_backup: localShell() === "PowerShell"
+      ? "当前标签还没有上一版。保存前会在内存中保留最近 8 版，关闭标签后清除。"
+      : "还没有上一版。保存前会在本机加密保留最近 8 版。",
     editor_backup: "无法验证本机备份，请检查应用数据目录。",
     editor_closed: "文档会话已失效，请重新打开文件。",
     editor_limit: "最多同时编辑 24 个文档，请先关闭部分标签。",

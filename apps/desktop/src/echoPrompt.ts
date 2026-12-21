@@ -3,10 +3,10 @@ import { decorateLine } from "./bashPrompt.ts";
 
 // Read only the current visible row. Never inject a bootstrap script, assume
 // Bash, retain keystrokes, or treat screen contents as an authorization signal.
-export function echoPrompt(term: Terminal) {
+export function echoPrompt(term: Terminal, offset = 0) {
   const buffer = term.buffer.active;
-  if (buffer.type !== "normal" || !buffer.cursorX) return;
-  const row = buffer.baseY + buffer.cursorY;
+  if (buffer.type !== "normal" || (!offset && !buffer.cursorX)) return;
+  const row = buffer.baseY + buffer.cursorY + offset;
   const line = buffer.getLine(row);
   if (!line || line.isWrapped) return;
   const columns = [0];
@@ -23,7 +23,7 @@ export function echoPrompt(term: Terminal) {
   const prompt = /^(?:[^#$%❯➜\r\n]{0,220}[#$%❯] |➜ +\S+ )/u.exec(text)?.[0];
   if (!prompt || /password|passphrase|verification code|密码|口令|验证码/i.test(prompt)) return;
   const positions = columns.slice(prompt.length);
-  if (positions[0] > buffer.cursorX) return;
+  if (!offset && positions[0] > buffer.cursorX) return;
   return { row, prompt, columns, positions, text: text.slice(prompt.length).trimEnd() };
 }
 

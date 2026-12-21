@@ -1,5 +1,5 @@
 import { ActionMenu, type MenuPoint, type MenuAction } from "./ActionMenu";
-import { editable, OpenDocument } from "./editor/client";
+import { editable, FileEditorPanel, OpenDocument } from "./editor/client";
 import { useContext, useEffect, useRef, useState, type KeyboardEvent, type PointerEvent } from "react";
 import {
   Columns2,
@@ -19,7 +19,10 @@ import {
   Folder,
   FolderOpen,
   Link,
-  Monitor,
+  ListChecks,
+  PanelLeftClose,
+  PanelLeftOpen,
+  PanelRightOpen,
   PencilLine,
   RefreshCw,
   Search,
@@ -62,6 +65,9 @@ type Props = {
   host: SavedHost;
   busy: boolean;
   activeDrop: boolean;
+  localHidden: boolean;
+  toggleLocal: () => void;
+  destination?: string;
   actions: FileOperations;
   reconnect: () => void;
   begin: (e: PointerEvent<HTMLButtonElement>, side: Side, rows: Row[]) => void;
@@ -126,7 +132,9 @@ function NameEditor({
   );
 }
 
-export function FilePane({ session, folder, host, busy, activeDrop, actions, reconnect, begin }: Props) {
+export function FilePane({
+  session, folder, host, busy, activeDrop, actions, reconnect, begin, localHidden, toggleLocal, destination,
+}: Props) {
   const { side, dir, home, loading, error, read, refresh, clear, retry } = folder;
   const { uploadable, downloadable, upload, send, act, create } = actions;
   const local = side === "local";
@@ -135,6 +143,7 @@ export function FilePane({ session, folder, host, busy, activeDrop, actions, rec
   const [query, search] = useState<string>();
   const [hidden, toggle] = useState(false);
   const [selection, select] = useState<Row[]>([]);
+  const [showChecks, setChecks] = useState(false);
   const anchor = useRef<Row | undefined>(undefined);
   const [sort, order] = useState<Sort>({ key: "name", desc: false });
   const [rename, edit] = useState<Rename>();
@@ -170,6 +179,7 @@ export function FilePane({ session, folder, host, busy, activeDrop, actions, rec
   const sendLabel = local ? "上传所选" : "下载所选";
   const Send = local ? ArrowUpFromLine : ArrowDownToLine;
   const openDocument = useContext(OpenDocument);
+  const panel = useContext(FileEditorPanel);
   useEffect(() => {
     if (!copyNotice) return;
     const timer = setTimeout(() => reportCopy(""), 2400);
@@ -200,7 +210,7 @@ export function FilePane({ session, folder, host, busy, activeDrop, actions, rec
     if (disabled) setMenu(undefined);
   }, [disabled]);
 
-  function open(entry: Row, beside = false) {
+  function open(entry: Row, beside = !local) {
     if (!dir || disabled || !openable(entry)) return;
     if (entry.kind === "directory") void read(joinPath(current, entry.name));
     else if (editable(entry.name) && (!local || entry.token)) {
@@ -267,7 +277,10 @@ export function FilePane({ session, folder, host, busy, activeDrop, actions, rec
     if (cmd && key === "a") selectAll(true);
     else if (cmd && key === "f") search("");
     else if (cmd && e.shiftKey && key === "n") newFolder();
-    else if (key === "escape" && checked.length) reset();
+    else if (key === "escape" && (checked.length || showChecks)) {
+      reset();
+      setChecks(false);
+    }
     else {
       fileShortcut(e, folder, disabled);
       return;
@@ -291,6 +304,7 @@ export function FilePane({ session, folder, host, busy, activeDrop, actions, rec
           ? { label: "选择本机目录", icon: FolderOpen, run: () => void read(null, [], "choose") }
           : { label: "上传文件", icon: ArrowUpFromLine, disabled: !uploadable, run: () => void upload() },
         { label: "刷新目录", icon: RefreshCw, run: () => void refresh() },
+        { label: "全选可传输文件", icon: ListChecks, shortcut: "⌘ A", disabled: !transferable.length, run: () => selectAll(true) },
         {
           label: hidden ? "隐藏以点开头的文件" : "显示隐藏文件",
           icon: hidden ? EyeOff : Eye,
@@ -318,16 +332,16 @@ export function FilePane({ session, folder, host, busy, activeDrop, actions, rec
       {
         label: entry.kind === "file" && !isDocument ? "快速查看" : "打开",
         icon: entry.kind === "directory" ? FolderOpen : isDocument ? FileCode : Eye,
-        shortcut: "↵",
+        shortcut: isDocument && !local ? "" : "↵",
         disabled: !openable(entry),
-        run: () => open(entry),
+        run: () => open(entry, false),
       },
     ];
     if (isDocument)
       items.push({
         label: "在右侧打开",
         icon: Columns2,
-        shortcut: "⌥ ↵",
+        shortcut: local ? "⌥ ↵" : "↵",
         disabled: !openable(entry),
         run: () => open(entry, true),
       });
@@ -373,12 +387,24 @@ export function FilePane({ session, folder, host, busy, activeDrop, actions, rec
     <section
       data-file-side={side}
       className="fm-pane"
+      hidden={local && localHidden}
       aria-label={label + "文件"}
       aria-busy={loading}
       onKeyDown={keys}
     >
       <header className="fm-title">
-        {local ? <Monitor /> : <Server />}
+        {(local || localHidden) && (
+          <button
+            className="fm-toggle"
+            aria-label={local ? "折叠本机栏" : "展开本机栏"}
+            title={local ? "折叠本机栏" : "展开本机栏" + (destination ? " · 下载到 " + destination : "")}
+            aria-expanded={!localHidden}
+            onClick={toggleLocal}
+          >
+            {local ? <PanelLeftClose /> : <PanelLeftOpen />}
+          </button>
+        )}
+        {!local && <Server />}
         <strong
           title={
             local
@@ -443,8 +469,19 @@ export function FilePane({ session, folder, host, busy, activeDrop, actions, rec
               <span>上传文件</span>
             </button>
           )}
+          {!local && panel && !panel.expanded && (
+            <button className="fm-toggle" title={"展开右侧编辑器 · " + panel.name}
+              aria-label="展开右侧编辑器" onClick={panel.toggle}>
+              <PanelRightOpen />
+            </button>
+          )}
         </div>
       </header>
+      {!local && localHidden && destination && (
+        <button className="fm-destination" title={"展开本机栏 · 下载到 " + destination} onClick={toggleLocal}>
+          <ArrowDownToLine /> 下载到 <span>{destination}</span>
+        </button>
+      )}
       <nav className="fm-address" aria-label={label + "导航"}>
         <FileNavigation folder={folder} disabled={disabled} />
       </nav>
@@ -498,6 +535,7 @@ export function FilePane({ session, folder, host, busy, activeDrop, actions, rec
       )}
       <div
         className="fm-list"
+        data-checks={showChecks}
         key={current + ":" + folder.pages.length}
         onClick={(e) => {
           if (e.target === e.currentTarget && !disabled) reset();
@@ -509,7 +547,7 @@ export function FilePane({ session, folder, host, busy, activeDrop, actions, rec
         }}
       >
         <div className="fm-head">
-          <input
+          {showChecks && <input
             type="checkbox"
             aria-label="全选本页可传输文件"
             title="全选本页可传输文件"
@@ -519,10 +557,20 @@ export function FilePane({ session, folder, host, busy, activeDrop, actions, rec
               if (el) el.indeterminate = !all && picked.length > 0;
             }}
             onChange={(e) => selectAll(e.target.checked)}
-          />
+          />}
           <div className="fm-grid">
             <FileSort sort={sort} change={order} />
           </div>
+          <button
+            className="fm-multi"
+            title={showChecks ? "隐藏勾选框 · 保留已选文件" : "显示勾选框 · 也可按住 ⌘ 点选、Shift 连选、⌘ A 全选"}
+            aria-label="多选文件"
+            aria-pressed={showChecks}
+            disabled={disabled || (!showChecks && !transferable.length)}
+            onClick={() => setChecks(!showChecks)}
+          >
+            <ListChecks /><span>{showChecks ? "完成" : "多选"}</span>
+          </button>
         </div>
         {rows.map((entry) => {
           const directory = entry.kind === "directory";
@@ -531,7 +579,7 @@ export function FilePane({ session, folder, host, busy, activeDrop, actions, rec
             ? "双击打开目录"
             : openable(entry)
               ? editable(entry.name)
-                ? "双击编辑 · 按住 Option 在右侧打开"
+                ? local ? "双击编辑 · 按住 Option 在右侧打开" : "双击在右侧编辑 · 右键可单独打开"
                 : "双击快速查看"
               : "该项仅可查看信息";
           const selectable = canSelect(entry);
@@ -540,7 +588,7 @@ export function FilePane({ session, folder, host, busy, activeDrop, actions, rec
           const group = selected && multiple;
           const title = group
             ? sendLabel + " " + picked.length + " 项"
-            : (local ? "上传到右栏 · " : elsewhere ? "下载到其他目录 · " : "下载到左栏 · ") + entry.name;
+            : (local ? "上传到远程 · " : elsewhere ? "下载到其他目录 · " : "下载到 " + destination + " · ") + entry.name;
           return (
             <div
               className={"fm-row" + (selected ? " selected" : "")}
@@ -561,7 +609,7 @@ export function FilePane({ session, folder, host, busy, activeDrop, actions, rec
                 />
               ) : (
                 <>
-                  {selectable && selectableFiles ? (
+                  {showChecks && (selectable && selectableFiles ? (
                     <input
                       type="checkbox"
                       aria-label={"选择 " + entry.name}
@@ -572,7 +620,7 @@ export function FilePane({ session, folder, host, busy, activeDrop, actions, rec
                     />
                   ) : (
                     <i className="fm-spacer" />
-                  )}
+                  ))}
                   <button
                     className="fm-entry fm-grid"
                     title={entry.name + " · " + tip}
@@ -586,9 +634,9 @@ export function FilePane({ session, folder, host, busy, activeDrop, actions, rec
                       if (e.button !== 0 || e.ctrlKey || e.metaKey || e.shiftKey || !canDrag) return;
                       begin(e, side, group ? picked : [entry]);
                     }}
-                    onClick={(e) => choose(entry, e.metaKey || e.ctrlKey, e.shiftKey)}
+                    onClick={(e) => choose(entry, e.metaKey || e.ctrlKey || (showChecks && !e.shiftKey), e.shiftKey)}
                     onDoubleClick={(e) => {
-                      if (!e.metaKey && !e.ctrlKey && !e.shiftKey) open(entry, e.altKey);
+                      if (!e.metaKey && !e.ctrlKey && !e.shiftKey) open(entry, !local || e.altKey);
                     }}
                     onKeyDown={(e) => {
                       if (e.nativeEvent.isComposing || disabled) return;
@@ -600,7 +648,7 @@ export function FilePane({ session, folder, host, busy, activeDrop, actions, rec
                       }
                       if (e.key === "Enter") {
                         e.preventDefault();
-                        open(entry, e.altKey);
+                        open(entry, !local || e.altKey);
                       }
                       if (e.key === " " && selectable) {
                         e.preventDefault();
@@ -673,7 +721,7 @@ export function FilePane({ session, folder, host, busy, activeDrop, actions, rec
               <>
                 <FolderOpen />
                 <span>目录为空</span>
-                <small>{local ? "从右栏拖入文件下载" : "从左栏或 Finder 拖入文件上传"}</small>
+                <small>{local ? "从远程栏拖入文件下载" : localHidden ? "从 Finder 拖入文件上传" : "从左栏或 Finder 拖入文件上传"}</small>
               </>
             )}
           </div>

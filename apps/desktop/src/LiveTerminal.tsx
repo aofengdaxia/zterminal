@@ -84,7 +84,8 @@ export default function LiveTerminal({ target, fontSize, focus, begin, tabId, se
   const browsing = useRef(false);
   browsing.current = history.visible || search;
   const openFile = useContext(OpenDocument);
-  const canOpen = documentsSupported() && (!target || assistant);
+  const canPick = documentsSupported() && (!target || assistant);
+  const canOpen = canPick && localShell() !== "PowerShell";
   const directories = useRef<ReturnType<typeof shellDirectories> | null>(null);
   const pressed = useRef<{ x: number; y: number; file: DocumentAddress } | null>(null);
   const [pathMenu, setPathMenu] = useState<{ at: MenuPoint; address: DocumentAddress }>();
@@ -105,6 +106,7 @@ export default function LiveTerminal({ target, fontSize, focus, begin, tabId, se
     }
   }
   function enterPath() {
+    if (!canOpen) return openFile({ op: "pick" });
     const selected = view.current?.term.getSelection() ?? "";
     openFile({ op: "address", host: target, initial: documentAddress(selected) ? selected.trim() : undefined });
   }
@@ -631,14 +633,15 @@ export default function LiveTerminal({ target, fontSize, focus, begin, tabId, se
         {connected && integrated && <small>{(target ? "Bash" : localShell()) + (history.enabled ? " · 历史" : " · 高亮")}</small>}
         <small>{dimensions}</small>
         <span role="status" data-ended={done} data-pending={!!notice && !notice.code} title={label}>{label}</span>
-        {connected && !asking && canOpen && <button className="live-explain" aria-label="打开文件"
-          title={target?"打开远程文件 · ⌘ O · 也可单击文件名":"输入路径或选择本机文件 · 也可单击文件名"}
+        {connected && !asking && canPick && <button className="live-explain" aria-label="打开文件"
+          title={!canOpen ? "选择本机脚本或文档 · Ctrl Shift O" :
+            target ? "打开远程文件 · ⌘ O · 也可单击文件名" : "输入路径或选择本机文件 · 也可单击文件名"}
           onMouseDown={e=>e.preventDefault()} onClick={enterPath}><FolderOpen/><small>打开文件</small></button>}
         {connected && !asking && canOpen &&
           <button className="live-explain" aria-label="定位服务配置" title="定位服务配置 · Nginx / PHP-FPM"
             onClick={()=>locateFiles()}><FileSearch/><small>配置</small></button>}
         {assistant && connected && !asking && <button className="live-explain" aria-label="解读输出"
-          title="解读选区或最近一次可见输出，空提示符下可按 Tab"
+          title="结合对应命令解读选区或最近一次可见输出，空提示符下可按 Tab"
           onMouseDown={e => e.preventDefault()} onClick={() => view.current?.explainOutput()}>
           <BookOpenText /><small>解读</small>
         </button>}

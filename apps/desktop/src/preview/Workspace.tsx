@@ -390,7 +390,7 @@ export function NewTab({
       {macHostsSupported() || ownerSupported() ? (
         <OwnerHosts files={kind === "files"} openShell={openShell} openFiles={openFiles} />
       ) : live ? (
-        <p>当前 Windows 版本仅支持本地终端，尚未接入 SSH 和文件传送。</p>
+        <p>当前 Windows 版本支持本地终端和文档编辑，尚未接入 SSH 和文件传送。</p>
       ) : (
         <Connections
           key={kind}

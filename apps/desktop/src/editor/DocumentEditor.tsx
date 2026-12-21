@@ -14,6 +14,7 @@ import {
   History,
   LoaderCircle,
   Monitor,
+  PanelRightClose,
   RefreshCw,
   Save,
   Search,
@@ -28,7 +29,7 @@ import type { Bindings, EditorTab, Version } from "./workflow";
 import { collect, proposals, reviewBatch, type Change, type Reply } from "./linked";
 import { ServicePanel } from "./ServicePanel";
 import { useCloseWarning } from "../CloseGuard";
-import { macHostsSupported } from "../owner";
+import { localShell, macHostsSupported } from "../owner";
 import { modelError } from "../liveModel";
 import { OpenDocument, problem, request, type DraftFile } from "./client";
 import { describe, detect, locateSettings, replacement, type Suggestion } from "./understand";
@@ -44,6 +45,7 @@ type Props = {
   bindings: Bindings;
   active: boolean;
   visible: boolean;
+  panel?: { collapse: () => void; close: () => void };
   dirty: (value: boolean) => void;
   settings: () => void;
 };
@@ -78,7 +80,7 @@ const phrases = {
   "Selection deleted": "选区已删除",
 };
 
-export default function DocumentEditor({ tab, bindings, peers, active, visible, dirty, settings }: Props) {
+export default function DocumentEditor({ tab, bindings, peers, active, visible, dirty, settings, panel }: Props) {
   const { file, target, location } = tab;
   const openFile = useContext(OpenDocument);
   const [inspecting, inspect] = useState(false);
@@ -89,7 +91,7 @@ export default function DocumentEditor({ tab, bindings, peers, active, visible, 
   }, [peers]);
   const [format] = useState(() => detect(file.name, file.text));
   const visual = format === "Markdown" || format === "HTML";
-  const service = !file.demo && ["Nginx", "CONF", "INI"].includes(format);
+  const service = !file.demo && localShell() !== "PowerShell" && ["Nginx", "CONF", "INI"].includes(format);
   const ai = !file.demo && macHostsSupported();
   const parent = useRef<HTMLDivElement>(null);
   const field = useRef<HTMLInputElement>(null);
@@ -443,6 +445,12 @@ export default function DocumentEditor({ tab, bindings, peers, active, visible, 
             <Save />
             <span>保存</span>
           </button>
+          {panel && <>
+            <button className="doc-collapse" title="折叠编辑器并保留草稿" aria-label="折叠右侧编辑器" onClick={panel.collapse}>
+              <PanelRightClose />
+            </button>
+            <button title="关闭当前文档" aria-label="关闭右侧编辑器" onClick={panel.close}><X /></button>
+          </>}
         </div>
       </header>
       <div className={"doc-work" + (preview ? " previewing" : "")}>

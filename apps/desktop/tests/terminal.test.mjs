@@ -265,29 +265,107 @@ test("only a bounded, filtered question and a known suggestion are linked", () =
 
 function resultFixture(integrated = false) {
   let parsed, selection;
+  const wrapped = new Set(), hidden = new Set();
   const rows = ["older output", "$ "];
   const buffer = {
     type: "normal", baseY: 0, viewportY: 0,
     get cursorY() { return rows.length - 1; },
     get cursorX() { return rows.at(-1).length; },
     getLine: y => rows[y] === undefined ? undefined : ({
-      getCell: x => ({ isInvisible: () => false, getChars: () => rows[y][x] ?? "", getWidth: () => 1 }),
+      isWrapped: wrapped.has(y),
+      getCell: x => ({ isInvisible: () => hidden.has(y), getChars: () => rows[y][x] ?? "", getWidth: () => 1 }),
       translateToString: () => rows[y],
     }),
   };
   const disposable = { dispose() {} };
   const output = trackOutput({
     cols: 80, buffer: { active: buffer, onBufferChange: () => disposable },
-    registerMarker: () => ({ line: buffer.cursorY, dispose() { this.isDisposed = true; } }),
+    registerMarker: (offset = 0) => ({ line: buffer.cursorY + offset, dispose() { this.isDisposed = true; } }),
     hasSelection: () => !!selection,
     getSelectionPosition: () => selection, getSelection: () => rows[selection.start.y],
     onWriteParsed(fn) { parsed = fn; return disposable; }, onResize: () => disposable,
   }, () => integrated);
 
-  return { buffer, rows, output, parsed, select(y) {
+  return { buffer, rows, output, parsed, wrapped, hidden, select(y) {
     selection = y === undefined ? undefined : { start: { y, x: 0 }, end: { y, x: 3 } };
   } };
 }
+
+test("manual Tab uses the final SSH echo and associates only selections inside that result", () => {
+  const { rows, output, parsed, select } = resultFixture();
+  rows[1] += "df";
+  assert.equal(output.begin(), false);
+  rows[1] += " -h / | tail -n 1";
+  rows.push("disk 70%", "$ ");
+  parsed();
+  assert.equal(output.takeSummary(), undefined);
+  assert.equal(output.read().command, "df -h / | tail -n 1");
+  assert.equal(output.read().origin, undefined);
+  select(2);
+  assert.equal(output.read().command, "df -h / | tail -n 1");
+  select(0);
+  assert.equal(output.read().command, undefined);
+  select();
+  output.forget();
+  assert.equal(output.read().command, undefined);
+  rows[3] += "ping 192.0.2.1";
+  output.begin();
+  rows.push("ok", "$ ");
+  parsed();
+  assert.equal(output.read().command, "ping <地址>");
+  select(2);
+  assert.equal(output.read().command, undefined);
+  output.dispose();
+});
+
+test("wrapped, hidden, private and history-suppressed command echoes cannot leak into a summary", () => {
+  const { rows, output, parsed, select, wrapped, hidden } = resultFixture();
+  rows[1] += "ls -l ";
+  rows.push("/Users/example/test");
+  wrapped.add(2);
+  output.begin();
+  rows.push("ok", "$ ");
+  parsed();
+  assert.equal(output.read().command, "ls -l /Users/<用户>/test");
+  assert.equal(output.read().text, "ok");
+  hidden.add(2);
+  assert.equal(output.read().text, undefined);
+  select(3);
+  assert.equal(output.read().text, undefined);
+  select();
+  for (const command of ["printenv", "echo $API_KEY", "mysql -udb -pprivate", "cat ~/.ssh/config",
+    "curl -u user:private https://test.invalid", "curl -H 'X-Auth: fixture' https://test.invalid",
+    "ssh -i /tmp/host demo", "redis-cli -afixture", "echo --token private", "security find-generic-password"]) {
+    rows[rows.length - 1] += command;
+    output.begin();
+    rows.push("unlabelled", "$ ");
+    parsed();
+    assert.equal(output.read().text, undefined, command);
+    select(rows.length - 2);
+    assert.equal(output.read().text, undefined, command);
+    select();
+  }
+  rows[rows.length - 1] += " df -h";
+  output.begin();
+  rows.push("ok", "$ ");
+  parsed();
+  assert.equal(output.read().command, undefined);
+  assert.equal(output.read().text, "ok");
+  output.dispose();
+});
+
+test("safe option case is preserved and changing the original prompt invalidates the command", () => {
+  const { rows, output, parsed } = resultFixture();
+  const command = "mysql -P3306 -e 'select 1'";
+  rows[1] += command;
+  output.begin();
+  rows.push("1", "$ ");
+  parsed();
+  assert.equal(output.read().command, command);
+  rows[1] = "# unexpected";
+  assert.equal(output.read().text, undefined);
+  output.dispose();
+});
 
 test("the result action and question belong only to their submitted command and its rows", () => {
   const { buffer, rows, output, parsed, select } = resultFixture();
@@ -315,6 +393,7 @@ test("the result action and question belong only to their submitted command and 
     rows.push("result", "$ ");
     parsed();
     assert.equal(output.read().origin, command === origin.command ? origin : undefined);
+    if (command === "df -i") assert.equal(output.read().command, command);
   }
   output.begin();
   rows.push("first", "last     ", "   ", "$ ");
@@ -369,6 +448,7 @@ test("a summary is consumed once, after the real shell boundary and prompt, incl
   rows.push("$ ");
   output.event("D", 0);
   assert.equal(output.read().text, "foo");
+  assert.equal(output.read().command, "ls");
   assert.equal(output.read().exitCode, 0);
   assert.equal(output.read().origin, undefined);
   assert.equal(output.takeSummary(), undefined);

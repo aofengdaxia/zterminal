@@ -113,7 +113,7 @@ export function OutputNote({ term, locate, output, close, settings, explain, rem
   if (!output) return <div ref={note} className="ai-output-note ai-result-action">
     <button type="button" className="ai-comment ai-result-hint" aria-label="解读结果" aria-keyshortcuts="Tab"
       onMouseDown={event => event.preventDefault()} onClick={explain}
-      title="将本次可见输出交给 AI 解读"><span>按 Tab 解读结果</span></button>
+      title="将本次命令和可见输出交给 AI 解读"><span>按 Tab 解读结果</span></button>
   </div>;
 
   const description = [output.origin?.question.replaceAll("\n", " · ") || output.title, output.note].join(" · ");
@@ -131,7 +131,7 @@ export function OutputNote({ term, locate, output, close, settings, explain, rem
     }}>
     <div className="ai-comment" aria-live="polite">
       {output.localAnswer ? <OutputAnswer text={output.localAnswer} /> : output.text
-        ? <AssistantExplanation remember={remember} target="output" text={output.text} exitCode={output.exitCode} origin={output.origin} restore={output.restore} settings={settings} />
+        ? <AssistantExplanation remember={remember} target="output" text={output.text} exitCode={output.exitCode} origin={output.origin} manualCommand={output.command} restore={output.restore} settings={settings} />
         : <div className="ai-detail" role="status">{output.note}</div>}
       {quote && <div className="ai-continue">
         <button title={"只发送原问题、退出码和这条脱敏结论，下一条命令仍需确认\n" + quote.text}
@@ -163,6 +163,7 @@ type Props = {
   text: string;
   revision?: string;
   exitCode?: number;
+  manualCommand?: string;
   origin?: Origin;
   restore?: (answer: string) => string;
   settings: () => void;
@@ -170,9 +171,9 @@ type Props = {
 
 // Explanation text never passes through the executable suggestion parser,
 // enters recent turns, or replaces the current command.
-export function AssistantExplanation({ target, text, revision, origin, exitCode, restore, settings, remember }: Props) {
+export function AssistantExplanation({ target, text, revision, origin, manualCommand, exitCode, restore, settings, remember }: Props) {
   const question = origin?.question;
-  const command = target === "output" ? origin?.command : undefined;
+  const command = target === "output" ? origin?.command ?? manualCommand : undefined;
   const version = origin?.revision ?? revision;
   const offer = useEffectEvent((answer: string, revision?: string) => {
     if (target !== "output" || !revision || !remember || privateText(answer)) return;
@@ -185,7 +186,7 @@ export function AssistantExplanation({ target, text, revision, origin, exitCode,
   const [error, fail] = useState("");
   useEffect(() => {
     let live = true;
-    if (privateText(text)) {
+    if (privateText(text) || (command && privateText(command))) {
       fail("内容可能包含凭据，已阻止发送。");
       return;
     }
@@ -193,15 +194,24 @@ export function AssistantExplanation({ target, text, revision, origin, exitCode,
     queueMicrotask(async () => {
       if (!live) return;
       try {
+        // Manual results have no prior conversation. Bind the user's Tab
+        // action to the saved model without authorizing automatic summaries.
+        let bound = version;
+        if (command && !origin && !bound) {
+          const saved = await modelRequest({ op: "read" });
+          if (!live) return;
+          if (saved.kind !== "settings" || !saved.revision) throw "model_missing";
+          bound = saved.revision;
+        }
         const reply = await modelRequest({
-          op: "explain", target, text, revision: version,
+          op: "explain", target, text, revision: bound,
           ...(exitCode !== undefined && { exit_code: exitCode }),
           ...(question && { question }), ...(command && { command }),
         });
         if (!live) return;
         if (reply.kind !== "explanation" || !reply.text.trim()) throw "model_response";
         display(reply.text.trim());
-        offer(reply.text.trim(), reply.revision ?? version);
+        offer(reply.text.trim(), reply.revision ?? bound);
       } catch (reason) {
         if (live) fail(modelError(reason));
       }

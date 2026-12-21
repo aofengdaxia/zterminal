@@ -199,6 +199,19 @@ mod tests {
             read(&sftp, link.to_str().unwrap()).await,
             Err(BLOCKED)
         ));
+        let script = root.join("脚本.sh");
+        let script_name = script.to_str().unwrap();
+        fs::write(&script, "#!/bin/sh\ntouch ./ran\n").unwrap();
+        fs::set_permissions(&script, fs::Permissions::from_mode(0o750)).unwrap();
+        let before = read(&sftp, script_name).await.unwrap();
+        let text = before.text().unwrap() + "# edited\n";
+        let data = before.encode(&text).unwrap();
+        let after = publish(&sftp, script_name, &before, &data, || Ok(()))
+            .await
+            .unwrap();
+        assert_eq!(after.mode, 0o750);
+        assert_eq!(fs::read_to_string(script).unwrap(), text);
+        assert!(!root.join("ran").exists());
         sftp.close().await.unwrap();
         drop(sftp);
         shutdown.shutdown(std::net::Shutdown::Both).unwrap();

@@ -86,6 +86,26 @@ mod tests {
     use super::*;
     use std::{fs, os::unix::fs::symlink};
     #[test]
+    fn editing_shell_sources_preserves_execute_bits_without_running_them() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().canonicalize().unwrap();
+        let path = root.join("检查.sh");
+        let marker = root.join("ran");
+        let body = format!("#!/bin/sh\ntouch '{}'\n", marker.display());
+        for mode in [0o750, 0o600] {
+            fs::write(&path, &body).unwrap();
+            fs::set_permissions(&path, Permissions::from_mode(mode)).unwrap();
+            let resolved = resolve(&path, &root.join("private")).unwrap();
+            let before = read(&resolved).unwrap();
+            let text = before.text().unwrap() + "# 说明\n";
+            let after = publish(&resolved, &before, &before.encode(&text).unwrap()).unwrap();
+            assert_eq!(after.text().unwrap(), text);
+            assert_eq!(after.mode, mode);
+            assert!(!marker.exists());
+        }
+    }
+
+    #[test]
     fn preserves_mode_bom_crlf_and_rejects_changed_or_linked_source() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().canonicalize().unwrap().join("php.ini");

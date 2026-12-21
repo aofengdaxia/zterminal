@@ -6,7 +6,7 @@ import { maskAddresses, protectOutputAddresses } from "./outputAddresses.ts";
 // arbitrary shell text or from the last conversation in the tab.
 export type Origin = { revision: string; question: string; command: string; step?: number };
 export type OutputExcerpt = {
-  title: string; text?: string; note: string; origin?: Origin;
+  title: string; text?: string; note: string; origin?: Origin; command?: string;
   exitCode?: number; localAnswer?: string; restore?: (answer: string) => string;
 };
 const select = "请选中要解读的内容，再按 Tab。";
@@ -31,6 +31,21 @@ function redactAccounts(text: string) {
   return text
     .replace(/\/(Users|home)\/[^/\s]+/g, "/$1/<用户>")
     .replace(/\b[\w.+-]+@[\w.-]+\b/g, "<账号>");
+}
+
+// A command may print a bare secret even if the output itself looks harmless.
+// Also check short credential flags which do not contain the word "password".
+function unsafeSource(command: string) {
+  if (privateText(command) ||
+    /(?:^|[\s/|;&(])(?:env|printenv|set|export|history|security|keychain|pass|op|gpg|sshpass)(?=$|[\s|;&)])/i.test(command) ||
+    /\$\{?\w*(?:pass|secret|token|key)|(?:^|[\/\s])\.(?:env|ssh|aws|gnupg|kube)\b|\b(?:secrets?|id_rsa|id_ed25519)\b|\.pem\b/i.test(command) ||
+    /(?:password|passwd|token|api.?key|credential|passphrase|cookie|authorization|private.?key|密钥|密码|口令|令牌|验证码)/i.test(command) ||
+    /(?:^|\s)(?:--(?:user|proxy-user|pass|key|cert|identity-file)[ =]|-u\s*\S+:)/.test(command)) return true;
+  // Short options are tool-specific and case-sensitive, e.g. MySQL -P is a port.
+  return /\b(?:mysql\w*|mariadb\w*)\b.*\s-p\S/.test(command)
+    || /\bredis-cli\b.*\s-a/.test(command)
+    || /\b(?:ssh|scp|sftp)\b.*\s-i/.test(command)
+    || /\bcurl\b.*\s-[bHuU]/.test(command);
 }
 
 // Keep only the user’s wording in the current open exchange. Later turns
@@ -69,18 +84,19 @@ export function excerpt(raw: string, selected: boolean, clipped = false): Output
   return { title, ...safe, note: note + (safe.text === text ? "" : " · 已隐去部分标识") };
 }
 
-function visibleRow(term: Terminal, row: number) {
+function visibleRow(term: Terminal, row: number, trim = true) {
   const line = term.buffer.active.getLine(row);
   if (!line) return;
   for (let x = 0; x < term.cols; x++) if (line.getCell(x)?.isInvisible()) return;
-  return line.translateToString(true);
+  return line.translateToString(trim);
 }
 
 // Track positions, not a second PTY transcript. For a standard SSH shell
 // without C/D markers, use a user-submitted prompt and its next empty prompt.
 export function trackOutput(term: Terminal, expectsMarkers: () => boolean = () => false) {
   let submitted: IMarker | undefined;
-  let promptLength = 0;
+  let prefix = "";
+  let manual = false;
   let promptSign: string | undefined;
   const sign = (prompt: string) => prompt.match(/[#$%❯➜]/u)?.[0];
   let start: IMarker | undefined;
@@ -90,7 +106,7 @@ export function trackOutput(term: Terminal, expectsMarkers: () => boolean = () =
   let automatic = false;
   let staged: { origin: Origin; expected: string } | undefined;
   function cancelSummary() { automatic = false; }
-  function forget() { cancelSummary(); origin = undefined; staged = undefined; }
+  function forget() { cancelSummary(); origin = undefined; staged = undefined; manual = false; }
   function reset() {
     forget();
     submitted?.dispose();
@@ -110,16 +126,20 @@ export function trackOutput(term: Terminal, expectsMarkers: () => boolean = () =
     }
   }
   function begin(direct?: Origin) {
-    const line = echoPrompt(term);
+    const b = term.buffer.active;
+    let offset = 0;
+    while (offset > -64 && b.getLine(b.baseY + b.cursorY + offset)?.isWrapped) offset--;
+    const line = echoPrompt(term, offset);
     // Tab is editable. Link it only if the unmodified command actually
     // echoed at this prompt before the user pressed Return.
-    const linked = direct ?? (staged && line?.text === staged.expected ? staged.origin : undefined);
+    const linked = direct ?? (offset === 0 && staged && line?.text === staged.expected ? staged.origin : undefined);
     reset();
     if (line) {
-      submitted = term.registerMarker(0);
-      promptLength = line.prompt.length;
+      submitted = term.registerMarker(offset);
+      prefix = line.prompt;
       promptSign = sign(line.prompt);
       if (submitted) origin = linked;
+      manual = !!submitted && !linked;
       automatic = !!origin;
     }
     return automatic;
@@ -137,7 +157,19 @@ export function trackOutput(term: Terminal, expectsMarkers: () => boolean = () =
   }
   function echoedCommand() {
     if (!submitted || submitted.isDisposed) return;
-    return visibleRow(term, submitted.line)?.slice(promptLength).trim();
+    // Read the final echo, including late SSH packets and soft wraps. Never
+    // recover a command from keystrokes, history, the prompt or nearby output.
+    const b = term.buffer.active;
+    const until = start?.line ?? end?.line ?? b.baseY + b.cursorY;
+    let text = "";
+    for (let row = submitted.line; row < until && row - submitted.line <= 64; row++) {
+      const more = !!b.getLine(row + 1)?.isWrapped;
+      const part = visibleRow(term, row, !more);
+      if (part === undefined) return;
+      text += part;
+      if (!more) return text.startsWith(prefix) ? text.slice(prefix.length).trimEnd() : undefined;
+      if (text.length > prefix.length + 1024) return;
+    }
   }
   const parsed = term.onWriteParsed(() => {
     const b = term.buffer.active;
@@ -149,7 +181,7 @@ export function trackOutput(term: Terminal, expectsMarkers: () => boolean = () =
     const line = echoPrompt(term);
     if (!line || sign(line.prompt) !== promptSign || !emptyPrompt(term)) return;
     // Only associate an AI question with the matching, visible command echo.
-    if (origin && echoedCommand() !== origin.command.trim()) forget();
+    if (origin && echoedCommand()?.trim() !== origin.command.trim()) forget();
     end = term.registerMarker(0);
   });
   const switchBuffer = term.buffer.onBufferChange(reset);
@@ -157,7 +189,9 @@ export function trackOutput(term: Terminal, expectsMarkers: () => boolean = () =
 
   function bounds() {
     if (!submitted || !end || (start ?? submitted).isDisposed || end.isDisposed) return;
-    return { first: start ? start.line : submitted.line + 1, last: end.line };
+    let first = start ? start.line : submitted.line + 1;
+    if (!start) while (first < end.line && term.buffer.active.getLine(first)?.isWrapped) first++;
+    return { first, last: end.line };
   }
   function atResult() {
     const b = term.buffer.active;
@@ -205,10 +239,21 @@ export function trackOutput(term: Terminal, expectsMarkers: () => boolean = () =
     }
   }
 
-  function withOrigin(value: OutputExcerpt) {
-    if (!value.text || !origin) return value;
-    const command = maskAddresses(redactAccounts(origin.command));
-    return { ...value, origin: command === origin.command ? origin : { ...origin, command } };
+  function withContext(value: OutputExcerpt): OutputExcerpt {
+    if (!value.text) return value;
+    if (!submitted || submitted.isDisposed) return { title: value.title, note: blocked };
+    const echo = echoedCommand();
+    if (echo === undefined || unsafeSource(echo) || (origin && unsafeSource(origin.command)))
+      return { title: value.title, note: blocked };
+    const context = exitCode === undefined ? value : { ...value, exitCode };
+    if (origin) {
+      const command = maskAddresses(redactAccounts(origin.command));
+      return { ...context, origin: command === origin.command ? origin : { ...origin, command } };
+    }
+    if (!manual || !echo || /^\s|[\p{C}\p{Zl}\p{Zp}]/u.test(echo)) return context;
+    const command = maskAddresses(redactAccounts(echo));
+    if (new TextEncoder().encode(command).length > 1024) return context;
+    return { ...context, command };
   }
 
   function read(): OutputExcerpt {
@@ -245,19 +290,11 @@ export function trackOutput(term: Terminal, expectsMarkers: () => boolean = () =
       // Only xterm's exact selection leaves this check.
       const result = excerpt(term.getSelection(), true);
       const range = bounds();
-      return range && first >= range.first && through < range.last ? withOrigin(result) : result;
+      return range && first >= range.first && through < range.last ? withContext(result) : result;
     }
     const range = atResult();
     if (!submitted || !range) {
       return { title, note: "无法确定上一次输出的范围。" + select };
-    }
-    // A secret printed alone can look like any other short string. Do
-    // not auto-select the result of an obvious credential/variable dump.
-    if (!submitted.isDisposed) {
-      const source = visibleRow(term, submitted.line);
-      const risky = /(?:^|[\s/|;&])(?:env|printenv|set|export|history|security|keychain|pass|op|gpg)(?:\s|$)|\$\{?\w*(?:password|secret|token|key)|(?:^|[\/\s])\.env\b|\b(?:secrets?|credentials?|id_rsa|id_ed25519)\b|\.pem\b/i;
-      if (source === undefined || privateText(source) || risky.test(source) || (origin && risky.test(origin.command)))
-        return { title, note: blocked };
     }
     const from = firstVisibleRow(range);
     const clipped = from > range.first && (range.first < b.viewportY || range.first < range.last - 80);
@@ -273,7 +310,7 @@ export function trackOutput(term: Terminal, expectsMarkers: () => boolean = () =
       ? { title, note: "没有文本输出 · " + (exitCode === undefined ? "退出码未知" : "退出码 " + exitCode),
           text: exitCode === undefined ? "没有可见的文本输出，退出码未知。" : "没有可见的文本输出。" }
       : excerpt(text, false, clipped);
-    return withOrigin(exitCode === undefined ? result : { ...result, exitCode });
+    return withContext(result);
   }
 
   // Only the user's acceptance of this specific suggestion arms a single

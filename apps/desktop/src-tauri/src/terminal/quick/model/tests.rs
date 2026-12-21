@@ -84,22 +84,26 @@ async fn fixture(
     (address, handle)
 }
 
-// Optional inference smoke test. Only a loopback port and synthetic snippets
+// Optional inference smoke tests. Only a loopback port and synthetic snippets
 // are accepted. Never read the desktop profile or print model responses.
-#[tokio::test]
-#[ignore = "requires an isolated OpenAI-compatible model on loopback"]
-async fn local_document_inference() {
-    use crate::editor::assistant;
+fn local_inference_account() -> Account {
     let port = std::env::var("ZT_TEST_MODEL_PORT")
         .unwrap()
         .parse::<u16>()
         .unwrap();
     let mut config = config(Format::Chat, format!("http://127.0.0.1:{port}/v1"));
     config.model = std::env::var("ZT_TEST_MODEL_NAME").unwrap();
-    let account = Account {
+    Account {
         config,
         key: String::new(),
-    };
+    }
+}
+
+#[tokio::test]
+#[ignore = "requires an isolated OpenAI-compatible model on loopback"]
+async fn local_document_inference() {
+    use crate::editor::assistant;
+    let account = local_inference_account();
     let excerpt = "memory_limit = 128M";
     let input = assistant::input(
         "ini",
@@ -119,28 +123,41 @@ async fn local_document_inference() {
             Explanation::Output,
             "HTTP/1.1 413 Request Entity Too Large",
             Some("上传失败的原因是什么？"),
-            None,
+            Some("curl -i -T demo.txt https://example.invalid/upload"),
             Some(0),
         )
         .await
         .unwrap();
-    assert!(note.contains("413") || note.contains("过大") || note.contains("大小"));
+    assert!(
+        ["413", "过大", "太大", "大小"]
+            .iter()
+            .any(|s| note.contains(s))
+    );
+}
+
+#[tokio::test]
+#[ignore = "requires an isolated OpenAI-compatible model on loopback"]
+async fn local_manual_result_inference() {
+    let account = local_inference_account();
+    // Manual output may be a single number. Its meaning comes from the
+    // submitted command, without an originating question or earlier turns.
+    for (command, unit, english) in [
+        ("wc -l < demo.txt", "行", "line"),
+        ("wc -c < demo.txt", "字节", "byte"),
+    ] {
+        let summary = account
+            .explain(Explanation::Output, "37", None, Some(command), Some(0))
+            .await
+            .unwrap();
+        assert!(summary.contains("37") && (summary.contains(unit) || summary.contains(english)));
+    }
 }
 
 #[tokio::test]
 #[ignore = "requires a local OpenAI-compatible model serving synthetic data"]
 async fn local_linked_inference() {
     use crate::editor::assistant;
-    let port = std::env::var("ZT_TEST_MODEL_PORT")
-        .unwrap()
-        .parse::<u16>()
-        .unwrap();
-    let mut config = config(Format::Chat, format!("http://127.0.0.1:{port}/v1"));
-    config.model = std::env::var("ZT_TEST_MODEL_NAME").unwrap();
-    let account = Account {
-        config,
-        key: String::new(),
-    };
+    let account = local_inference_account();
     let snippets = [
         ("conf", "client_max_body_size 10m;"),
         ("ini", "upload_max_filesize = 8M"),
@@ -508,7 +525,21 @@ async fn answer_uses_the_specific_question_and_suggestion_without_prior_turns() 
             (Some("fixture"), None),
             (Some("q"), Some("echo fixture")),
             (Some("q"), Some("ls\npwd")),
-            (None, Some("ls")),
+            (None, Some("env")),
+            (None, Some("mysql -pfixture-value")),
+            (None, Some("redis-cli -afixture")),
+            (None, Some("ssh -i /tmp/fixture host")),
+            (
+                None,
+                Some("curl -H 'X-Auth: fixture' https://example.invalid"),
+            ),
+            (None, Some("echo $DB_PASS")),
+            (None, Some("curl -u name:private https://example.invalid")),
+            (None, Some("cat /Users/someone/private.txt")),
+            (None, Some("cat ~/.ssh/id_ed25519")),
+            (None, Some("echo $API_TOKEN")),
+            (None, Some("ls\u{202e}")),
+            (None, Some(&"q".repeat(1025))),
             (Some("q"), Some("-----BEGIN PRIVATE KEY-----")),
             (Some("q"), Some(" ")),
             (Some(&"x".repeat(1025)), None),
@@ -518,5 +549,55 @@ async fn answer_uses_the_specific_question_and_suggestion_without_prior_turns() 
                 Some("explanation_blocked")
             );
         }
+    }
+}
+
+#[test]
+fn safe_command_context_keeps_option_case_pipes_and_units() {
+    for input in [
+        "mysql -P3306 -e 'select 1'",
+        "df -h / | tail -n 1",
+        "curl -I https://example.invalid",
+        "ps -u nobody",
+    ] {
+        assert!(!protected_command(input), "{input}");
+    }
+}
+
+#[tokio::test]
+async fn manual_output_includes_the_filtered_command_but_no_question_or_history() {
+    for format in [Format::Chat, Format::Responses, Format::Messages] {
+        let reply = match format {
+            Format::Chat => json!({"choices":[{"message":{"content":"剩余 49 GiB"}}]}),
+            Format::Responses => {
+                json!({"output":[{"type":"message","content":[{"type":"output_text","text":"剩余 49 GiB"}]}]})
+            }
+            Format::Messages => json!({"content":[{"type":"text","text":"剩余 49 GiB"}]}),
+        };
+        let (url, server) = fixture("200 OK", reply).await;
+        let entry = Account {
+            config: config(format, url),
+            key: "fixture".into(),
+        };
+        let command = "df -h / | tail -n 1";
+        let output = "Avail 49Gi";
+        let answer = entry
+            .explain(Explanation::Output, output, None, Some(command), Some(0))
+            .await
+            .unwrap();
+        assert_eq!(answer, "剩余 49 GiB");
+        let (_, body) = server.await.unwrap();
+        let messages = match format {
+            Format::Chat => &body["messages"].as_array().unwrap()[1..],
+            Format::Responses => body["input"].as_array().unwrap().as_slice(),
+            Format::Messages => body["messages"].as_array().unwrap().as_slice(),
+        };
+        assert_eq!(messages.len(), 1);
+        let data: Value = serde_json::from_str(messages[0]["content"].as_str().unwrap()).unwrap();
+        assert_eq!(
+            data,
+            json!({"output":output,"command":command,"exit_code":0})
+        );
+        assert!(body.get("tools").is_none());
     }
 }

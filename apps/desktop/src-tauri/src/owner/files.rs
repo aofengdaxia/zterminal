@@ -60,7 +60,7 @@ pub(crate) async fn choose_file(
                 "选择位置",
             )
         } else if editor {
-            ("打开配置文件或文档", FileChooserAction::Open, "打开")
+            ("打开脚本、配置文件或文档", FileChooserAction::Open, "打开")
         } else {
             ("选择已审核的本地文件", FileChooserAction::Open, "计算摘要")
         };

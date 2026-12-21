@@ -3,7 +3,10 @@ import { test } from "node:test";
 import { describe, detect, locateSettings, replacement } from "../src/editor/understand.ts";
 import { documentAddress, documentIntent, documentPaths, documentLinks, openPath } from "../src/editor/paths.ts";
 import { resolveInDirectory, shellDirectories } from "../src/editor/shellDirectory.ts";
-import { workspace, openDocument, measure } from "../src/preview/layout.ts";
+import {
+  activate, closeTab, connectFiles, dock, fileEditor, measure, openDocument,
+  resizeSplit, toggleFileEditor, workspace,
+} from "../src/preview/layout.ts";
 
 test("recognizes common configuration settings and document structure offline", () => {
   const nginx = "server {\nlisten 80;\nclient_max_body_size 4m;\n}";
@@ -30,6 +33,21 @@ test("only explicit absolute document references carry line numbers or draft que
   assert.equal(documentIntent("修改 /etc/php.ini 上传上限为 8M")?.question, "修改 当前文档 上传上限为 8M");
   assert.equal(documentIntent("cp /etc/php.ini /tmp/file"), undefined);
   assert.equal(documentIntent("打开 /etc/php.ini 和 /etc/other.ini"), undefined);
+});
+
+test("Shell scripts open as source, with local explanations and no execution intent", () => {
+  const script = "#!/bin/sh\nset -eu\n# 检查\ntarget=.\nif test -d \"$target\"; then\n  df -h \"$target\"\nfi\n";
+  assert.equal(detect("deploy.SH", script), "Shell");
+  assert.match(describe("Shell", script), /解释器 \/bin\/sh.*\n.*set.*\n.*赋值.*\n.*分支.*\n.*不会执行/s);
+  assert.deepEqual(documentAddress('"/srv/日常 检查.sh":6'), {path: "/srv/日常 检查.sh", line: 6});
+  assert.equal(documentPaths("  ./deploy.sh  ", true)[0].path, "deploy.sh");
+  assert.deepEqual(documentPaths("deploy.sh*   /opt/检查.SH*", true).map(l => [l.path, l.index]),
+    [["deploy.sh", 0], ["/opt/检查.SH", 13]]);
+  assert.equal(documentAddress("/opt/deploy.sh*"), undefined);
+  assert.equal(documentIntent("打开 /opt/deploy.sh*"), undefined);
+  assert.equal(documentIntent("帮我修改/opt/deploy.sh超时时间")?.path, "/opt/deploy.sh");
+  assert.equal(documentIntent("sh /opt/deploy.sh"), undefined);
+  assert.equal(documentAddress("/srv/deploy.sh.bak"), undefined);
 });
 
 test("finds active settings in large files without guessing between repeated sections", () => {
@@ -61,6 +79,40 @@ test("opening beside a terminal keeps the original session and activating it twi
   const next = openDocument(ws, doc, true);
   assert.deepEqual([...measure(next.tree).panes.keys()], [ws.active, next.active]);
   assert.equal(openDocument(next, doc).tabs.length, 2);
+});
+
+test("file browser reuses its right slot, remembers the divider and keeps collapsed editors alive", () => {
+  const host = { id: "one", revision: "1" };
+  const file = name => ({ kind: "editor", target: host, location: "/srv/" + name,
+    file: { id: name, name, text: "", crlf: false } });
+  let ws = connectFiles(workspace(true), host);
+  const browser = ws.active;
+  ws = openDocument(ws, file("one.sh"), true);
+  const first = ws.active;
+  assert.equal(fileEditor(ws, browser).expanded, true);
+  ws = { ...ws, tree: resizeSplit(ws.tree, "", 0.33) };
+  ws = toggleFileEditor(ws, browser);
+  assert.equal(ws.tree, browser);
+  assert.equal(ws.active, browser);
+  assert.equal(fileEditor(ws, browser).expanded, false);
+  ws = activate(ws, first);
+  assert.equal(ws.tree.ratio, 0.33);
+  ws = openDocument(activate(ws, browser), file("two.sh"), true);
+  const second = ws.active;
+  assert.equal(ws.tree.ratio, 0.33);
+  assert.deepEqual([...measure(ws.tree).panes.keys()], [browser, second]);
+  assert.equal(ws.tabs.filter(t => t.kind === "editor").length, 2);
+  ws = openDocument(activate(ws, browser), file("one.sh"), true);
+  assert.equal(ws.active, first);
+  assert.equal(ws.tabs.filter(t => t.kind === "editor").length, 2);
+  assert.equal(fileEditor(ws, browser).editor.id, first);
+  const custom = dock(ws, first, browser, "bottom");
+  assert.equal(fileEditor(custom, browser), undefined);
+  assert.equal(toggleFileEditor(custom, browser), custom);
+  ws = closeTab(ws, first);
+  assert.equal(ws.tree, browser);
+  assert.equal(fileEditor(ws, browser), undefined);
+  assert.ok(ws.tabs.some(t => t.id === second));
 });
 
 import { collect, proposals, reviewBatch } from "../src/editor/linked.ts";
@@ -116,7 +168,7 @@ test("quoted paths accept spaces and line numbers, unknown directories fall back
     "/etc/./x.conf",
     "//x.ini",
     "/etc/a\nfile.md",
-    "/etc/file.sh",
+    "/etc/file.exe",
   ]) {
     assert.equal(documentAddress(bad), undefined);
   }

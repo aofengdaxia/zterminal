@@ -83,6 +83,13 @@
 .doc-buttons {
   gap: 3px;
 }
+.doc-buttons .doc-collapse {
+  margin-left: 4px;
+  color: var(--sub);
+}
+.doc-buttons:has(.doc-collapse) {
+  flex-shrink: 0;
+}
 .doc-buttons .doc-save {
   color: #e9e4ff;
   background: #5945b6;
@@ -369,6 +376,17 @@
   }
 }
 @container (max-width:390px) {
+  .doc-tools:has(.doc-collapse) {
+    flex-wrap: wrap;
+    padding-block: 4px;
+  }
+  .doc-tools:has(.doc-collapse) .doc-place {
+    flex-basis: 100%;
+  }
+  .doc-tools:has(.doc-collapse) .doc-buttons {
+    width: 100%;
+    justify-content: space-between;
+  }
   .doc-actions .doc-format,
   .doc-place .lucide + span,
   .doc-buttons .doc-save span {

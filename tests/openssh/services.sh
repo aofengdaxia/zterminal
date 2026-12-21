@@ -55,6 +55,9 @@ pm = static
 pm.max_children = 1
 CONF
 chown -R sshtrial:sshtrial /etc/nginx /var/lib/nginx /var/log/nginx /etc/php
+printf '#!/bin/sh\ntouch /home/sshtrial/ran\n' >/home/sshtrial/check.sh
+chown sshtrial:sshtrial /home/sshtrial/check.sh
+chmod 0750 /home/sshtrial/check.sh
 /usr/sbin/sshd -f /dev/null -h /run/test-host -p 22222 -o ListenAddress=127.0.0.1 \
  -o AllowUsers=sshtrial -o DisableForwarding=yes -o PermitRootLogin=no -o PasswordAuthentication=yes -o UsePAM=no \
  -o "Subsystem=sftp internal-sftp"
@@ -62,3 +65,7 @@ SETUP
 docker exec -u sshtrial "$container" sh -ec 'nginx -t; php-fpm8.4 -t; nginx'
 docker exec -u desktop -w /home/desktop -e ZT_DESKTOP_PHASE=save -e ZT_DESKTOP_SERVICES=1 \
     "$container" /usr/local/bin/desktop-test --ignored --exact terminal::quick::tests::desktop_openssh_login
+docker exec -u sshtrial "$container" sh -ec '
+    test "$(stat -c %a /home/sshtrial/check.sh)" = 750
+    grep -qx "# reviewed" /home/sshtrial/check.sh
+    test ! -e /home/sshtrial/ran'

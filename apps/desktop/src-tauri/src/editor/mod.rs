@@ -1,13 +1,15 @@
 //! User-opened documents are separate from transfers and headless operations.
 //! The webview receives only a short-lived handle, display name and checked text.
-#[cfg(any(target_os = "macos", test))]
+#[cfg(any(target_os = "macos", all(unix, test)))]
 pub(crate) mod assistant;
 mod backup;
+#[cfg(unix)]
 mod service;
 #[cfg(all(test, target_os = "linux"))]
 pub(crate) use service::openssh_trial;
+#[cfg_attr(windows, path = "windows.rs")]
 mod local;
-#[cfg(any(target_os = "macos", test))]
+#[cfg(any(target_os = "macos", all(unix, test)))]
 mod remote;
 
 #[cfg(target_os = "macos")]
@@ -24,10 +26,27 @@ use std::{
     sync::{Arc, Mutex},
 };
 use tauri::{Manager, State, WebviewWindow};
+#[cfg(unix)]
 use zterminal_protocol::terminal::Target;
 
 type Result<T> = std::result::Result<T, &'static str>;
 const LIMIT: u64 = 256 * 1024;
+const EXTENSIONS: &[&str] = &[
+    "sh",
+    "ini",
+    "conf",
+    "config",
+    "properties",
+    "toml",
+    "yaml",
+    "yml",
+    "json",
+    "md",
+    "markdown",
+    "htm",
+    "html",
+    "txt",
+];
 const BLOCKED: &str = "editor_blocked";
 const IO: &str = "editor_io";
 const CONFLICT: &str = "editor_conflict";
@@ -51,22 +70,7 @@ fn check_path(path: &Path) -> Result<&str> {
     if !path.is_absolute()
         || raw.len() > 4096
         || raw.chars().any(|c| c.is_control() || odd(c))
-        || !matches!(
-            kind.to_ascii_lowercase().as_str(),
-            "ini"
-                | "conf"
-                | "config"
-                | "properties"
-                | "toml"
-                | "yaml"
-                | "yml"
-                | "json"
-                | "md"
-                | "markdown"
-                | "htm"
-                | "html"
-                | "txt"
-        )
+        || !EXTENSIONS.contains(&kind.to_ascii_lowercase().as_str())
         || path
             .components()
             .any(|p| matches!(p, Component::ParentDir | Component::CurDir))
@@ -309,7 +313,10 @@ struct Document {
     source: Source,
     key: String,
     current: Snapshot,
+    #[cfg(unix)]
     review: Option<service::Review>,
+    #[cfg(windows)]
+    versions: Vec<backup::Version>,
 }
 impl Document {
     fn display(&self, id: &str) -> Result<Value> {
@@ -318,7 +325,7 @@ impl Document {
     }
     async fn save(
         &mut self,
-        base: &Path,
+        _base: &Path,
         text: &str,
         check: impl Fn() -> Result<()>,
         _window: &WebviewWindow,
@@ -329,12 +336,15 @@ impl Document {
             if actual != self.current {
                 return Err(CONFLICT);
             }
-            backup::versions(base, &self.key, Some(&self.current.raw))?;
+            #[cfg(unix)]
+            backup::versions(_base, &self.key, Some(&self.current.raw))?;
             Ok(())
         };
         self.current = match &self.source {
             Source::Local(path) => {
                 backup(local::read(path)?)?;
+                #[cfg(windows)]
+                backup::remember(&mut self.versions, &self.current.raw)?;
                 local::publish(path, &self.current, &data)?
             }
             #[cfg(target_os = "macos")]
@@ -354,9 +364,13 @@ impl Document {
 
 type Shared = Arc<tokio::sync::Mutex<Document>>;
 #[derive(Default)]
-pub struct Documents(Mutex<HashMap<String, (String, Shared)>>, service::Registry);
+pub struct Documents(
+    Mutex<HashMap<String, (String, Shared)>>,
+    #[cfg(unix)] service::Registry,
+);
 impl Documents {
     pub fn clear(&self) {
+        #[cfg(unix)]
         self.1.clear();
         if let Ok(mut docs) = self.0.lock() {
             docs.clear();
@@ -386,7 +400,10 @@ impl Documents {
             source,
             key,
             current,
+            #[cfg(unix)]
             review: None,
+            #[cfg(windows)]
+            versions: Vec::new(),
         };
         let id = format!("{:032x}", u128::from_le_bytes(random()?));
         let reply = doc.display(&id)?;
@@ -411,7 +428,8 @@ impl Documents {
 #[derive(Deserialize)]
 #[serde(tag = "op", rename_all = "snake_case", deny_unknown_fields)]
 pub enum Request {
-    Pick,
+    Pick {},
+    #[cfg(unix)]
     Path {
         path: String,
     },
@@ -442,18 +460,22 @@ pub enum Request {
     Versions {
         id: String,
     },
+    #[cfg(unix)]
     Discover {
         target: Option<Target>,
         service: service::Kind,
     },
+    #[cfg(unix)]
     Found {
         target: Option<Target>,
         ticket: String,
     },
+    #[cfg(unix)]
     Check {
         id: String,
         service: service::Kind,
     },
+    #[cfg(unix)]
     ReloadService {
         id: String,
         ticket: String,
@@ -536,6 +558,7 @@ async fn linked(
     assistant::linked_response(&answer, &snippets)
 }
 
+#[cfg(unix)]
 async fn confirm_local(window: &WebviewWindow, path: &Path) -> Result<()> {
     check_path(path)?;
     crate::executor::confirm(
@@ -560,11 +583,11 @@ pub async fn document(
         Request::Linked { question, parts } => {
             return linked(&window, &state, &question, &parts).await;
         }
-        Request::Pick => {
+        Request::Pick {} => {
             #[cfg(target_os = "macos")]
             let file = crate::terminal::quick::native::choose(
                 &window,
-                "打开配置文件或文档".into(),
+                "打开脚本、配置文件或文档".into(),
                 "打开",
                 false,
                 false,
@@ -572,11 +595,15 @@ pub async fn document(
             .await?;
             #[cfg(target_os = "linux")]
             let file = crate::owner::files::choose_file(window.clone(), None, true).await?;
+            #[cfg(windows)]
+            let file = local::pick(window.clone()).await?;
             file
         }
+        #[cfg(unix)]
         Request::Discover { target, service } => {
             return state.1.discover(&window, target.as_ref(), service).await;
         }
+        #[cfg(unix)]
         Request::Found { target, ticket } => {
             let path = state.1.take(&ticket, target.as_ref())?;
             if let Some(_target) = target {
@@ -614,6 +641,7 @@ pub async fn document(
             confirm_local(&window, &resolved).await?;
             resolved
         }
+        #[cfg(unix)]
         Request::Path { path } => {
             let path = if let Some(relative) = path.strip_prefix("~/") {
                 if relative
@@ -665,9 +693,9 @@ pub async fn document(
                 Request::Save { id, .. }
                 | Request::Previous { id, .. }
                 | Request::Versions { id }
-                | Request::Check { id, .. }
-                | Request::ReloadService { id, .. }
                 | Request::Reload { id } => id,
+                #[cfg(unix)]
+                Request::Check { id, .. } | Request::ReloadService { id, .. } => id,
                 #[cfg(target_os = "macos")]
                 Request::Ask { id, .. } => id,
                 _ => return Err(BLOCKED),
@@ -684,22 +712,37 @@ pub async fn document(
             doc.source.authorized(&window)?;
             let result = match &other {
                 Request::Previous { version, .. } => {
-                    json!({"text":decode(&backup::previous(&base,&doc.key,version.as_deref())?)?})
+                    #[cfg(unix)]
+                    let data = &backup::previous(&base, &doc.key, version.as_deref())?;
+                    #[cfg(windows)]
+                    let data = backup::selected(&doc.versions, version.as_deref())?;
+                    json!({"text":decode(data)?})
                 }
+                #[cfg(windows)]
+                Request::Versions { .. } => json!(doc.versions),
+                #[cfg(unix)]
                 Request::Versions { .. } => json!(backup::versions(&base, &doc.key, None)?),
+                #[cfg(unix)]
                 Request::Check { service, .. } => doc.check_service(&window, *service).await?,
+                #[cfg(unix)]
                 Request::ReloadService { ticket, .. } => {
                     doc.reload_service(&window, ticket, check).await?
                 }
                 Request::Reload { .. } => {
                     let latest = doc.source.read(&window).await?;
                     latest.text()?;
-                    doc.review = None;
+                    #[cfg(unix)]
+                    {
+                        doc.review = None;
+                    }
                     doc.current = latest;
                     doc.display(id)?
                 }
                 Request::Save { text, .. } => {
-                    doc.review = None;
+                    #[cfg(unix)]
+                    {
+                        doc.review = None;
+                    }
                     doc.save(&base, text, check, &window).await?;
                     Value::Null
                 }
@@ -737,7 +780,7 @@ pub async fn document(
         .await
 }
 
-#[cfg(test)]
+#[cfg(all(test, unix))]
 mod tests {
     use super::*;
     #[test]
@@ -750,6 +793,8 @@ mod tests {
             "app.toml",
             "data.json",
             "stack.yml",
+            "deploy.sh",
+            "检查.SH",
         ] {
             assert!(check_path(&Path::new("/opt/app").join(name)).is_ok());
         }
@@ -759,6 +804,9 @@ mod tests {
             "/x/../a.ini",
             "/x/.env.conf",
             "/x/a.pem",
+            "/x/a.sh.bak",
+            "/x/.ssh/deploy.sh",
+            "/x/credentials.sh",
             "a.md",
             "/x/.aws/config.ini",
         ] {
@@ -771,6 +819,7 @@ mod tests {
             "[db]\npassword = example",
             "{\"apiKey\":\"sample\"}",
             "secret: example",
+            "export API_TOKEN='example'",
             "https://user:pass@site",
         ] {
             assert!(decode(bad.as_bytes()).is_err());

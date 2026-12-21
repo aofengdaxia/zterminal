@@ -457,6 +457,17 @@ pub(crate) async fn openssh_trial(connection: Connection) {
     let sftp = russh_sftp::client::SftpSession::new(channel.into_stream())
         .await
         .unwrap();
+    let script = "/home/sshtrial/check.sh";
+    assert_eq!(check_path(Path::new(script)).unwrap(), "check.sh");
+    let before = super::remote::read(&sftp, script).await.unwrap();
+    let edited = before
+        .encode(&(before.text().unwrap() + "# reviewed\n"))
+        .unwrap();
+    let after = super::remote::publish(&sftp, script, &before, &edited, || Ok(()))
+        .await
+        .unwrap();
+    assert_eq!(after.mode, 0o750);
+    assert_eq!(after.raw, edited);
     let path = "/etc/nginx/site.conf";
     let old = super::remote::read(&sftp, path).await.unwrap();
     let invalid = super::remote::publish(&sftp, path, &old, b"unknown_directive 10m;\n", || Ok(()))

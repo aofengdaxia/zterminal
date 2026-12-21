@@ -282,3 +282,15 @@
   text-underline-offset: 3px;
 }
 .ai-continue button:hover { color: #cdfbe3; }
+/* Keep a short answer at the same terminal cell as its Tab hint. */
+@container (min-width: 540px) {
+  .ai-output-note .ai-comment:has(.ai-result-text > strong:only-child) {
+    grid-template-columns: 2ch minmax(0, 1fr) auto;
+  }
+  .ai-output-note .ai-comment:has(.ai-result-text > strong:only-child) .ai-continue {
+    grid-column: 3;
+    align-self: center;
+    margin-left: 12px;
+  }
+  .ai-output-note .ai-continue button { padding-block: 0; line-height: 1.35; }
+}

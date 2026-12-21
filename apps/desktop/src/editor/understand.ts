@@ -1,7 +1,9 @@
-export type Format = "INI" | "CONF" | "Nginx" | "Markdown" | "HTML" | "JSON" | "YAML" | "TOML" | "Text";
+export type Format = "INI" | "CONF" | "Nginx" | "Markdown" | "HTML" | "JSON" | "YAML" | "TOML" | "Shell" | "Text";
 
 export function detect(name: string, text: string): Format {
   switch (name.split(".").pop()?.toLowerCase()) {
+    case "sh":
+      return "Shell";
     case "ini":
     case "properties":
       return "INI";
@@ -95,6 +97,18 @@ export function describe(format: Format, fragment: string): string {
     .map((s) => s.trim())
     .filter(Boolean);
   if (!lines.length) return "当前没有文字。可以先选择一段内容再解读。";
+  if (format === "Shell") {
+    // Describe visible syntax only. No expansion, sourcing or execution.
+    const facts: string[] = [];
+    if (lines[0].startsWith("#!")) facts.push("首行指定了脚本解释器 " + lines[0].slice(2).trim() + "。");
+    const code = lines.filter((line) => !line.startsWith("#"));
+    if (!code.length) return facts[0] ?? "这是 Shell 注释，用于说明脚本。";
+    if (code.some((s) => /^set\s+-/.test(s))) facts.push("set 设置 Shell 的运行选项，可能改变出错时的处理方式。");
+    if (code.some((s) => /^(?:export\s+)?[a-zA-Z_]\w*=/.test(s))) facts.push("包含变量赋值，export 会把变量传给子进程。");
+    if (code.some((s) => /^(?:if|elif|case)\s/.test(s))) facts.push("按条件选择执行的分支。");
+    if (code.some((s) => /^(?:for|until|while)\s/.test(s))) facts.push("包含循环，可能重复执行同一组命令。");
+    return (facts.join("\n") || "Shell 脚本片段，共 " + code.length + " 行非注释内容。") + "\n编辑和保存不会执行脚本。";
+  }
   if (format === "Markdown") {
     const titles = lines.filter((s) => /^#{1,6}\s/.test(s));
     if (lines.length > 1) {

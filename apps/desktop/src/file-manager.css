@@ -45,6 +45,43 @@
 .fm-pane + .fm-pane {
   border-left: 1px solid #393c4b;
 }
+.fm-columns[data-local-hidden="true"] {
+  grid-template-columns: minmax(0, 1fr);
+  grid-template-rows: minmax(0, 1fr);
+}
+.fm-pane[hidden] {
+  display: none;
+}
+.fm-pane[hidden] + .fm-pane {
+  border: 0;
+}
+.fm-title .fm-toggle {
+  flex: none;
+  padding-inline: 4px;
+  color: var(--accent);
+}
+.fm-title .fm-toggle svg {
+  width: 17px;
+  height: 17px;
+}
+.file-manager .fm-destination {
+  flex: none;
+  align-self: stretch;
+  justify-content: flex-start;
+  padding-inline: 12px;
+  font-size: 11px;
+  color: var(--sub);
+  background: var(--surface);
+  border-radius: 0;
+  white-space: nowrap;
+}
+.fm-destination span {
+  min-width: 0;
+  font-family: var(--mono);
+  color: var(--accent);
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
 .fm-title,
 .fm-address,
 .fm-actions,
@@ -327,6 +364,27 @@
 .fm-head .fm-grid {
   flex: 1;
   min-width: 0;
+}
+.fm-list[data-checks="false"] .fm-head,
+.fm-list[data-checks="false"] .fm-entry {
+  padding-left: 12px;
+}
+.file-manager .fm-multi {
+  position: absolute;
+  right: 10px;
+  height: 24px;
+  padding-inline: 5px;
+  color: var(--sub);
+  font-size: 11px;
+}
+.file-manager .fm-multi[aria-pressed="true"] {
+  color: var(--accent);
+  background: var(--wash);
+}
+@container filepane (max-width: 505px) {
+  .fm-multi span {
+    display: none;
+  }
 }
 .fm-batch.review li {
   --check: 14px;

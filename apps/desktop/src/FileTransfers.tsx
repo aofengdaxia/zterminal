@@ -188,7 +188,7 @@ export function FileTransfers({
       ? "核对传输方向和目标目录，可取消勾选不需要的文件"
       : queue?.phase === "done"
         ? completionHint(queue.items)
-        : "勾选文件可批量传输 · 拖到右侧上传，拖回左侧下载";
+        : "⌘ 点选多个文件 · Shift 连选 · 拖动文件可传送";
   const status =
     error ||
     (busy && stopping) ||
