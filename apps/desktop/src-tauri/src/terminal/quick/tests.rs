@@ -391,6 +391,10 @@ async fn desktop_openssh_login() {
             }
             assert!(received.contains(&format!("633;{};E;", "1a".repeat(16))));
             assert!(received.contains(";bash;"));
+            let mut dirs = crate::terminal::directory::Directories::new(&"1a".repeat(16));
+            let mut output = received.as_bytes().to_vec();
+            dirs.filter(&mut output);
+            assert!(dirs.resolve(1, "file.conf").is_some());
             assert!(received.contains(";C\x07"));
             assert!(received.contains("?2004h"));
         }

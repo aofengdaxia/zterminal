@@ -2,12 +2,13 @@ import { invoke } from "@tauri-apps/api/core";
 import { createContext } from "react";
 import { macHostsSupported, message, terminalSupported, type SavedHost } from "../owner";
 
-export type DraftFile = { id: string; name: string; text: string; crlf: boolean; demo?: boolean };
+export type DraftFile = { id: string; name: string; text: string; crlf: boolean; location?: string; demo?: boolean };
 export type Origin =
   | { op: "address"; host: SavedHost | null; initial?: string }
   | { op: "pick" }
   | { op: "locate"; host: SavedHost | null }
   | { op: "path"; path: string }
+  | { op: "shell"; host: SavedHost | null; session: number; directory: number; path: string }
   | { op: "local"; session: string; token: string }
   | { op: "remote"; path: string; host: SavedHost }
   | { op: "demo"; name: string };
@@ -38,6 +39,10 @@ export function loadFile(origin: Exclude<Origin, { op: "locate" | "address" }>) 
       crlf: false,
       demo: true,
     });
+  if (origin.op === "shell") {
+    const { host, ...address } = origin;
+    return request<DraftFile>({ ...address, target: host && { host_id: host.id, revision: host.revision } });
+  }
   if (origin.op === "remote") {
     const { path, host } = origin;
     return request<DraftFile>({ op: "remote", target: { host_id: host.id, revision: host.revision }, path });
@@ -57,6 +62,7 @@ export function problem(error: unknown) {
     service_changed: "检查已过期，或配置、目标、服务进程已变化。请重新核对。",
     service_unconfirmed: "无法确认重载结果，请在终端核实服务状态，避免重复重载。",
     editor_related_stale: "关联文档已关闭、忙碌或发生变化，请核对草稿后重新提问。",
+    editor_directory: "这条输出的目录已失效，请重新列出文件或点「打开文件」浏览。",
     editor_io: "未能读写文件，请检查文件、目录权限及连接。",
     editor_permissions: "无法保留所属用户或权限，请用有权编辑此文件的账号打开。",
     editor_rename: "服务器不支持原子替换，原文件已保留。",

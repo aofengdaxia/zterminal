@@ -159,7 +159,13 @@ mod tests {
         let sftp = SftpSession::new(tokio::net::UnixStream::from_std(client).unwrap())
             .await
             .unwrap();
-        let before = read(&sftp, name).await.unwrap();
+        // A terminal ~/ link is relative to the authenticated SFTP login,
+        // even when the editor process has a different working directory.
+        let home = sftp.canonicalize(".").await.unwrap();
+        assert_eq!(Path::new(&home), root);
+        let from_home = format!("{home}/生产 站点.conf");
+        assert_eq!(from_home, name);
+        let before = read(&sftp, &from_home).await.unwrap();
         let data = b"server {\n  listen 8080;\n}\n";
         let after = publish(&sftp, name, &before, data, || Ok(()))
             .await

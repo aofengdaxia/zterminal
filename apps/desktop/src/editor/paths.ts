@@ -2,7 +2,8 @@ import type { Terminal, ILink, IBufferCellPosition } from "@xterm/xterm";
 import type { Open } from "./client";
 import type { SavedHost } from "../owner";
 
-export type DocumentAddress = { path: string; line: number };
+export type DirectoryKey = { session: number; directory: number };
+export type DocumentAddress = { path: string; line: number; base?: DirectoryKey };
 export const editable = (name: string) =>
   /\.(?:ini|conf|config|properties|json|toml|ya?ml|md|markdown|html?|txt)$/i.test(name);
 
@@ -26,11 +27,10 @@ export function documentAddress(input: string): DocumentAddress | undefined {
   return { path, line: Number(match?.[2] ?? 1) };
 }
 
-// A bare name from ls is useful only as an editable hint. Never guess a
-// working directory from the prompt, and never turn a URL into a file.
+// Relative names are for terminal links only. AI intents still require absolute paths.
 export function documentPaths(text: string, includeNames = false) {
   const pattern =
-    /(?:^|[\s(\x60=，：（])("[^"\r\n]+"|'[^'\r\n]+'|[\/\p{L}\p{N}_.@+-]+)(:[1-9]\d{0,5}(?::\d+)?)?(?=$|[\s)\x60,;:，。；）])/gu;
+    /(?:^|[\s(\x60=，：（])("[^"\r\n]+"|'[^'\r\n]+'|(?:~\/)?[\/\p{L}\p{N}_.@+-]+)(:[1-9]\d{0,5}(?::\d+)?)?(?=$|[\s)\x60,;:，。；）])/gu;
   return [...text.matchAll(pattern)].flatMap((match) => {
     const token = match[1] + (match[2] ?? "");
     const absolute = documentAddress(token);
@@ -66,7 +66,7 @@ export function documentIntent(question: string) {
   };
 }
 
-type DocumentLink = DocumentAddress & { text: string; range: ILink["range"] };
+export type DocumentLink = DocumentAddress & { text: string; range: ILink["range"] };
 
 // xterm reports one-based physical coordinates, while a printed path can
 // wrap to the next row. Keep the cell map for wide characters and scrollback.
@@ -118,33 +118,34 @@ export function documentUnderPointer(term: Terminal, event: { clientX: number; c
 
 export function openPath(open: Open, host: SavedHost | null, address: DocumentAddress, beside = false) {
   const { path, line } = address;
-  if (!path.startsWith("/")) {
+  if (address.base) {
+    open({ op: "shell", host, path, ...address.base }, { line, beside });
+    return;
+  }
+  if (!path.startsWith("/") && !path.startsWith("~/")) {
     open({ op: "address", host, initial: path + (line > 1 ? ":" + line : "") });
     return;
   }
   open(host ? { op: "remote", host, path } : { op: "path", path }, { line, beside });
 }
 
-export function registerDocuments(term: Terminal, host: SavedHost | null, open: Open, mac: boolean) {
+export function registerDocuments(term: Terminal, mac: boolean) {
   return term.registerLinkProvider({
     provideLinks(y, callback) {
       callback(
-        documentLinks(term, y).map(({ path, line, text, range }): ILink => ({
+        documentLinks(term, y).map(({ text, range }): ILink => ({
           text,
           range,
           hover() {
             if (term.element)
-              term.element.title = !path.startsWith("/")
-                ? "双击补全文件路径"
-                : "双击打开 · 右键查看更多 · " + (mac ? "⌥" : "Alt") + " 双击在右侧打开";
+              term.element.title = "单击打开文件 · " + (mac ? "⌥" : "Alt") + " 单击在右侧打开 · 拖动选中文字";
           },
           leave() {
             term.element?.removeAttribute("title");
           },
-          activate(event) {
-            if (event.button !== 0 || !(mac ? event.metaKey : event.ctrlKey)) return;
-            openPath(open, host, { path, line }, event.altKey);
-          },
+          // The React click handler checks pointer movement and selection.
+          // xterm's mouseup would also fire after selecting part of this link.
+          activate() {},
         })),
       );
     },

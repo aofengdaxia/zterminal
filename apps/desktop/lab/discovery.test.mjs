@@ -3159,15 +3159,15 @@ test("manual transfer receipts remain metadata and switching SSH machines requir
   assert.doesNotMatch(JSON.stringify(calls),/unexpected_side_effect|fixture\.bin|ops@|\.invalid/);
 });
 
-async function editorPage(t) {
+async function editorPage(t, platform = "Macintosh") {
   const page = await createPage(t);
   await page.setViewportSize({ width: 1200, height: 720 });
   const network = [];
   page.on("request", (r) => {
     if (r.url().includes("blocked.invalid")) network.push(r.url());
   });
-  await page.addInitScript(() => {
-    Object.defineProperty(navigator, "userAgent", { value: "Macintosh" });
+  await page.addInitScript((platform) => {
+    Object.defineProperty(navigator, "userAgent", { value: platform });
     window.isTauri = true;
     window.docs = [];
     window.typed = [];
@@ -3203,10 +3203,16 @@ async function editorPage(t) {
           const output = args.target
             ? "nginx: configuration file /etc/nginx/nginx.conf:6\r\n"
               + "PHP · /etc/php.ini:2\r\n" + "部署文档 · release notes · /srv/web/releases/production /srv/示例/README.md:3\r\n"
-              + "$ ls\r\nnginx.conf    php.ini\r\n$ "
-            : "local /tmp/README.md:3\r\n$ ";
+              + "user@web:/etc/nginx$ ls -l\r\nnginx.conf    php.ini\r\nuser@web:/etc/nginx$ cd /other\r\n"
+              + "user@web:/other$ ls\r\nnginx.conf\r\nuser@web:/other$ ls /etc\r\nphp.ini\r\n"
+              + "user@web:~/docs$ ls\r\nREADME.md\r\n$ ls\r\nunknown.ini\r\n$ "
+            : platform === "Linux"
+            ? "\x1b]633;" + "ab".repeat(16) + ";D;0;2f737276\x07$ ls\r\nREADME.md\r\n"
+              + "\x1b]633;" + "ab".repeat(16) + ";D;0;2f\x07$ "
+            : "local /tmp/README.md:3\r\n\x1b]634;"+"ab".repeat(16)+";9\x07$ ls\r\nREADME.md\r\n"
+              + "\x1b]634;"+"ab".repeat(16)+";10\x07$ ";
           frames.set(id,[{kind:"ready"},{kind:"data",bytes:Array.from(new TextEncoder().encode(output))}]);
-          return {id,tag:null};
+          return {id,tag:args.target ? null : "ab".repeat(16)};
         }
         if (cmd === "terminal_read") return frames.get(args.id).shift() ?? new Promise(()=>{});
         if (cmd === "terminal_input" && args.frame.op==="data") window.typed.push(args.frame.bytes);
@@ -3266,7 +3272,7 @@ async function editorPage(t) {
           throw new Error(cmd);
       },
     };
-  });
+  }, platform);
   await visit(page, "http://zt.invalid", true);
   return {page,network};
 }
@@ -3479,6 +3485,19 @@ test("service workflow links two drafts and requires save, check and explicit re
   assert.equal((await docs("save")).length,2);
 });
 
+test("Linux shell documents reuse the directory from Bash at the time of the listing", async (t) => {
+  const { page } = await editorPage(t, "Linux");
+  const pane = page.locator(".pane.current");
+  await pane.locator(".xterm-rows").getByText(/README/).waitFor();
+  const screen = pane.locator(".xterm-screen");
+  const { width, height } = await screen.boundingBox();
+  const [, cols, rows] = (await pane.locator(".live-footer").innerText()).match(/(\d+) × (\d+)/);
+  await screen.click({ position: { x: 3.5 * width / cols, y: 1.5 * height / rows } });
+  await pane.locator(".doc-coords").waitFor();
+  assert.deepEqual(await page.evaluate(() => window.docs), [{ op: "path", path: "/srv/README.md" }]);
+  assert.deepEqual(await page.evaluate(() => window.typed), []);
+});
+
 test("shell documents use the printed path and current host without writing to the PTY", async (t) => {
   const { page } = await editorPage(t);
   const pane = page.locator(".pane.current");
@@ -3501,9 +3520,20 @@ test("shell documents use the printed path and current host without writing to t
     .getByText(/README/)
     .first()
     .waitFor();
-  await shell.dblclick({ position: await point(10, 0) });
+  const start = await point(8, 0), end = await point(15, 0);
+  const bounds = await shell.boundingBox();
+  await page.mouse.move(bounds.x + start.x, bounds.y + start.y);
+  await page.mouse.down();
+  await page.mouse.move(bounds.x + end.x, bounds.y + end.y, { steps: 6 });
+  await page.mouse.up();
+  assert.equal((await opens()).length, 0);
+  await shell.click({ position: await point(10, 0) });
   await pane.locator(".doc-coords").getByText(/3 行/).waitFor();
   assert.deepEqual((await opens())[0], { op: "path", path: "/tmp/README.md" });
+  await closeDoc();
+  await shell.click({ position: await point(3, 2) });
+  await pane.locator(".doc-coords").waitFor();
+  assert.deepEqual((await opens()).at(-1), { op: "shell", target: null, session: 1, directory: 9, path:"README.md" });
   await closeDoc();
   await fileButton.click();
   await field.fill("nginx.conf");
@@ -3513,17 +3543,28 @@ test("shell documents use the printed path and current host without writing to t
   await page.getByTitle("新建标签", { exact: true }).click();
   await dialog.getByRole("button", { name: "连接", exact: true }).click();
   await pane.locator(".xterm-rows").getByText(/nginx/).first().waitFor();
-  await shell.dblclick({ position: await point(3, 4) });
-  await field.waitFor();
-  assert.equal(await field.inputValue(), "nginx.conf");
-  assert.equal(await field.evaluate((el) => el.selectionStart), 0);
-  await field.press("Escape");
-  await dialog.waitFor({ state: "detached" });
-  await shell.click({ position: await point(32, 0) });
-  assert.equal((await opens()).length, 1);
-  await shell.dblclick({ position: await point(34, 0) });
-  await pane.locator(".doc-coords").getByText(/6 行/).waitFor();
   const target = { host_id: "saved", revision: "v1" };
+  await shell.hover({position: await point(3,4)});
+  if (process.env.ZT_SCREEN_DIR) await page.screenshot({path: process.env.ZT_SCREEN_DIR + "/click-file.png"});
+  for (const [row, path] of [[4, "/etc/nginx/nginx.conf"], [7, "/other/nginx.conf"], [9, "/etc/php.ini"], [11, "~/docs/README.md"]]) {
+    const count = (await opens()).length;
+    await shell.click({ position: await point(3, row) });
+    await pane.locator(".doc-coords").waitFor();
+    assert.equal(await dialog.count(), 0);
+    assert.equal((await opens()).length, count + 1);
+    assert.deepEqual((await opens()).at(-1), { op: "remote", target, path });
+    await closeDoc();
+  }
+  const count = (await opens()).length;
+  await shell.click({ position: await point(3, 13) });
+  await dialog.getByText(/没有可识别的目录/).waitFor();
+  assert.equal(await field.inputValue(), "unknown.ini");
+  assert.equal(await dialog.getByRole("alert").count(), 0);
+  assert.equal((await opens()).length, count);
+  await page.keyboard.press("Escape");
+  await dialog.waitFor({ state: "detached" });
+  await shell.click({ position: await point(34, 0) });
+  await pane.locator(".doc-coords").getByText(/6 行/).waitFor();
   assert.deepEqual((await opens()).at(-1), { op: "remote", target, path: "/etc/nginx/nginx.conf" });
   await closeDoc();
   await shell.click({ position: await point(10, 1), modifiers: ["Meta"] });
@@ -3550,11 +3591,11 @@ test("shell documents use the printed path and current host without writing to t
   await pane.locator(".doc-coords").getByText(/4 行/).waitFor();
   assert.deepEqual((await opens()).at(-1), { op: "remote", target, path: "/srv/站点 1/php.ini" });
   await closeDoc();
-  await page.setViewportSize({ width: 540, height: 400 });
+  await page.setViewportSize({ width: 540, height: 510 });
   await page.waitForFunction(() =>
     document.querySelector(".pane.current .xterm-rows").children[3]?.innerText.includes("md:3"),
   );
-  await shell.dblclick({ position: await point(4, 3), modifiers: ["Alt"] });
+  await shell.click({ position: await point(4, 3), modifiers: ["Alt"] });
   await pane.locator(".doc-coords").getByText(/3 行/).waitFor({ state: "attached" });
   assert.deepEqual((await opens()).at(-1), { op: "remote", target, path: "/srv/示例/README.md" });
   await closeDoc();

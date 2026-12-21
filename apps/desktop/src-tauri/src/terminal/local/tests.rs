@@ -81,6 +81,20 @@ fn zsh_login_preserves_user_config_and_colors_only_the_editable_line() {
         };
         let start = read_until("test> ", "startup");
         assert!(start.contains("startup-EPRL"), "{start:?}");
+        let tag = "ab".repeat(16);
+        let mut dirs = crate::terminal::directory::Directories::new(&tag);
+        let mut bytes = start.as_bytes().to_vec();
+        dirs.filter(&mut bytes);
+        assert!(String::from_utf8_lossy(&bytes).contains(&format!("634;{tag};1\x07")));
+        let nested = home.path().join("站点 1");
+        fs::create_dir(&nested).unwrap();
+        writer.write_all("cd '站点 1'\r".as_bytes()).unwrap();
+        let mut changed = read_until("test> ", "after cd").into_bytes();
+        dirs.filter(&mut changed);
+        assert_eq!(dirs.resolve(2, "x.md"), Some(nested.join("x.md")));
+        assert_eq!(dirs.resolve(1, "x.md"), Some(home.path().join("x.md")));
+        writer.write_all(b"cd ..\r").unwrap();
+        read_until("test> ", "back home");
         assert!(
             start.contains(&format!("633;{};E;macos;", "ab".repeat(16))),
             "{start:?}"

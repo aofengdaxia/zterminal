@@ -373,6 +373,15 @@ impl Documents {
     async fn open(&self, window: &WebviewWindow, source: Source) -> Result<Value> {
         let (key, _) = source.identity()?;
         let current = source.read(window).await?;
+        self.register(window, source, key, current)
+    }
+    fn register(
+        &self,
+        window: &WebviewWindow,
+        source: Source,
+        key: String,
+        current: Snapshot,
+    ) -> Result<Value> {
         let doc = Document {
             source,
             key,
@@ -404,6 +413,13 @@ impl Documents {
 pub enum Request {
     Pick,
     Path {
+        path: String,
+    },
+    #[cfg(target_os = "macos")]
+    Shell {
+        session: u32,
+        directory: u64,
+        target: Option<Target>,
         path: String,
     },
     #[cfg(target_os = "macos")]
@@ -520,6 +536,17 @@ async fn linked(
     assistant::linked_response(&answer, &snippets)
 }
 
+async fn confirm_local(window: &WebviewWindow, path: &Path) -> Result<()> {
+    check_path(path)?;
+    crate::executor::confirm(
+        window,
+        "打开终端中的本机文件？",
+        format!("{}\n仅打开此文件。保存前可以检查修改。", path.display()),
+        "打开",
+    )
+    .await
+}
+
 #[tauri::command]
 pub async fn document(
     window: WebviewWindow,
@@ -562,16 +589,44 @@ pub async fn document(
                 .await?;
             PathBuf::from(path)
         }
+        #[cfg(target_os = "macos")]
+        Request::Shell {
+            session,
+            directory,
+            target,
+            path,
+        } => {
+            let resolved = window
+                .state::<crate::terminal::Sessions>()
+                .document_path(session, target.as_ref(), directory, &path)
+                .ok_or("editor_directory")?;
+            if let Some(target) = target {
+                let path = resolved.to_str().ok_or(BLOCKED)?;
+                if !zterminal_ssh::files::valid(path) {
+                    return Err(BLOCKED);
+                }
+                let mut reply = state
+                    .open(&window, Source::Remote(target, path.to_owned()))
+                    .await?;
+                reply["location"] = json!(path);
+                return Ok(reply);
+            }
+            confirm_local(&window, &resolved).await?;
+            resolved
+        }
         Request::Path { path } => {
-            let path = PathBuf::from(path);
-            check_path(&path)?;
-            crate::executor::confirm(
-                &window,
-                "打开终端中的本机文件？",
-                format!("{}\n仅打开此文件。保存前可以检查修改。", path.display()),
-                "打开",
-            )
-            .await?;
+            let path = if let Some(relative) = path.strip_prefix("~/") {
+                if relative
+                    .split('/')
+                    .any(|part| matches!(part, "" | "." | ".."))
+                {
+                    return Err(BLOCKED);
+                }
+                window.path().home_dir().map_err(|_| IO)?.join(relative)
+            } else {
+                PathBuf::from(path)
+            };
+            confirm_local(&window, &path).await?;
             path
         }
         #[cfg(target_os = "macos")]
@@ -580,6 +635,22 @@ pub async fn document(
             .document_path(&session, &token)?,
         #[cfg(target_os = "macos")]
         Request::Remote { target, path } => {
+            if let Some(relative) = path.strip_prefix("~/") {
+                if !zterminal_ssh::files::valid(&path[1..]) || relative.is_empty() {
+                    return Err(BLOCKED);
+                }
+                // Resolve a remote login directory only on this host's authenticated SFTP connection.
+                let (_connection, sftp) = bridge::document_connection(&window, &target).await?;
+                let home = sftp.canonicalize(".").await.map_err(|_| IO)?;
+                let path = format!("{}/{relative}", home.trim_end_matches('/'));
+                let source = Source::Remote(target, path.clone());
+                let (key, _) = source.identity()?;
+                let current = remote::read(&sftp, &path).await?;
+                source.authorized(&window)?;
+                let mut reply = state.register(&window, source, key, current)?;
+                reply["location"] = json!(path);
+                return Ok(reply);
+            }
             if !zterminal_ssh::files::valid(&path) {
                 return Err(BLOCKED);
             }

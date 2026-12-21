@@ -1,5 +1,7 @@
 //! Only the packaged main window may start or drive a real shell.
 //! PTY bytes go to xterm. Optional diagnostics use bounded categories only.
+#[cfg(any(target_os = "macos", all(test, unix)))]
+mod directory;
 #[cfg(unix)]
 pub mod history;
 #[cfg(target_os = "linux")]
@@ -26,6 +28,8 @@ use zterminal_protocol::terminal::{Event, Input, Size};
 struct Session {
     #[cfg(target_os = "macos")]
     target: Option<Target>,
+    #[cfg(target_os = "macos")]
+    directories: Option<Mutex<directory::Directories>>,
     #[cfg(unix)]
     recording: Option<history::Recording>,
     input: mpsc::Sender<Input>,
@@ -40,6 +44,30 @@ pub struct Sessions {
 }
 
 impl Sessions {
+    #[cfg(target_os = "macos")]
+    pub(crate) fn document_path(
+        &self,
+        id: u32,
+        target: Option<&Target>,
+        directory: u64,
+        name: &str,
+    ) -> Option<std::path::PathBuf> {
+        self.with(id, |session| {
+            match (session.target.as_ref(), target) {
+                (None, None) => (),
+                (Some(a), Some(b)) if a.host_id == b.host_id && a.revision == b.revision => (),
+                _ => return None,
+            }
+            session
+                .directories
+                .as_ref()?
+                .lock()
+                .ok()?
+                .resolve(directory, name)
+        })
+        .ok()
+        .flatten()
+    }
     pub fn close_all(&self) {
         if let Ok(mut sessions) = self.live.lock() {
             sessions.clear();
@@ -127,6 +155,10 @@ pub async fn open_terminal(
                     revision: t.revision.clone(),
                 }),
                 #[cfg(target_os = "macos")]
+                directories: tag
+                    .as_deref()
+                    .map(|t| Mutex::new(directory::Directories::new(t))),
+                #[cfg(target_os = "macos")]
                 recording: tag
                     .clone()
                     .map(|tag| history::Recording::new(String::new(), tag, false)),
@@ -208,12 +240,25 @@ pub async fn terminal_read(
 ) -> Result<Event, &'static str> {
     packaged(&window)?;
     let output = state.with(id, |s| s.output.clone())?;
-    output
-        .try_lock()
-        .map_err(|_| "busy")?
-        .recv()
-        .await
-        .ok_or("session_closed")
+    let mut reader = output.try_lock().map_err(|_| "busy")?;
+    #[cfg(not(target_os = "macos"))]
+    return reader.recv().await.ok_or("session_closed");
+    #[cfg(target_os = "macos")]
+    loop {
+        let mut event = reader.recv().await.ok_or("session_closed")?;
+        if let Event::Data { bytes } = &mut event {
+            state.with(id, |session| {
+                if let Some(dirs) = &session.directories {
+                    dirs.lock().map_err(|_| "session_closed")?.filter(bytes);
+                }
+                Ok::<_, &'static str>(())
+            })??;
+            if bytes.is_empty() {
+                continue;
+            }
+        }
+        return Ok(event);
+    }
 }
 
 #[tauri::command]

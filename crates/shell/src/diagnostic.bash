@@ -1,5 +1,5 @@
-# Sourced via a pipe by opt-in SSH sessions. Never serialize the command,
-# prompt, hostname, username, history or a path. OSC events are hints only.
+# Sourced via a pipe by opt-in SSH sessions. No commands, prompts or history.
+# Directory markers are consumed by the native editor bridge, not diagnostics.
 if [[ -r ~/.bashrc ]]; then source ~/.bashrc; fi
 __zt_environment() {
     local id=linux version=0 architecture key value
@@ -27,6 +27,9 @@ __zt_status() {
         /tmp|/tmp/*) place=temp ;;
         /etc|/etc/*) place=config ;;
     esac
+    local dir="$PWD" LC_ALL=C
+    [[ $dir == /* && $dir != *[[:cntrl:]]* && ${#dir} -le 4096 ]] || dir=''
+    builtin printf '\033]634;@TAG@;%s\007' "$dir"
     builtin printf '\033]633;@TAG@;D;%s;%s;%s\007' "$code" "$role" "$place"
     return "$code"
 }

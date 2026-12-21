@@ -49,7 +49,7 @@ export function candidate(text: string) {
 // outside this prompt. An SSH peer controls its own display, including markers.
 // These events must never cause execution, authorization or automatic replay.
 export function attachPrompt(term: Terminal, tag: string, complete: (entry: Completed) => void,
-  detected: () => void, recording: () => boolean, activity?: (running: boolean) => void) {
+  detected: () => void, recording: () => boolean, activity?: (running: boolean) => void, directory?: (path: string) => void) {
   let prompt: Prompt | undefined;
   let submitted: Submitted | undefined;
   let cwd = "";
@@ -102,6 +102,7 @@ export function attachPrompt(term: Terminal, tag: string, complete: (entry: Comp
       if (submitted) complete({ ...submitted, code: n });
       cancel();
       cwd = decodePath(path);
+      directory?.(cwd);
       initialized = true;
     } else if (type === "A" && initialized && path === undefined) {
       cancel();

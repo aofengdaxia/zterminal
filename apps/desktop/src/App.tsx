@@ -211,10 +211,10 @@ export function App() {
     if (opening.current) return;
     opening.current = true;
     close();
-    if (origin.op === "remote") toast("正在打开远程文档…");
+    if ((origin.op === "remote" || origin.op === "shell") && origin.host) toast("正在打开远程文档…");
     try {
       const file = await loadFile(origin);
-      if (origin.op === "remote") showFile(file, origin.host, origin.path, options);
+      if (origin.op === "remote" || origin.op === "shell") showFile(file, origin.host, file.location ?? origin.path, options);
       else showFile(file, null, file.name, options);
     } catch (e) {
       toast(e === "cancelled" ? "" : problem(e));

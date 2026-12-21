@@ -24,6 +24,10 @@ function _zt_status {
     /tmp|/tmp/*) place=temp ;;
     /etc|/etc/*) place=config ;;
   esac
+  # The native reader replaces this private marker with a session-local index.
+  local dir="$PWD" LC_ALL=C
+  [[ $dir == /* && $dir != *[[:cntrl:]]* && $#dir -le 4096 ]] || dir=''
+  builtin printf '\033]634;%s;%s\007' "$_zt_tag" "$dir"
   builtin printf '\033]633;%s;D;%s;%s;%s\007' "$_zt_tag" "$code" "$role" "$place"
   return 0
 }

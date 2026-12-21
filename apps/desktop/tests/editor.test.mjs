@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import { describe, detect, locateSettings, replacement } from "../src/editor/understand.ts";
 import { documentAddress, documentIntent, documentPaths, documentLinks, openPath } from "../src/editor/paths.ts";
+import { resolveInDirectory, shellDirectories } from "../src/editor/shellDirectory.ts";
 import { workspace, openDocument, measure } from "../src/preview/layout.ts";
 
 test("recognizes common configuration settings and document structure offline", () => {
@@ -104,7 +105,7 @@ test("linked edits are scoped to unique directives, and a stale participant bloc
   assert.equal(applied.length,2);
 });
 
-test("explicit paths accept quoted spaces and line numbers, ls entries only prefill a dialog", () => {
+test("quoted paths accept spaces and line numbers, unknown directories fall back to browsing", () => {
   const path = "/srv/测试 目录/php.ini";
   assert.deepEqual(documentAddress('"' + path + '":14:2'), { path, line: 14 });
   assert.deepEqual(documentAddress(path + ":2"), { path, line: 2 });
@@ -149,4 +150,78 @@ test("terminal link detection excludes hidden cells, mouse-driven programs and a
   buffer.type = "normal";
   term.modes.mouseTrackingMode = "vt200";
   assert.deepEqual(documentLinks(term, 1), []);
+});
+
+test("single-directory listings keep the command's own base, line and file name", () => {
+  const file = { path: "站点.conf", line: 18 };
+  const base = { session: 7, directory: 3 };
+  const at = (command, dir = base) => resolveInDirectory(file, dir, command);
+  assert.deepEqual(at("ls -la"), { ...file, base });
+  assert.deepEqual(at("ls -l ./conf.d/"), { ...file, path: "conf.d/站点.conf", base });
+  assert.equal(at("ll /etc/nginx/", "/root").path, "/etc/nginx/站点.conf");
+  assert.equal(at("ls '/srv/站点 1'", "/").path, "/srv/站点 1/站点.conf");
+  assert.equal(at("cd /opt/app && ls -la config", "/etc").path, "/opt/app/config/站点.conf");
+  assert.equal(at("ls -l *.conf", "/etc").path, "/etc/站点.conf");
+  assert.equal(at("ls ~/web").path, "~/web/站点.conf");
+  assert.equal(at("ls ./站点.conf", "/").path, "/站点.conf");
+  assert.equal(at("ls", "~").path, "~/站点.conf");
+  for (const command of ["ls /etc /srv", "ls ../", "ls $(pwd)", "ll /foo && ls /other", "ls foo/*"]) {
+    assert.deepEqual(at(command), file);
+  }
+  const paths = documentPaths('./site/app.yaml:5 ~/doc/readme.md "版本 1.md" ../a.ini https://example.com/foo.txt', true);
+  assert.deepEqual(paths.map(({ path }) => path), ["site/app.yaml", "~/doc/readme.md", "版本 1.md"]);
+  assert.equal(resolveInDirectory(paths[0], "/usr").line, 5);
+  assert.equal(resolveInDirectory(paths[1], "/usr").path, "~/doc/readme.md");
+  const calls = [];
+  const host = { id: "saved", revision: "v2" };
+  openPath((...args) => calls.push(args), host, at("ls"), true);
+  assert.deepEqual(calls, [[{ op: "shell", host, ...base, path: file.path }, { line: 18, beside: true }]]);
+});
+
+test("plain SSH reads visible prompt context and never substitutes another row's directory", () => {
+  const lines = [
+    "root@web:/etc/nginx# ls", "nginx.conf",
+    "[root@host ~]# ll", "nginx.conf",
+    "[root@host ~]# cd /opt/nginx", "[root@host nginx]# ls", "nginx.conf",
+    "$ pwd", "/srv/项目 一", "$ ls", "nginx.conf",
+    "$ ls /opt/app", "nginx.conf",
+    "user@host:/hidden$ ls", "nginx.conf",
+    "$ ls", "nginx.conf",
+  ];
+  const handlers = new Map();
+  let line = 0;
+  const term = {
+    cols: 40,
+    registerMarker: () => ({ line, dispose() { this.isDisposed = true; } }),
+    parser: { registerOscHandler(n, cb) {
+      handlers.set(n, cb);
+      return { dispose() { handlers.delete(n); } };
+    } },
+    buffer: { active: { type: "normal", getLine(y) {
+      return { getCell: (x) => ({ isInvisible: () => y === 13 && x === 12 }), translateToString: () => lines[y] };
+    } } },
+  };
+  const tracker = shellDirectories(term, 25, "tag", true);
+  const at = (y) => tracker.resolve({ path: "nginx.conf", line: 4, range: { start: { y: y + 1 } } });
+  assert.equal(at(1).path, "/etc/nginx/nginx.conf");
+  assert.equal(at(3).path, "~/nginx.conf");
+  assert.equal(at(6).path, "/opt/nginx/nginx.conf");
+  assert.equal(at(10).path, "/srv/项目 一/nginx.conf");
+  assert.equal(at(12).path, "/opt/app/nginx.conf");
+  assert.equal(at(14).path, "nginx.conf");
+  assert.equal(at(16).path, "nginx.conf");
+  line = 15;
+  handlers.get(7)("file://ignored/srv/dir%201");
+  assert.equal(at(16).path, "/srv/dir 1/nginx.conf");
+  handlers.get(7)("file://ignored/%ZZ");
+  assert.equal(at(16).path, "nginx.conf");
+  handlers.get(634)("other;11");
+  assert.equal(at(16).base, undefined);
+  handlers.get(634)("tag;8");
+  line = 17;
+  handlers.get(634)("tag;9");
+  assert.deepEqual(at(16).base, { session: 25, directory: 8 });
+  assert.equal(at(1).path, "/etc/nginx/nginx.conf");
+  tracker.dispose();
+  assert.equal(handlers.size, 0);
 });

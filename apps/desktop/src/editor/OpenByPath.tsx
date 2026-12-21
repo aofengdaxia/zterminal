@@ -82,15 +82,17 @@ export default function OpenByPath({ host, initial = "", close, browse, opened }
         </label>
         {error ? (
           <p role="alert">{error}</p>
+        ) : initial && value === initial && !address ? (
+          <p>这条输出没有可识别的目录。可以直接浏览文件，或粘贴完整路径。</p>
         ) : value.trim() && !address ? (
           <p role="alert">
             {value.trim().startsWith("/")
               ? "请填写支持的文档路径，例如 /etc/php.ini。"
-              : "请在文件名前补上目录。可先在 Shell 中用 pwd 确认目录，或直接浏览文件。"}
+              : "此处需要完整路径。可用下方按钮浏览文件，或输入文件所在目录。"}
           </p>
         ) : (
           <p>
-            按回车打开，支持配置文件、Markdown、HTML 等。路径末尾可加行号。也可以在终端输出中双击或右键点击完整路径。
+            按回车打开，支持配置文件、Markdown、HTML 等。路径末尾可加行号。也可以在终端输出中单击文件名或完整路径。
           </p>
         )}
         <div className="modal-actions">
