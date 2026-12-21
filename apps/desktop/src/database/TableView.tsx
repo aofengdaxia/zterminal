@@ -1,4 +1,6 @@
-import { useState } from "react";
+import { useEffect, useRef, useState } from "react";
+import { ActionMenu, type MenuPoint } from "../ActionMenu";
+import { batchLimit, cellValue, rowsWithDrafts, markedRows, selection, setCell } from "./rowEdits";
 import {
   ArrowDown,
   ArrowUp,
@@ -29,42 +31,12 @@ function value(v: string | null | undefined) {
   if (!v.length) return <i>空字符串</i>;
   return v;
 }
-export function Structure({ fields }: { fields: Field[] }) {
-  return (
-    <div className="db-scroll db-structure">
-      <table aria-label="表结构">
-        <thead>
-          <tr>
-            {["字段", "类型", "主键", "可空", "生成列", "默认值"].map((label) => (
-              <th key={label}>{label}</th>
-            ))}
-          </tr>
-        </thead>
-        <tbody>
-          {fields.map((f) => (
-            <tr key={f.name}>
-              <td>{f.name}</td>
-              <td>{f.kind}</td>
-              <td>{f.primary && <KeyRound className="db-key" aria-label="主键" />}</td>
-              <td>{f.nullable ? "是" : "否"}</td>
-              <td>{f.generated ? "是" : "否"}</td>
-              <td title={f.default ?? ""}>{f.default ?? "—"}</td>
-            </tr>
-          ))}
-        </tbody>
-      </table>
-    </div>
-  );
-}
-function changed(edit: Edit, index: number) {
-  const cell = edit.values?.find((c) => c.index === index);
-  return cell ? cell.value : edit.before?.[index];
-}
 function RowEditor({
   target,
   fields,
   edit,
   writable,
+  enable,
   close,
   stage,
 }: {
@@ -72,12 +44,13 @@ function RowEditor({
   fields: Field[];
   edit: Edit;
   writable: boolean;
+  enable?: () => void;
   close: () => void;
   stage: (edit: Edit) => void;
 }) {
   const { before } = edit;
-  const [draft, set] = useState(() => fields.map((_, i) => changed(edit, i)));
-  const dirty = writable && draft.some((v, i) => v !== changed(edit, i));
+  const [draft, set] = useState(() => fields.map((_, i) => cellValue(edit, i)));
+  const dirty = writable && draft.some((v, i) => v !== cellValue(edit, i));
   useCloseWarning(dirty ? target + " 有尚未加入待提交的行编辑。关闭将丢弃这次编辑。" : undefined);
   function update(index: number, next: string | null | undefined) {
     set((old) => old.map((v, i) => (index === i ? next : v)));
@@ -159,8 +132,17 @@ function RowEditor({
           <button className="secondary" onClick={close}>
             {writable ? "取消" : "关闭"}
           </button>
+          {enable && (
+            <button className="primary" onClick={enable}>
+              开启写入并编辑
+            </button>
+          )}
           {writable && (
-            <button className="primary" disabled={!values.length} onClick={() => stage({ before, values })}>
+            <button
+              className="primary"
+              disabled={!values.length && !(before && edit.values?.length)}
+              onClick={() => stage({ before, values })}
+            >
               加入待提交
             </button>
           )}
@@ -193,6 +175,11 @@ export function Review({
         </header>
         <div className="db-diff">
           <p>{target}</p>
+          <p className="db-stat">
+            新增 {edits.filter((row) => !row.before).length} · 修改{" "}
+            {edits.filter((row) => row.before && row.values).length} · 删除{" "}
+            {edits.filter((row) => !row.values).length}
+          </p>
           {edits.map(({ before, values }, i) => (
             <section key={i}>
               <strong className={values ? "" : "db-danger"}>
@@ -209,7 +196,7 @@ export function Review({
                 )}
               {values?.map((c) => (
                 <p key={c.index}>
-                  {fields[c.index].name}　
+                  <span className="db-field-name">{fields[c.index].name}</span>
                   {before && (
                     <>
                       <del>{value(before[c.index])}</del> →{" "}
@@ -235,6 +222,99 @@ export function Review({
   );
 }
 
+function BatchEditor({
+  fields,
+  count,
+  target,
+  close,
+  submit,
+}: {
+  fields: Field[];
+  count: number;
+  target: string;
+  close: () => void;
+  submit: (index: number, value: string | null) => void;
+}) {
+  const editable = fields
+    .map((field, index) => ({ field, index }))
+    .filter(({ field }) => !field.primary && !field.generated);
+  const [index, choose] = useState(editable[0].index);
+  const [kind, type] = useState("text");
+  const [text, input] = useState("");
+  const field = fields[index];
+  useCloseWarning(text || kind !== "text" ? target + " 有尚未加入待提交的批量修改。" : undefined);
+  return (
+    <div
+      className="db-overlay"
+      onKeyDown={(e) => {
+        if (e.key === "Escape") close();
+      }}
+    >
+      <div className="db-dialog db-form" role="dialog" aria-label="批量修改">
+        <header>
+          <strong>批量修改 · {count} 行</strong>
+          <div className="spacer" />
+          <button className="icon-btn" aria-label="取消批量修改" onClick={close}>
+            <X />
+          </button>
+        </header>
+        <div className="db-form-body">
+          <small>{target}</small>
+          <label>
+            要更新的字段
+            <select
+              value={index}
+              onChange={(e) => {
+                choose(Number(e.target.value));
+                type("text");
+                input("");
+              }}
+            >
+              {editable.map(({ field, index }) => (
+                <option key={index} value={index}>
+                  {field.name} · {field.kind}
+                </option>
+              ))}
+            </select>
+          </label>
+          <label>
+            设置为
+            <select value={kind} onChange={(e) => type(e.target.value)}>
+              <option value="text">指定值</option>
+              <option value="empty">空字符串</option>
+              {field.nullable && <option value="null">NULL</option>}
+            </select>
+          </label>
+          {kind === "text" && (
+            <textarea
+              rows={3}
+              aria-label="批量新值"
+              autoFocus
+              placeholder="输入这批记录的新值"
+              value={text}
+              onChange={(e) => input(e.target.value)}
+            />
+          )}
+          <p>
+            仅更新所选 {count} 行的 <b>{field.name}</b> 字段，其他字段的待提交修改会保留。
+          </p>
+        </div>
+        <footer>
+          <button className="secondary" onClick={close}>
+            取消
+          </button>
+          <button
+            className="primary"
+            disabled={kind === "text" && !text}
+            onClick={() => submit(index, kind === "null" ? null : kind === "empty" ? "" : text)}
+          >
+            加入待提交
+          </button>
+        </footer>
+      </div>
+    </div>
+  );
+}
 export function TableView({
   target,
   data,
@@ -246,6 +326,8 @@ export function TableView({
   change,
   review,
   transfer,
+  authorize,
+  drafting,
 }: {
   target: string;
   data: Data;
@@ -257,24 +339,114 @@ export function TableView({
   change: (edits: Edit[]) => void;
   review: () => void;
   transfer: (kind: "import" | "export") => void;
+  authorize: (action?: () => void) => void;
+  drafting: (active: boolean) => void;
 }) {
   const { grid, schema } = data;
   const [copied, feedback] = useState("");
   const [term, filter] = useState(page.filter);
-  const [selected, select] = useState<number>();
+  const [selected, select] = useState(new Set<number>());
+  const anchor = useRef<number | undefined>(undefined);
   const [editing, edit] = useState<number>();
-  const writable = write && schema.editable && !grid.binary;
-  const locked = busy || !!edits.length;
-  // One draft per existing row, then append any new rows to this page.
-  const changes = new Map(edits.filter((e) => e.before).map((e) => [e.before, e]));
-  const rows: Edit[] = grid.rows.map((before) => changes.get(before) ?? { before, values: [] });
-  rows.push(...edits.filter((e) => !e.before));
-  const current = selected === undefined ? undefined : rows[selected];
-  const full = edits.length >= 200;
+  const [batch, setBatch] = useState(false);
+  const [inline, setInline] = useState<{ row: number; col: number; text: string }>();
+  const [menu, setMenu] = useState<MenuPoint>();
+  const rows = rowsWithDrafts(grid.rows, edits);
+  const indices = Array.from(selected).sort((a, b) => a - b);
+  const count = indices.length;
   const draft = editing !== undefined ? rows[editing] : undefined;
+  const editable = schema.editable && !grid.binary;
+  const insertable = schema.insertable && !grid.binary;
+  const inEditor = editing !== undefined || batch || !!inline;
+  const frozen = busy || inEditor;
+  const locked = frozen || !!edits.length;
+  const canEdit = (r: Edit) => r.values && (r.before ? editable : insertable);
+  const revisable =
+    count > 0 &&
+    indices.every((i) => canEdit(rows[i])) &&
+    (count === 1 || schema.fields.some((f) => !f.generated && !f.primary));
+  const canUndo = indices.some((i) => edits.includes(rows[i]));
+  const changedCount = indices.filter((i) => !edits.includes(rows[i])).length;
+  const full = edits.length + changedCount > batchLimit;
+  const hasNew = edits.length < batchLimit;
+  const all = rows.length > 0 && count === rows.length;
+  const hasInput = !!inline && inline.text !== (cellValue(rows[inline.row], inline.col) ?? "");
+  useCloseWarning(hasInput ? target + " 有尚未加入待提交的单元格修改。" : undefined);
+  useEffect(() => {
+    drafting(inEditor);
+    return () => drafting(false);
+  }, [inEditor, drafting]);
+
+  function reset() {
+    select(new Set());
+    anchor.current = undefined;
+  }
+  function pick(n: number, e: { shiftKey: boolean; metaKey: boolean; ctrlKey: boolean }, toggle = false) {
+    if (frozen) return;
+    select(selection(selected, n, anchor.current, e.shiftKey, toggle || e.metaKey || e.ctrlKey));
+    if (!e.shiftKey || anchor.current === undefined) anchor.current = n;
+  }
+  function toggleAll() {
+    if (frozen) return;
+    select(all ? new Set() : new Set(rows.map((_, i) => i)));
+    anchor.current = undefined;
+  }
+  function stage(next: Edit) {
+    const add = editing === rows.length;
+    const updated = add ? [...edits, next] : markedRows(rows, new Set([editing!]), () => next);
+    change(updated);
+    edit(undefined);
+    reset();
+  }
+  function update(marked: Set<number>, column: number, text: string | null) {
+    change(markedRows(rows, marked, (row) => setCell(row, column, text)));
+    setBatch(false);
+    setInline(undefined);
+    reset();
+  }
+  function begin(n: number, col?: number) {
+    const row = rows[n];
+    if (frozen || !row?.values) return;
+    if (!write || !canEdit(row)) {
+      edit(n);
+      return;
+    }
+    if (!hasNew && !edits.includes(row)) return;
+    const f = col === undefined ? undefined : schema.fields[col];
+    const text = col === undefined ? undefined : cellValue(row, col);
+    if (
+      col !== undefined &&
+      f &&
+      !f.generated &&
+      !(row.before && f.primary) &&
+      typeof text === "string" &&
+      !/[\r\n]/.test(text)
+    )
+      setInline({ row: n, col, text });
+    else edit(n);
+  }
+  function modify() {
+    if (!revisable || full || frozen) return;
+    authorize(() => (count > 1 ? setBatch(true) : edit(indices[0])));
+  }
+  function remove() {
+    if (!count || frozen || full || !indices.every((n) => canEdit(rows[n]))) return;
+    authorize(() => {
+      change(markedRows(rows, selected, "remove"));
+      reset();
+    });
+  }
+  function undo() {
+    change(markedRows(rows, selected, "undo"));
+    reset();
+  }
+  const deletable = !!count && !full && indices.every((i) => canEdit(rows[i]));
+  function add() {
+    if (!frozen && hasNew && insertable) authorize(() => edit(rows.length));
+  }
   async function copy() {
-    const records = current ? [current] : rows;
-    const values = records.map((row) => schema.fields.map((_, i) => changed(row, i) ?? null));
+    const records = count ? indices.map((i) => rows[i]) : rows;
+    const values = records.map((row) => schema.fields.map((_, i) => cellValue(row, i) ?? null));
     try {
       await navigator.clipboard.writeText(clipboardText([schema.fields.map((f) => f.name), ...values]));
       feedback("已复制 " + values.length + " 行");
@@ -283,12 +455,16 @@ export function TableView({
     }
     window.setTimeout(() => feedback(""), 1800);
   }
-  function stage(next?: Edit) {
-    const others = edits.filter((e) => e !== draft);
-    change(next ? [...others, next] : others);
-    edit(undefined);
-    select(undefined);
-  }
+  const editLabel = count > 1 ? "批量修改" : "编辑行";
+  const deleteLabel = count > 1 ? "批量删除" : "删除行";
+  const hint =
+    grid.binary || !insertable
+      ? "此对象仅支持浏览"
+      : !editable
+        ? "无主键 · 只可新增"
+        : write
+          ? "双击改单元格 · Shift 连选"
+          : "双击查看 · 编辑时确认写入";
   return (
     <div className="db-grid db-live-grid">
       <div className="db-tools">
@@ -305,8 +481,8 @@ export function TableView({
         </button>
         <button
           className="icon-btn"
-          title={current ? "复制选中行和列名" : "复制本页数据和列名"}
-          disabled={!rows.length || !!edits.length || busy}
+          title={count ? "复制选中行和列名" : "复制本页数据和列名"}
+          disabled={!rows.length || frozen}
           onClick={copy}
         >
           <Copy />
@@ -317,39 +493,34 @@ export function TableView({
           </span>
         )}
         <div className="spacer" />
-        {writable && (
-          <>
-            <button disabled={busy || edits.length >= 200} title="新增行" onClick={() => edit(rows.length)}>
-              <Plus />
-              <span>新增</span>
-            </button>
-            <button
-              disabled={busy || !current?.values || (full && !current.values.length)}
-              title="编辑行"
-              onClick={() => edit(selected)}
-            >
-              <Pencil />
-              <span>编辑</span>
-            </button>
-            <button
-              disabled={busy || !current?.values || (full && !current.values.length)}
-              title="删除行"
-              onClick={() => {
-                if (!current) return;
-                const remaining = edits.filter((e) => e !== current);
-                change(current.before ? [...remaining, { before: current.before, values: null }] : remaining);
-                select(undefined);
-              }}
-            >
-              <Trash2 />
-              <span>删除</span>
-            </button>
-            <span className="divider" />
-          </>
-        )}
+        <button disabled={frozen || !hasNew || !insertable} title="新增行" aria-label="新增行" onClick={add}>
+          <Plus />
+          <span>新增</span>
+        </button>
         <button
-          disabled={locked || !writable}
-          title={writable ? "导入 CSV，追加至此表" : "需要开启写入并选择可编辑的表"}
+          disabled={frozen || !revisable || full}
+          title={editLabel}
+          aria-label={editLabel}
+          onClick={modify}
+        >
+          <Pencil />
+          <span>{count > 1 ? "批量修改" : "编辑"}</span>
+        </button>
+        <button
+          className="db-danger"
+          disabled={frozen || !deletable}
+          title={deleteLabel}
+          aria-label={deleteLabel}
+          onClick={remove}
+        >
+          <Trash2 />
+          <span>{count > 1 ? "批量删除" : "删除"}</span>
+        </button>
+        <span className="divider" />
+        <button
+          disabled={locked || !editable}
+          title="导入 CSV，追加至此表"
+          aria-label="导入 CSV"
           onClick={() => transfer("import")}
         >
           <Upload />
@@ -358,6 +529,7 @@ export function TableView({
         <button
           disabled={locked || grid.binary}
           title="导出整表 CSV，包含未筛选的数据"
+          aria-label="导出整表"
           onClick={() => transfer("export")}
         >
           <Download />
@@ -368,17 +540,23 @@ export function TableView({
         <div className="db-pending">
           <span>{edits.length} 行待提交</span>
           <div className="spacer" />
+          {canUndo && (
+            <button disabled={frozen} onClick={undo}>
+              <Undo2 />
+              撤销所选
+            </button>
+          )}
           <button
-            disabled={busy}
+            disabled={frozen}
             onClick={() => {
               change([]);
-              select(undefined);
+              reset();
             }}
           >
             <Undo2 />
             撤销全部
           </button>
-          <button className="primary" disabled={busy} onClick={review}>
+          <button className="primary" disabled={frozen} onClick={review}>
             <Check />
             预览变更
           </button>
@@ -388,7 +566,22 @@ export function TableView({
         <table aria-label="表数据">
           <thead>
             <tr>
-              <th className="db-order">#</th>
+              <th className="db-order">
+                <div>
+                  <input
+                    type="checkbox"
+                    aria-label="全选当前页"
+                    title="仅选择本页"
+                    checked={all}
+                    ref={(node) => {
+                      if (node) node.indeterminate = count > 0 && !all;
+                    }}
+                    disabled={!rows.length || frozen}
+                    onChange={toggleAll}
+                  />
+                  <span>#</span>
+                </div>
+              </th>
               {schema.fields.map((f, i) => {
                 const active = page.sort === i;
                 const Icon = !active ? ArrowUpDown : page.descending ? ArrowDown : ArrowUp;
@@ -421,26 +614,99 @@ export function TableView({
               <tr
                 key={n}
                 tabIndex={0}
-                aria-selected={selected === n}
+                aria-selected={selected.has(n)}
                 className={!row.values ? "removed" : row.values.length ? "modified" : ""}
-                onClick={() => select(selected === n ? undefined : n)}
-                onDoubleClick={() => {
-                  if (!busy && row.values && (!full || row.values.length)) edit(n);
+                onClick={(e) => pick(n, e)}
+                onDoubleClick={() => begin(n)}
+                onContextMenu={(e) => {
+                  e.preventDefault();
+                  if (frozen) return;
+                  if (!selected.has(n)) {
+                    select(new Set([n]));
+                    anchor.current = n;
+                  }
+                  setMenu({ x: e.clientX, y: e.clientY, trigger: e.currentTarget });
                 }}
                 onKeyDown={(e) => {
-                  if (!busy && row.values && (!full || row.values.length) && e.key === "Enter") edit(n);
+                  if (frozen || e.target !== e.currentTarget) return;
+                  if (e.key === "Enter") begin(n);
+                  if (e.key === " ") {
+                    e.preventDefault();
+                    pick(n, e, true);
+                  }
+                  if (e.key === "Escape") reset();
                 }}
               >
-                <th className="db-order">{row.before ? page.offset + n + 1 : "+"}</th>
-                {schema.fields.map((_, i) => {
-                  const v = changed(row, i);
+                <th
+                  className="db-order"
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    pick(n, e, true);
+                  }}
+                  onDoubleClick={(e) => e.stopPropagation()}
+                >
+                  <div>
+                    <input
+                      type="checkbox"
+                      aria-label={"选择第 " + (n + 1) + " 行"}
+                      disabled={frozen}
+                      checked={selected.has(n)}
+                      onChange={() => {}}
+                    />
+                    <span>{row.before ? page.offset + n + 1 : "+"}</span>
+                  </div>
+                </th>
+                {schema.fields.map((field, i) => {
+                  const v = cellValue(row, i);
+                  const active = inline?.row === n && inline.col === i;
                   return (
                     <td
                       key={i}
                       title={v ?? ""}
-                      className={row.before && row.before[i] !== v ? "changed" : ""}
+                      className={active ? "editing" : row.before && row.before[i] !== v ? "changed" : ""}
+                      onDoubleClick={(e) => {
+                        e.stopPropagation();
+                        begin(n, i);
+                      }}
                     >
-                      {value(v)}
+                      {active ? (
+                        <form
+                          className="db-cell"
+                          onClick={(e) => e.stopPropagation()}
+                          onSubmit={(e) => {
+                            e.preventDefault();
+                            update(new Set([n]), i, inline.text);
+                          }}
+                        >
+                          <input
+                            autoFocus
+                            aria-label={field.name}
+                            value={inline.text}
+                            onFocus={(e) => e.target.select()}
+                            onChange={(e) => setInline({ ...inline, text: e.target.value })}
+                            onKeyDown={(e) => {
+                              if (e.nativeEvent.isComposing) return;
+                              if (e.key === "Escape") {
+                                e.preventDefault();
+                                setInline(undefined);
+                              }
+                            }}
+                          />
+                          <button type="submit" aria-label="加入待提交" title="加入待提交 · Enter">
+                            <Check />
+                          </button>
+                          <button
+                            type="button"
+                            aria-label="取消编辑"
+                            title="取消 · Esc"
+                            onClick={() => setInline(undefined)}
+                          >
+                            <X />
+                          </button>
+                        </form>
+                      ) : (
+                        value(v)
+                      )}
                     </td>
                   );
                 })}
@@ -452,7 +718,13 @@ export function TableView({
       </div>
       <footer className="db-foot">
         <span>
-          {!schema.editable || grid.binary ? "此对象仅支持浏览" : writable ? "双击编辑" : "双击查看行"}
+          {count ? (
+            <button onClick={reset} disabled={frozen} title="清空选择">
+              已选 {count} 行 <X />
+            </button>
+          ) : (
+            <span className="db-help">{hint}</span>
+          )}
         </span>
         <div className="spacer" />
         <span>{grid.rows.length ? page.offset + 1 + "–" + (page.offset + grid.rows.length) : 0} 行</span>
@@ -489,10 +761,34 @@ export function TableView({
         <RowEditor
           target={target}
           fields={schema.fields}
-          writable={writable}
+          writable={write && (draft?.before ? editable : insertable)}
+          enable={!busy && !write && editable && draft?.before ? () => authorize() : undefined}
           edit={draft ?? { before: null, values: [] }}
           close={() => edit(undefined)}
           stage={stage}
+        />
+      )}
+      {batch && (
+        <BatchEditor
+          fields={schema.fields}
+          count={count}
+          target={target}
+          close={() => setBatch(false)}
+          submit={(index, next) => update(selected, index, next)}
+        />
+      )}
+      {menu && (
+        <ActionMenu
+          at={menu}
+          title={count + " 行 · " + schema.qualified}
+          close={() => setMenu(undefined)}
+          actions={[
+            { label: "复制选中行", icon: Copy, run: () => void copy() },
+            { label: "新增行", icon: Plus, run: add, disabled: !hasNew || !insertable, separate: true },
+            { label: editLabel, icon: Pencil, run: modify, disabled: !revisable || full },
+            { label: deleteLabel, icon: Trash2, run: remove, disabled: !deletable, danger: true },
+            { label: "撤销所选", icon: Undo2, run: undo, disabled: !canUndo, separate: true },
+          ]}
         />
       )}
     </div>

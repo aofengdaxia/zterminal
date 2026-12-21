@@ -163,15 +163,39 @@ async fn real_databases() {
             .unwrap();
         let mut unkeyed = table.clone();
         unkeyed.name = "zt_unkeyed".into();
-        assert!(!tables::describe(&mut db, &unkeyed).await.unwrap().editable);
+        let no_key = tables::describe(&mut db, &unkeyed).await.unwrap();
+        assert!(!no_key.editable && no_key.insertable);
+        assert_eq!(
+            tables::edit(
+                &mut db,
+                &unkeyed,
+                &no_key.fields,
+                &[Edit {
+                    before: None,
+                    values: Some(vec![cell(0, "test")])
+                }]
+            )
+            .await
+            .unwrap(),
+            1
+        );
+        assert!(
+            tables::edit(
+                &mut db,
+                &unkeyed,
+                &no_key.fields,
+                &[Edit {
+                    before: Some(vec![Some("test".into())]),
+                    values: None
+                }]
+            )
+            .await
+            .is_err()
+        );
         db.execute("DROP TABLE zt_unkeyed").await.unwrap();
         let schema = tables::describe(&mut db, &table).await.unwrap();
         assert!(schema.editable, "{schema:?}");
-        let names = schema
-            .fields
-            .iter()
-            .map(|f| f.name.clone())
-            .collect::<Vec<_>>();
+        let names = schema.fields.clone();
         let text = "中文, ' \n😀 \\N '; DROP TABLE zt_rows; --";
         let create = Edit {
             before: None,
@@ -311,6 +335,7 @@ async fn real_databases() {
                 .await
                 .is_err()
         );
+        table_actions(&mut db, &table, &secure, &credentials).await;
         let dump = tempfile::NamedTempFile::new().unwrap();
         files::transfer(&secure, &credentials, false, dump.reopen().unwrap())
             .await
@@ -338,6 +363,176 @@ async fn real_databases() {
             .unwrap();
         assert_eq!(count.rows[0][0].as_deref(), Some("4"));
     }
+}
+
+async fn table_actions(db: &mut Db, table: &Table, secure: &Profile, auth: &Credentials) {
+    use structure::Change;
+    let clone = Table {
+        schema: table.schema.clone(),
+        name: "zt_copy".into(),
+    };
+    let source = tables::describe(db, table).await.unwrap();
+    let stmt = structure::plan(
+        db,
+        table,
+        &source.fields,
+        &Change::Clone {
+            name: clone.name.clone(),
+        },
+    )
+    .await
+    .unwrap();
+    db.execute(&stmt).await.unwrap();
+    let schema = tables::describe(db, &clone).await.unwrap();
+    assert_eq!(schema.fields, source.fields);
+    assert!(
+        db.rows(&schema.select(db.engine()), 1)
+            .await
+            .unwrap()
+            .rows
+            .is_empty()
+    );
+    let ddl = structure::definition(db, &clone).await.unwrap();
+    assert!(ddl.contains("PRIMARY KEY") && ddl.contains("180") && ddl.contains("23,6"));
+    db.execute("DROP TABLE zt_copy").await.unwrap();
+    db.execute(&ddl).await.unwrap();
+    for change in [
+        Change::Add {
+            name: "备注".into(),
+            datatype: "VARCHAR(32)".into(),
+            nullable: true,
+        },
+        Change::Rename {
+            column: "备注".into(),
+            name: "memo".into(),
+        },
+        Change::Modify {
+            column: "memo".into(),
+            datatype: Some("VARCHAR(64)".into()),
+            nullable: false,
+        },
+        Change::Drop {
+            column: "memo".into(),
+        },
+    ] {
+        let prior = tables::describe(db, &clone).await.unwrap();
+        let sql = structure::plan(db, &clone, &prior.fields, &change)
+            .await
+            .unwrap();
+        db.execute(&sql).await.unwrap();
+        assert!(
+            structure::plan(db, &clone, &prior.fields, &change)
+                .await
+                .is_err()
+        );
+    }
+    assert!(
+        structure::plan(
+            db,
+            &clone,
+            &schema.fields,
+            &Change::Drop {
+                column: "id".into()
+            }
+        )
+        .await
+        .is_err()
+    );
+    if db.engine().pg() {
+        db.execute("ALTER TABLE zt_copy ADD COLUMN precise numeric")
+            .await
+            .unwrap();
+        let fields = tables::describe(db, &clone).await.unwrap().fields;
+        let change = Change::Modify {
+            column: "precise".into(),
+            datatype: None,
+            nullable: false,
+        };
+        let sql = structure::plan(db, &clone, &fields, &change).await.unwrap();
+        assert!(!sql.contains(" TYPE "));
+        db.execute(&sql).await.unwrap();
+        let next = tables::describe(db, &clone).await.unwrap().fields;
+        assert_eq!(next.last().unwrap().kind, "numeric");
+        assert!(!next.last().unwrap().nullable);
+        db.execute("ALTER TABLE zt_copy DROP COLUMN precise")
+            .await
+            .unwrap();
+    } else {
+        db.execute("ALTER TABLE zt_copy ADD COLUMN flagged INTEGER DEFAULT 10 COMMENT 'important'")
+            .await
+            .unwrap();
+        let fields = tables::describe(db, &clone).await.unwrap().fields;
+        let change = Change::Modify {
+            column: "flagged".into(),
+            datatype: Some("INTEGER".into()),
+            nullable: false,
+        };
+        assert!(structure::plan(db, &clone, &fields, &change).await.is_err());
+        db.execute("ALTER TABLE zt_copy DROP COLUMN flagged")
+            .await
+            .unwrap();
+    }
+    db.execute("INSERT INTO zt_copy (id,title) VALUES (1,'a'),(2,'b'),(3,'c'),(4,'d')")
+        .await
+        .unwrap();
+    let rows = db
+        .rows("SELECT * FROM zt_copy ORDER BY id", 10)
+        .await
+        .unwrap()
+        .rows;
+    let batch = [
+        change(&rows[0], "both"),
+        change(&rows[1], "both"),
+        Edit {
+            before: Some(rows[2].clone()),
+            values: None,
+        },
+        Edit {
+            before: Some(rows[3].clone()),
+            values: None,
+        },
+        Edit {
+            before: None,
+            values: Some(vec![cell(0, "5"), cell(1, "new")]),
+        },
+    ];
+    assert_eq!(
+        tables::edit(db, &clone, &schema.fields, &batch)
+            .await
+            .unwrap(),
+        5
+    );
+    let select = "SELECT id,title FROM zt_copy ORDER BY id";
+    let after = db.rows(select, 10).await.unwrap().rows;
+    assert_eq!(after.len(), 3);
+    assert_eq!(after[0][1].as_deref(), Some("both"));
+    assert_eq!(after[1][1].as_deref(), Some("both"));
+    assert_eq!(after[2][1].as_deref(), Some("new"));
+    let dump = tempfile::NamedTempFile::new().unwrap();
+    files::transfer_scope(secure, auth, false, Some(&clone), dump.reopen().unwrap())
+        .await
+        .unwrap();
+    db.execute("DROP TABLE zt_copy").await.unwrap();
+    // The unrelated zt_rows still exists. Restoring a full dump here would conflict.
+    files::transfer(secure, auth, true, dump.reopen().unwrap())
+        .await
+        .unwrap();
+    assert_eq!(db.rows(select, 10).await.unwrap().rows, after);
+    let rename = Change::RenameTable {
+        name: "zt_renamed".into(),
+    };
+    let sql = structure::plan(db, &clone, &schema.fields, &rename)
+        .await
+        .unwrap();
+    db.execute(&sql).await.unwrap();
+    assert_eq!(
+        db.rows("SELECT id,title FROM zt_renamed ORDER BY id", 10)
+            .await
+            .unwrap()
+            .rows,
+        after
+    );
+    db.execute("DROP TABLE zt_renamed").await.unwrap();
 }
 
 fn sample_profile() -> Profile {
@@ -506,8 +701,22 @@ fn reject_invalid_endpoints_and_webview_secrets() {
     let write = json!({"kind":"sql","text":"DELETE FROM example","write":true});
     assert!(serde_json::from_value::<Job>(write).unwrap().writes());
     let job = json!({"kind":"apply","table":{"schema":"public","name":"orders"},
-                   "fields":["id"],"edits":[{"before":["1"],"values":null}]});
-    assert!(serde_json::from_value::<Job>(job).unwrap().writes());
+                   "fields":[{"name":"id","kind":"integer","primary":true,"nullable":false,"generated":false,"default":null}],"edits":[{"before":["1"],"values":null}]});
+    assert!(serde_json::from_value::<Job>(job.clone()).unwrap().writes());
+    let mut alter = json!({"kind":"alter","table":job["table"], "fields":job["fields"], "change":{"op":"add","name":"memo","datatype":"TEXT","nullable":true}});
+    assert!(
+        serde_json::from_value::<Job>(alter.clone())
+            .unwrap()
+            .writes()
+    );
+    alter["change"]["sql"] = json!("unexpected");
+    assert!(serde_json::from_value::<Job>(alter).is_err());
+    assert!(
+        serde_json::from_value::<Job>(
+            json!({"kind":"backup_table","table":job["table"],"path":"a"})
+        )
+        .is_err()
+    );
     assert!(serde_json::from_value::<Job>(json!({"kind":"backup","path":"a"})).is_err());
 }
 
@@ -523,6 +732,7 @@ fn csv_null_empty_escape_and_invalid_headers() {
     };
     let schema = tables::Schema {
         editable: true,
+        insertable: true,
         qualified: "test".into(),
         fields: vec![field("id"), field("title")],
     };

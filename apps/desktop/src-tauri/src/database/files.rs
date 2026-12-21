@@ -323,6 +323,24 @@ pub async fn transfer(
     restore: bool,
     file: File,
 ) -> Result<()> {
+    transfer_scope(p, credentials, restore, None, file).await
+}
+
+pub(super) async fn transfer_scope(
+    p: &Profile,
+    credentials: &Credentials,
+    restore: bool,
+    table: Option<&Table>,
+    file: File,
+) -> Result<()> {
+    if let Some(t) = table
+        && (restore
+            || !super::profiles::valid_label(&t.name)
+            || !super::profiles::valid_label(&t.schema)
+            || (!p.engine.pg() && (t.schema != p.database || t.name.starts_with('-'))))
+    {
+        return Err("请核对当前数据库和单表备份名称。".into());
+    }
     credentials.check(p)?;
     let password = &credentials.password;
     let pg = p.engine == Engine::Postgres;
@@ -395,6 +413,14 @@ pub async fn transfer(
             ]);
         } else {
             cmd.args(["--format=custom", "--no-owner", "--no-privileges"]);
+            if let Some(t) = table {
+                // pg_dump interprets -t as a pattern. Quote each component for a literal match.
+                cmd.arg("--strict-names").arg(format!(
+                    "--table={}.{}",
+                    p.engine.ident(&t.schema),
+                    p.engine.ident(&t.name)
+                ));
+            }
         }
     } else {
         let pass = Zeroizing::new(format!(
@@ -427,14 +453,18 @@ pub async fn transfer(
                 "--quick",
                 "--no-tablespaces",
                 "--hex-blob",
-                "--routines",
-                "--events",
                 "--triggers",
                 "--set-gtid-purged=OFF",
                 "--skip-add-drop-table",
             ]);
+            if table.is_none() {
+                cmd.args(["--routines", "--events"]);
+            }
         }
         cmd.arg(&p.database);
+        if let Some(t) = table {
+            cmd.arg(&t.name);
+        }
     }
     if restore {
         cmd.stdin(file).stdout(Stdio::null());
@@ -465,6 +495,7 @@ pub async fn archive(
     credentials: &Credentials,
     details: &str,
     restore: bool,
+    table: Option<&Table>,
 ) -> Result<Value> {
     let ext = if p.engine.pg() { "dump" } else { "sql" };
     if restore {
@@ -495,13 +526,21 @@ pub async fn archive(
         transfer(p, credentials, true, file).await?;
         Ok(json!({"message":"恢复完成，请刷新核对表结构与数据。"}))
     } else {
-        let dir = native::choose(w, format!("{details}\n选择数据库备份的保存目录"), true).await?;
+        let label = table.map_or_else(
+            || "数据库".to_owned(),
+            |t| format!("单表 {}.{}", t.schema, t.name),
+        );
+        let dir = native::choose(w, format!("{details}\n选择{label}备份的保存目录"), true).await?;
         let tmp = dest(&dir)?;
-        transfer(p, credentials, false, tmp.reopen().map_err(|_| IO)?).await?;
+        transfer_scope(p, credentials, false, table, tmp.reopen().map_err(|_| IO)?).await?;
         if !tmp.as_file().metadata().is_ok_and(|m| m.len() > 0) {
             return Err("备份未产生数据，未发布。".into());
         }
-        let name = publish(tmp, &dir, &p.database, ext)?;
-        Ok(json!({"message":format!("数据库备份已保存 · {name}")}))
+        let stem = table.map_or_else(
+            || p.database.clone(),
+            |t| format!("{}-{}-{}", p.database, t.schema, t.name),
+        );
+        let name = publish(tmp, &dir, &stem, ext)?;
+        Ok(json!({"message":format!("{label}备份已保存 · {name}")}))
     }
 }

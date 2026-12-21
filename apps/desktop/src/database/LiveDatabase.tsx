@@ -2,36 +2,32 @@ import { useEffect, useRef, useState } from "react";
 import {
   Archive,
   ArchiveRestore,
-  ChevronDown,
   ChevronRight,
   Columns3,
-  Database,
   Download,
-  Eye,
-  KeyRound,
   LoaderCircle,
   LockKeyhole,
   LockKeyholeOpen,
   PanelLeft,
   Play,
-  Power,
-  RefreshCw,
   Square,
   SquareTerminal,
   Table2,
   X,
 } from "lucide-react";
-import { DatabaseDivider } from "../preview/DatabaseDivider";
+import { ObjectTree, type TreeAction } from "./ObjectTree";
+import { Definition, Designer, Structure, type Design } from "./Structure";
 import { useCloseWarning } from "../CloseGuard";
-import { DataGrid, Filter } from "../preview/DataGrid";
+import { DataGrid } from "../preview/DataGrid";
 import { SqlEditor } from "../preview/SqlConsole";
 import { ConnectForm } from "./ConnectForm";
-import { Review, Structure, TableView, startPage } from "./TableView";
+import { Review, TableView, startPage } from "./TableView";
 import {
   closeSession,
-  engines,
   errorText,
   request,
+  type Alter,
+  type Schema,
   type Catalog,
   type Connect,
   type Data,
@@ -83,7 +79,10 @@ function Workbench({ session, disconnect }: { session: Session; disconnect: () =
   const { id, profile } = session;
   const [database, setDatabase] = useState(profile.database);
   const [catalog, setCatalog] = useState(session.catalog);
-  const [term, filter] = useState("");
+  const [definition, setDefinition] = useState<Schema>();
+  const [form, design] = useState<Design>();
+  const [clipboard, setClipboard] = useState<{ target: string; sql: string }>();
+  const [draft, setDraft] = useState(false);
   const [write, setWrite] = useState(false);
   const [mode, switchMode] = useState<Mode>("data");
   const [table, setTable] = useState<Table>();
@@ -98,24 +97,32 @@ function Workbench({ session, disconnect }: { session: Session; disconnect: () =
   const [text, setText] = useState("");
   const [selected, select] = useState(false);
   const [result, setResult] = useState<Sheet>();
-  const [width, resize] = useState(244);
   const [collapsed, collapse] = useState(false);
   const [compact, setCompact] = useState(false);
   const [overlay, show] = useState(false);
   const root = useRef<HTMLDivElement>(null);
   const input = useRef<HTMLTextAreaElement>(null);
   const pending = !!edits.length;
-  const locked = !!busy || pending;
+  const locked = !!busy || pending || draft || !!clipboard || !!form;
+  const schema = data?.schema ?? definition;
+  const isView = catalog.relations.find((r) => same(r, table))?.view ?? true;
   const opened = compact ? overlay : !collapsed;
   const sessionName = profile.user + "@" + profile.host + ":" + profile.port;
   const target = profile.name + " · " + sessionName + " / " + database;
   const relation = table && mode !== "sql" ? table.schema + "." + table.name : "";
   const destination = relation ? target + " · " + relation : target;
-  useCloseWarning(busy
-    ? destination + " " + busy + "。关闭可能中断操作，已发出的写入请核对结果。"
-    : pending ? destination + " 有 " + edits.length + " 行待提交。关闭将丢弃这些更改，不会自动提交。" : undefined);
-  useCloseWarning(!busy && text.trim() && (result?.source !== text || result.selection)
-    ? target + " 中的 SQL 草稿尚未保存，关闭将丢弃草稿。" : undefined);
+  useCloseWarning(
+    busy
+      ? destination + " " + busy + "。关闭可能中断操作，已发出的写入请核对结果。"
+      : pending
+        ? destination + " 有 " + edits.length + " 行待提交。关闭将丢弃这些更改，不会自动提交。"
+        : undefined,
+  );
+  useCloseWarning(
+    !busy && text.trim() && (result?.source !== text || result.selection)
+      ? target + " 中的 SQL 草稿尚未保存，关闭将丢弃草稿。"
+      : undefined,
+  );
 
   useEffect(() => {
     const observer = new ResizeObserver(([entry]) => {
@@ -158,11 +165,12 @@ function Workbench({ session, disconnect }: { session: Session; disconnect: () =
       setText("");
       select(false);
       setResult(undefined);
-      filter("");
+      setDefinition(undefined);
       switchMode("data");
       setTable(undefined);
       setData(undefined);
     } else if (!next.relations.some((r) => same(r, table))) {
+      setDefinition(undefined);
       setTable(undefined);
       setData(undefined);
     }
@@ -172,23 +180,87 @@ function Workbench({ session, disconnect }: { session: Session; disconnect: () =
     setTable(target);
     setPage(next);
     setData(data);
+    setDefinition(data.schema);
     renew((v) => v + 1);
   }
-  function openTable({ schema, name }: Relation) {
-    show(false);
-    void perform("正在读取数据", async () => {
-      await fetchPage({ schema, name }, startPage);
-      switchMode(mode === "structure" ? "structure" : "data");
+  async function readStructure(selected: Table, form?: Design) {
+    const schema = await run<Schema>({ kind: "structure", table: selected });
+    setTable(selected);
+    setPage(startPage);
+    setDefinition(schema);
+    setData(undefined);
+    switchMode("structure");
+    design(form);
+  }
+  async function allowWrite() {
+    if (!write) {
+      await request({ op: "write", id, database, enable: true });
+      setWrite(true);
+    }
+  }
+  function authorize(action?: () => void) {
+    if (write) return action?.();
+    void perform("等待确认", async () => {
+      await allowWrite();
+      action?.();
     });
   }
   function reload(next: Page) {
     if (table) void perform("正在读取数据", () => fetchPage(table, next));
   }
-  function files(kind: "backup" | "restore" | "export" | "import" | "export_result") {
+  async function copyText(text: string, label: string) {
+    try {
+      await navigator.clipboard.writeText(text);
+      message(label);
+    } catch {
+      setError("无法访问剪贴板，请检查系统权限。");
+    }
+  }
+  function definitionSQL(selected: Table) {
+    void perform("正在读取建表 SQL", async () => {
+      const { sql } = await run<{ sql: string }>({ kind: "definition", table: selected });
+      const name = selected.schema + "." + selected.name;
+      try {
+        await navigator.clipboard.writeText(sql);
+        message(
+          "已复制 " +
+            name +
+            " 的建表 SQL。" +
+            (profile.engine === "postgres" ? "引用的序列和其他依赖需单独处理。" : ""),
+        );
+      } catch {
+        setClipboard({ sql, target: target + " · " + name });
+      }
+    });
+  }
+  function applyDesign(change: Alter) {
+    if (!table || !definition || !form || busy) return;
+    void perform("正在核对表结构", async () => {
+      await allowWrite();
+      const result = await run<{ message: string }>({
+        kind: "alter",
+        table,
+        fields: definition.fields,
+        change,
+      });
+      design(undefined);
+      message(result.message);
+      setData(undefined);
+      setDefinition(undefined);
+      const next =
+        change.op === "rename_table" || change.op === "clone" ? { ...table, name: change.name } : table;
+      await refresh();
+      await readStructure(next);
+    });
+  }
+  function files(
+    kind: "backup" | "restore" | "export" | "import" | "export_result" | "backup_table",
+    selected = table,
+  ) {
     let job: Job;
-    if (kind === "import" || kind === "export") {
-      if (!table) return;
-      job = { kind, table };
+    if (kind === "import" || kind === "export" || kind === "backup_table") {
+      if (!selected) return;
+      job = { kind, table: selected };
     } else if (kind === "export_result") {
       if (!result) return;
       job = { kind, token: result.token };
@@ -200,17 +272,67 @@ function Workbench({ session, disconnect }: { session: Session; disconnect: () =
         export: "正在导出",
         import: "正在导入",
         export_result: "正在导出",
+        backup_table: "正在备份表",
       }[kind],
       async () => {
+        if (kind === "import" || kind === "restore") await allowWrite();
         const response = await run<{ message: string }>(job);
         message(response.message);
         if (kind === "restore") await refresh();
-        if (kind === "import" && table) {
-          setData(undefined);
-          await fetchPage(table, startPage);
+        if (kind === "import" && selected) {
+          if (same(selected, table)) setData(undefined);
+          await fetchPage(selected, startPage);
+          switchMode("data");
         }
       },
     );
+  }
+  function treeAction(action: TreeAction, scope: string, r?: Relation) {
+    if (locked) return;
+    if (action === "refresh") return void perform("正在读取数据库", () => refresh());
+    show(false);
+    if (action === "backup" || action === "restore") return files(action);
+    if (action === "sql" || action === "create") {
+      if (action === "create") {
+        if (text.trim()) {
+          setError("SQL 编辑器中已有内容，请先保存或清空，再填入建表模板。");
+        } else {
+          const pg = profile.engine === "postgres";
+          const quote = pg ? '"' : String.fromCharCode(96);
+          const escaped = quote + scope.replaceAll(quote, quote + quote) + quote;
+          const pk = pg ? "BIGINT GENERATED BY DEFAULT AS IDENTITY" : "BIGINT AUTO_INCREMENT";
+          setText(
+            "CREATE TABLE " +
+              escaped +
+              "." +
+              quote +
+              "new_table" +
+              quote +
+              " (\n  id " +
+              pk +
+              " PRIMARY KEY,\n  name VARCHAR(255) NOT NULL\n);",
+          );
+          message("已填入建表模板，请修改表名和字段。需要开启写入并确认 SQL 才会执行。");
+        }
+      }
+      view("sql");
+      return;
+    }
+    if (!r) return;
+    const selected = { name: r.name, schema: r.schema };
+    if (action === "definition") return definitionSQL(selected);
+    if (action === "export" || action === "import" || action === "backup_table")
+      return files(action, selected);
+    if (action === "data") {
+      void perform("正在读取数据", async () => {
+        await fetchPage(selected, startPage);
+        switchMode("data");
+      });
+    } else {
+      void perform("正在读取表结构", () =>
+        readStructure(selected, action === "structure" ? undefined : { op: action }),
+      );
+    }
   }
   function submit() {
     if (!data || !table) return;
@@ -219,13 +341,18 @@ function Workbench({ session, disconnect }: { session: Session; disconnect: () =
       const response = await run<{ message: string }>({
         kind: "apply",
         table,
-        fields: data.schema.fields.map((f) => f.name),
+        fields: data.schema.fields,
         edits,
       });
       message(response.message);
       change([]);
       setData(undefined);
-      await fetchPage(table, page);
+      const removed = edits.filter((e) => !e.values).length;
+      const next =
+        page.offset && removed === data.grid.rows.length
+          ? { ...page, offset: Math.max(0, page.offset - page.limit) }
+          : page;
+      await fetchPage(table, next);
     });
   }
   function sql() {
@@ -250,22 +377,18 @@ function Workbench({ session, disconnect }: { session: Session; disconnect: () =
       });
       if (write) {
         setData(undefined);
+        setDefinition(undefined);
         await refresh();
       }
     });
   }
   function view(next: Mode) {
+    if (next === "structure" && table) return void perform("正在读取表结构", () => readStructure(table));
     switchMode(next);
-    if (next !== "sql" && table && !data) reload(page);
+    if (next === "data" && table && !data) reload(page);
     if (next === "sql") select(false);
   }
-  const grouped = new Map<string, Relation[]>();
-  for (const r of catalog.relations) {
-    if (!(r.schema + "." + r.name).toLowerCase().includes(term.trim().toLowerCase())) continue;
-    if (!grouped.has(r.schema)) grouped.set(r.schema, []);
-    grouped.get(r.schema)!.push(r);
-  }
-  const query = data ? "SELECT * FROM " + data.schema.qualified + " LIMIT 100;" : "SELECT 1;";
+  const query = schema ? "SELECT * FROM " + schema.qualified + " LIMIT 100;" : "SELECT 1;";
   return (
     <div
       className={"database db-live" + (compact ? " compact" : "")}
@@ -277,101 +400,23 @@ function Workbench({ session, disconnect }: { session: Session; disconnect: () =
       {opened && compact && (
         <button className="db-shade" aria-label="收起对象树" onClick={() => show(false)} />
       )}
-      <aside hidden={!opened} className="db-explorer" style={{ width }} aria-label="数据库对象">
-        <div className="db-heading">
-          <Database />
-          <strong title={target}>{profile.name}</strong>
-          <div className="spacer" />
-          <button
-            className="icon-btn"
-            title="刷新对象树"
-            disabled={locked}
-            onClick={() => perform("正在读取数据库", () => refresh())}
-          >
-            <RefreshCw />
-          </button>
-          <button className="icon-btn" title="断开连接" disabled={locked} onClick={disconnect}>
-            <Power />
-          </button>
-        </div>
-        <div className="db-server-info">
-          <span>
-            {engines[profile.engine]} · {profile.tunnel ? "SSH 隧道" : profile.custom_ca ? "TLS · 自定义 CA" : profile.tls ? "TLS" : "未加密"}
-          </span>
-          <small title={sessionName}>{sessionName}</small>
-          <label className="db-engine">
-            <Database className="db-catalog" />
-            <select
-              aria-label="切换数据库"
-              disabled={locked}
-              value={database}
-              onChange={(e) => {
-                const db = e.target.value;
-                void perform("正在切换数据库", () => refresh(db));
-              }}
-            >
-              {[...new Set([database, ...catalog.databases])].map((db) => (
-                <option key={db}>{db}</option>
-              ))}
-            </select>
-            <ChevronDown />
-          </label>
-        </div>
-        <Filter label="查找表或视图" value={term} change={filter} />
-        <div className="db-tree">
-          {Array.from(grouped, ([schema, items]) => (
-            <details key={schema} open>
-              <summary>
-                <span>{schema}</span>
-                <small>{items.length}</small>
-              </summary>
-              {items.map((r) => {
-                const active = same(r, table);
-                const Icon = r.view ? Eye : Table2;
-                return (
-                  <div key={r.name}>
-                    <div className={"db-object" + (active ? " chosen" : "")}>
-                      <button
-                        className="db-name"
-                        title={r.name}
-                        disabled={locked}
-                        onClick={() => openTable(r)}
-                      >
-                        <Icon className={r.view ? "db-view-icon" : "db-table-icon"} />
-                        <span>{r.name}</span>
-                      </button>
-                    </div>
-                    {active && data && (
-                      <div className="db-columns">
-                        {data.schema.fields.map((f) => (
-                          <div key={f.name} title={f.name + " · " + f.kind}>
-                            {f.primary ? <KeyRound className="db-key" /> : <Columns3 />}
-                            <span>{f.name}</span>
-                            <small>{f.kind}</small>
-                          </div>
-                        ))}
-                      </div>
-                    )}
-                  </div>
-                );
-              })}
-            </details>
-          ))}
-          {!grouped.size && <p>{term ? "没有匹配的对象" : "没有可见的表或视图"}</p>}
-          {catalog.more && <p>对象太多，仅列出部分结果。</p>}
-        </div>
-        {!compact && (
-          <DatabaseDivider
-            vertical
-            label="调整对象树宽度"
-            size={width}
-            resize={resize}
-            initial={244}
-            min={180}
-            max={500}
-          />
-        )}
-      </aside>
+      <ObjectTree
+        key={database}
+        profile={profile}
+        database={database}
+        catalog={catalog}
+        active={table}
+        definition={schema}
+        locked={locked}
+        opened={opened}
+        compact={compact}
+        target={target}
+        sessionName={sessionName}
+        disconnect={disconnect}
+        choose={(db) => void perform("正在切换数据库", () => refresh(db))}
+        invoke={treeAction}
+        copy={(name) => void perform("正在复制", () => copyText(name, "已复制 " + name))}
+      />
       <div className="db-main">
         <header className="db-heading">
           <button
@@ -386,7 +431,12 @@ function Workbench({ session, disconnect }: { session: Session; disconnect: () =
               <strong title={profile.name}>{profile.name}</strong>
               <ChevronRight />
               <b title={database}>{database}</b>
-              {relation && <><ChevronRight /><span title={relation}>{relation}</span></>}
+              {relation && (
+                <>
+                  <ChevronRight />
+                  <span title={relation}>{relation}</span>
+                </>
+              )}
             </div>
             <small title={sessionName}>{sessionName}</small>
           </div>
@@ -446,7 +496,7 @@ function Workbench({ session, disconnect }: { session: Session; disconnect: () =
             )}
           </div>
         )}
-        {!busy && (notice || error) && (
+        {!busy && !form && (notice || error) && (
           <div className="db-message" role={error ? "alert" : "status"}>
             {[notice, error].filter(Boolean).join(" ")}
             <div className="spacer" />
@@ -530,6 +580,18 @@ function Workbench({ session, disconnect }: { session: Session; disconnect: () =
                 )}
               </div>
             </div>
+          ) : mode === "structure" && definition && table ? (
+            <Structure
+              schema={definition}
+              view={isView}
+              busy={locked}
+              design={(f) => {
+                setError("");
+                design(f);
+              }}
+              refresh={() => view("structure")}
+              copy={() => definitionSQL(table)}
+            />
           ) : !data ? (
             <div className="db-empty">
               <Table2 />
@@ -538,8 +600,6 @@ function Workbench({ session, disconnect }: { session: Session; disconnect: () =
                 打开 SQL 控制台
               </button>
             </div>
-          ) : mode === "structure" ? (
-            <Structure fields={data.schema.fields} />
           ) : (
             <TableView
               key={version}
@@ -553,10 +613,29 @@ function Workbench({ session, disconnect }: { session: Session; disconnect: () =
               change={change}
               review={() => showReview(true)}
               transfer={files}
+              authorize={authorize}
+              drafting={setDraft}
             />
           )}
         </div>
       </div>
+      {form && table && (
+        <Designer
+          form={form}
+          table={table.name}
+          engine={profile.engine}
+          target={destination}
+          busy={!!busy}
+          write={write}
+          error={error}
+          close={() => {
+            design(undefined);
+            setError("");
+          }}
+          submit={applyDesign}
+        />
+      )}
+      {clipboard && <Definition {...clipboard} close={() => setClipboard(undefined)} />}
       {review && data && (
         <Review
           target={target + " · " + data.schema.qualified}

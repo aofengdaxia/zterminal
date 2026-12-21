@@ -10,6 +10,7 @@ pub(crate) fn missing_tools() -> Vec<&'static str> {
 }
 mod native;
 mod profiles;
+mod structure;
 mod tables;
 #[cfg(test)]
 mod tests;
@@ -75,6 +76,20 @@ pub enum Request {
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
 pub enum Job {
     Catalog {},
+    Structure {
+        table: Table,
+    },
+    Definition {
+        table: Table,
+    },
+    BackupTable {
+        table: Table,
+    },
+    Alter {
+        table: Table,
+        change: structure::Change,
+        fields: Vec<tables::Field>,
+    },
     Data {
         table: Table,
         page: Page,
@@ -85,7 +100,7 @@ pub enum Job {
     },
     Apply {
         table: Table,
-        fields: Vec<String>,
+        fields: Vec<tables::Field>,
         edits: Vec<Edit>,
     },
     ExportResult {
@@ -105,6 +120,7 @@ impl Job {
         matches!(
             self,
             Self::Apply { .. }
+                | Self::Alter { .. }
                 | Self::Sql { write: true, .. }
                 | Self::Import { .. }
                 | Self::Restore {}
@@ -235,7 +251,14 @@ impl Session {
             .await?;
         }
         self.check(window)?;
-        let seconds = if matches!(job, Job::Data { .. } | Job::Sql { .. } | Job::Catalog {}) {
+        let seconds = if matches!(
+            job,
+            Job::Data { .. }
+                | Job::Sql { .. }
+                | Job::Catalog {}
+                | Job::Structure { .. }
+                | Job::Definition { .. }
+        ) {
             90
         } else {
             3600
@@ -259,11 +282,20 @@ impl Session {
                     &self.record.credentials,
                     &details,
                     matches!(job, Job::Restore {}),
+                    None,
                 )
                 .await;
             }
             let mut db = Db::open(&profile, &self.record.credentials).await?;
-            if matches!(job, Job::Sql { .. } | Job::Data { .. } | Job::Export { .. }) {
+            if matches!(
+                job,
+                Job::Sql { .. }
+                    | Job::Data { .. }
+                    | Job::Export { .. }
+                    | Job::Structure { .. }
+                    | Job::Definition { .. }
+                    | Job::Alter { .. }
+            ) {
                 running.store(db.server_id().await?, Ordering::Relaxed);
             }
             match job {
@@ -278,6 +310,56 @@ impl Session {
                         *result = None;
                     }
                     Ok(json!(catalog))
+                }
+                Job::Structure { table } => {
+                    db.read_only().await?;
+                    Ok(json!(tables::describe(&mut db, &table).await?))
+                }
+                Job::Definition { table } => {
+                    db.read_only().await?;
+                    let sql = structure::definition(&mut db, &table).await?;
+                    Ok(json!({"sql":sql}))
+                }
+                Job::BackupTable { table } => {
+                    structure::ordinary(&mut db, &table).await?;
+                    files::archive(
+                        window,
+                        &profile,
+                        &self.record.credentials,
+                        &details,
+                        false,
+                        Some(&table),
+                    )
+                    .await
+                }
+                Job::Alter {
+                    table,
+                    fields,
+                    change,
+                } => {
+                    let sql = structure::plan(&mut db, &table, &fields, &change).await?;
+                    let note = match change {
+                        structure::Change::Drop { .. } => {
+                            "将永久删除此字段及其中所有数据。请先备份。"
+                        }
+                        structure::Change::Clone { .. } => {
+                            "只复制结构，不复制行。LIKE 不包含外键和触发器，PostgreSQL 的序列默认值可能引用原序列。"
+                        }
+                        _ => "结构变更可能锁表，转换或删除的数据无法直接撤销。建议先备份。",
+                    };
+                    native::confirm(
+                        window,
+                        "确认表结构变更？",
+                        format!("{details}\n{note}\n\n{sql}"),
+                        "执行变更",
+                    )
+                    .await?;
+                    self.check(window)?;
+                    if structure::plan(&mut db, &table, &fields, &change).await? != sql {
+                        return Err("表结构已变化，请重新核对。".into());
+                    }
+                    db.execute(&sql).await?;
+                    Ok(json!({"message":"表结构变更已执行。"}))
                 }
                 Job::Data { table, page } => {
                     db.read_only().await?;

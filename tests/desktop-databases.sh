@@ -3,6 +3,12 @@
 set -euo pipefail
 cd "$(dirname "$0")/.."
 umask 077
+# Build before starting both servers so their data volumes don't compete with
+# the compiler for temporary workspace. Run this exact test binary below.
+test_binary=$(cargo test --manifest-path apps/desktop/src-tauri/Cargo.toml --locked --no-run --message-format=json-render-diagnostics |
+    python3 -c 'import json, sys
+[test] = [m["executable"] for m in map(json.loads, sys.stdin) if m.get("executable") and m["profile"]["test"]]
+print(test)')
 lab=$(mktemp -d)
 pg=""
 my=""
@@ -64,5 +70,4 @@ for client in pg_dump pg_restore mysqldump mysql; do
   binary=$(command -v "$client") || { echo "Install $client for this test." >&2; exit 1; }
   ln -s "$binary" "$lab/dbtools/$client"
 done
-ZT_DB_FIXTURES="$lab" cargo test --manifest-path apps/desktop/src-tauri/Cargo.toml --locked \
-  database::tests::real_databases -- --ignored --nocapture
+ZT_DB_FIXTURES="$lab" "$test_binary" --exact database::tests::real_databases --ignored --nocapture

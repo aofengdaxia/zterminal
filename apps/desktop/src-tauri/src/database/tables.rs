@@ -24,7 +24,8 @@ pub struct Catalog {
     pub relations: Vec<Relation>,
     pub more: bool,
 }
-#[derive(Serialize, Debug, PartialEq)]
+#[derive(Deserialize, Serialize, Debug, PartialEq, Clone)]
+#[serde(deny_unknown_fields)]
 pub struct Field {
     pub name: String,
     pub kind: String,
@@ -37,6 +38,7 @@ pub struct Field {
 pub struct Schema {
     pub fields: Vec<Field>,
     pub editable: bool,
+    pub insertable: bool,
     pub qualified: String,
 }
 #[derive(Deserialize)]
@@ -115,12 +117,13 @@ pub async fn describe(db: &mut Db, table: &Table) -> Result<Schema> {
     let s = engine.literal(&table.schema)?;
     let t = engine.literal(&table.name)?;
     let query = if engine.pg() {
-        format!("SELECT c.column_name, c.data_type, c.is_nullable,
+        format!("SELECT c.column_name, pg_catalog.format_type(a.atttypid,a.atttypmod), c.is_nullable,
         CASE WHEN EXISTS(SELECT 1 FROM pg_catalog.pg_index i WHERE i.indrelid=cl.oid AND i.indisprimary AND c.ordinal_position=ANY(i.indkey[0:i.indnkeyatts-1])) THEN 'Y' ELSE 'N' END,
         CASE WHEN c.is_generated='ALWAYS' OR c.identity_generation='ALWAYS' THEN 'Y' ELSE 'N' END, c.column_default,
         CASE WHEN cl.relkind IN ('r','p') THEN 'Y' ELSE 'N' END
         FROM information_schema.columns c JOIN pg_catalog.pg_namespace ns ON ns.nspname=c.table_schema
         JOIN pg_catalog.pg_class cl ON cl.relnamespace=ns.oid AND cl.relname=c.table_name
+        JOIN pg_catalog.pg_attribute a ON a.attrelid=cl.oid AND a.attnum=c.ordinal_position AND NOT a.attisdropped
         WHERE c.table_schema={s} AND c.table_name={t} ORDER BY c.ordinal_position")
     } else {
         format!("SELECT c.COLUMN_NAME,c.COLUMN_TYPE,c.IS_NULLABLE,IF(c.COLUMN_KEY='PRI','Y','N'),
@@ -175,10 +178,12 @@ pub async fn describe(db: &mut Db, table: &Table) -> Result<Schema> {
             default: default.clone(),
         });
     }
+    let insertable = editable;
     editable &= fields.iter().any(|f| f.primary);
     Ok(Schema {
         fields,
         editable,
+        insertable,
         qualified: format!(
             "{}.{}",
             engine.ident(&table.schema),
@@ -334,14 +339,17 @@ pub async fn finish(db: &mut Db, result: Result<usize>) -> Result<usize> {
         }
     }
 }
-pub async fn edit(db: &mut Db, table: &Table, fields: &[String], edits: &[Edit]) -> Result<usize> {
+pub async fn edit(db: &mut Db, table: &Table, fields: &[Field], edits: &[Edit]) -> Result<usize> {
     if edits.is_empty() || edits.len() > 200 {
         return Err("每次提交 1–200 行。".into());
     }
     db.execute("START TRANSACTION").await?;
     let result = async {
         let schema = describe(db, table).await?;
-        if !schema.editable || schema.fields.iter().map(|f| &f.name).ne(fields.iter()) {
+        if !schema.insertable
+            || (!schema.editable && edits.iter().any(|edit| edit.before.is_some()))
+            || schema.fields != fields
+        {
             return Err("表结构已变化或不支持安全修改，请刷新。".into());
         }
         for change in edits {

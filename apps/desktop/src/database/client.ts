@@ -29,7 +29,14 @@ export type Field = {
 };
 export type Row = (string | null)[];
 export type Grid = { columns: string[]; rows: Row[]; more: boolean; affected: number; binary: boolean };
-export type Data = { grid: Grid; schema: { fields: Field[]; editable: boolean; qualified: string } };
+export type Schema = { fields: Field[]; editable: boolean; insertable: boolean; qualified: string };
+export type Data = { grid: Grid; schema: Schema };
+export type Alter =
+  | { op: "add"; name: string; datatype: string; nullable: boolean }
+  | { op: "rename"; column: string; name: string }
+  | { op: "modify"; column: string; datatype: string | null; nullable: boolean }
+  | { op: "drop"; column: string }
+  | { op: "clone" | "rename_table"; name: string };
 export type Page = {
   limit: number;
   offset: number;
@@ -42,7 +49,9 @@ export type Query = { grid: Grid; token: string };
 export type Job =
   | { kind: "catalog" | "backup" | "restore" }
   | { kind: "data"; table: Table; page: Page }
-  | { kind: "apply"; table: Table; fields: string[]; edits: Edit[] }
+  | { kind: "apply"; table: Table; fields: Field[]; edits: Edit[] }
+  | { kind: "structure" | "definition" | "backup_table"; table: Table }
+  | { kind: "alter"; table: Table; fields: Field[]; change: Alter }
   | { kind: "sql"; text: string; write: boolean }
   | { kind: "export_result"; token: string }
   | { kind: "export" | "import"; table: Table };

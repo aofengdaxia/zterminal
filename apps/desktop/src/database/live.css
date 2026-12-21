@@ -467,6 +467,12 @@
   margin: 8px 0;
   white-space: pre-wrap;
 }
+.db-diff .db-field-name {
+  display: inline-block;
+  margin-right: 10px;
+  color: #b8bed3;
+  font-family: var(--mono);
+}
 .db-diff del {
   color: #ff929d;
 }
@@ -493,5 +499,258 @@
   .db-live .db-operations {
     gap: 0;
     padding-inline: 4px;
+  }
+}
+
+.db-picker,
+.db-structure-tools,
+.db-row-actions > div,
+.db-cell,
+.db-live .db-order > div {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+.db-picker .db-engine {
+  flex: 1;
+  min-width: 0;
+  margin-top: 0;
+}
+.db-picker {
+  margin-top: 7px;
+}
+.db-server-info .db-picker button {
+  color: var(--sub);
+  width: 26px;
+}
+.db-tree .db-object-more {
+  opacity: 0;
+  width: 26px;
+  justify-content: center;
+  color: var(--sub);
+}
+.db-object:is(.chosen, :hover, :focus-within, .db-menu-anchor) .db-object-more {
+  opacity: 1;
+}
+.db-tree .db-object.db-menu-anchor {
+  box-shadow: inset 0 0 0 1px #8578db;
+  background: #282540;
+}
+.db-live .db-scroll .db-order {
+  display: table-cell;
+  padding: 0 9px;
+  width: 66px;
+}
+.db-live .db-order > div {
+  justify-content: space-between;
+  gap: 9px;
+}
+.db-live input[type="checkbox"] {
+  width: 14px;
+  height: 14px;
+  margin: 0;
+  accent-color: #9787ff;
+  cursor: pointer;
+  flex: none;
+}
+.db-live-grid tbody tr[aria-selected="true"] > * {
+  background: #2b2b4c;
+  color: #efebff;
+}
+.db-live-grid tbody tr[aria-selected="true"] .db-order {
+  box-shadow: inset 2px 0 #aa9bff;
+}
+.db-live .db-scroll tr.removed > * {
+  background-color: #3b252f;
+}
+.db-live-grid tbody td.editing {
+  min-width: 190px;
+  padding: 0 4px;
+  background: #21223b;
+  box-shadow: inset 0 0 0 1px #a18cff;
+}
+.db-cell {
+  gap: 2px;
+}
+.db-cell input {
+  min-width: 0;
+  width: 100%;
+  padding-inline: 6px;
+  outline: none;
+  border: none;
+  background: none;
+  color: #fff;
+  font: inherit;
+}
+.db-cell button {
+  flex: none;
+  width: 23px;
+  height: 24px;
+  color: var(--green);
+  border-radius: 4px;
+}
+.db-cell button:last-child {
+  color: var(--sub);
+}
+.db-live .db-foot button:not(.icon-btn) {
+  font-size: 12px;
+  color: #beb4ff;
+  gap: 4px;
+  padding: 3px;
+}
+.db-live .db-foot button:not(.icon-btn) svg {
+  width: 12px;
+}
+.db-live .db-pending {
+  flex-wrap: wrap;
+  gap: 4px;
+}
+.db-live .db-pending > span {
+  white-space: nowrap;
+}
+.db-live .db-pending > button {
+  white-space: nowrap;
+}
+.db-live .db-structure-tools {
+  min-height: 43px;
+  flex: none;
+  gap: 7px;
+  padding: 6px 10px;
+  background: #11131b;
+  border-bottom: 1px solid var(--stroke);
+  flex-wrap: wrap;
+}
+.db-structure-tools strong {
+  font-size: 12px;
+  color: var(--sub);
+  font-weight: 500;
+}
+.db-structure-tools button,
+.db-row-actions button {
+  font-family: inherit;
+  font-size: 12px;
+  min-height: 27px;
+  gap: 5px;
+  border-radius: 5px;
+  padding: 4px 7px;
+}
+.db-row-actions button {
+  padding: 2px 5px;
+  color: #c1b5ff;
+}
+.db-row-actions .db-danger {
+  color: #ff949d;
+}
+.db-structure .db-row-actions .lucide {
+  width: 14px;
+}
+.db-structure-tools button:not(.primary):enabled:hover,
+.db-row-actions button:enabled:hover,
+.db-cell button:enabled:hover {
+  background: #36364b;
+}
+.db-live .db-structure .db-row-actions {
+  padding: 0 6px;
+  position: sticky;
+  right: 0;
+  background-color: #171a25;
+  border-left: 1px solid var(--db-line);
+}
+.db-live .db-structure thead th.db-row-actions {
+  background: #1b1e28;
+}
+.db-live .db-structure tbody td:nth-child(2) {
+  color: #b9b5ef;
+}
+.db-overlay {
+  grid-template-columns: minmax(0, 1fr);
+  grid-template-rows: minmax(0, 1fr);
+}
+.db-dialog {
+  min-width: 0;
+}
+.db-form {
+  width: min(510px, 100%);
+}
+.db-form-body {
+  display: grid;
+  gap: 14px;
+  min-height: 0;
+  overflow: auto;
+  padding: 16px 18px;
+  grid-template-columns: minmax(0, 1fr);
+}
+.db-form-body label {
+  display: grid;
+  gap: 7px;
+  min-width: 0;
+  flex: 1;
+}
+.db-form-body :is(input:not([type="checkbox"]), select, textarea) {
+  width: 100%;
+  background: var(--page);
+  border-radius: 6px;
+  border: 1px solid #393e53;
+  color: var(--text);
+  padding: 8px 10px;
+  min-width: 0;
+}
+.db-form-body textarea {
+  font: 13px/1.6 var(--mono);
+  resize: vertical;
+  user-select: text;
+}
+.db-form-body :is(input, select, textarea):focus-visible {
+  outline: 1px solid var(--accent);
+  outline-offset: -1px;
+}
+.db-form-body label.db-null {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.db-form-body :is(small, p, code) {
+  line-height: 1.6;
+  font-size: 12px;
+  overflow-wrap: anywhere;
+}
+.db-form-body small,
+.db-form-body p:not(.db-danger):not([role="alert"]) {
+  color: var(--sub);
+}
+.db-form-body b {
+  display: inline;
+  font-family: var(--mono);
+  color: var(--text);
+}
+.db-form-body code,
+.db-stat {
+  color: #c4b8ff;
+}
+@container db-main (max-width: 510px) {
+  .db-live-grid .db-help {
+    display: none;
+  }
+  .db-live .db-scroll .db-order {
+    padding: 0 7px;
+    width: 28px;
+  }
+  .db-live .db-order span {
+    display: none;
+  }
+  .db-live .db-pending button:not(.primary) svg {
+    display: none;
+  }
+  .db-live-grid .db-tools form {
+    min-width: 92px;
+  }
+  .db-live .db-structure-tools {
+    gap: 3px;
+  }
+  .db-live .db-structure-tools strong {
+    display: none;
+  }
+  .db-live .db-structure .db-row-actions {
+    position: static !important;
   }
 }

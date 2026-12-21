@@ -2069,11 +2069,30 @@ async function databasePage(t) {
       const job=r.job;
       if(!job)return;
       if(job.kind==="catalog")return r.database==="empty"?{...catalog,relations:[]}:catalog;
-      if(job.kind==="data")return {grid:structuredClone(grid),schema:{fields,editable:true,qualified:'"public"."orders"'}};
+      if(job.kind==="data"||job.kind==="structure"){
+        const base=job.table.name!=="recent_orders";
+        const unkeyed = job.table.name === "shipments";
+        const schema={fields:structuredClone(fields),editable:base && !unkeyed,insertable:base,qualified:'"public"."'+job.table.name+'"'};
+        if(unkeyed) schema.fields[0].primary=false;
+        return job.kind==="data"?{grid:structuredClone(grid),schema}:schema;
+      }
+      if(job.kind==="definition")return {sql:'CREATE TABLE "' + job.table.name + '" (id BIGINT PRIMARY KEY);'};
+      if(job.kind==="alter"){
+        if(window.alterFailure)throw "字段定义已变化，请重新打开表结构再试。";
+        const change=job.change;
+        if(change.op==="add")fields.push({name:change.name,kind:change.datatype,nullable:change.nullable,primary:false,generated:false,default:null});
+        if(change.op==="clone")catalog.relations.push({schema:job.table.schema,name:change.name,view:false});
+        return {message:"表结构变更已执行。"};
+      }
       if(job.kind==="apply"){
         if(window.conflict)throw "行已被修改，已中止本次提交。";
-        grid.rows[0][1]=job.edits[0].values[0].value;
-        return {message:"已提交 1 行。"};
+        for(const edit of job.edits){
+          if(!edit.before){const row=fields.map(()=>null);for(const {index,value} of edit.values)row[index]=value;grid.rows.push(row);continue}
+          const i=grid.rows.findIndex(row=>row[0]===edit.before[0]);
+          if(!edit.values)grid.rows.splice(i,1);
+          else for(const {index,value} of edit.values)grid.rows[i][index]=value;
+        }
+        return {message:"已提交 "+job.edits.length+" 行。"};
       }
       if(job.kind==="sql"){
         if(job.text==="select slow()")return new Promise((_,reject)=>{stop=reject;});
@@ -2196,11 +2215,16 @@ test("live database connects in the desktop, reviews row edits, runs SQL and sco
   const calls=()=>page.evaluate(()=>window.calls);
   assert.deepEqual((await calls()).find(r=>r.op==="connect").profile.tunnel,{host_id:"local",revision:"rev"});
   assert.deepEqual((await calls()).at(-1).job.table,{schema:"public",name:"orders"});
-  assert.equal(await title("新增行").count(),0);
+  assert.equal(await title("新增行").count(),1);
+  assert.equal((await calls()).some(r=>r.op==="write"),false);
   await button("结构").click();
   await page.getByRole("table",{name:"表结构"}).waitFor();
   await button("数据").click();
-  await button("只读 · 开启写入").click();
+  await table.getByText("云杉书店").first().dblclick();
+  assert.equal((await calls()).some(r=>r.op==="write"),false);
+  await button("开启写入并编辑").click();
+  await page.getByRole("dialog", {name:"行详情"}).getByLabel("customer", {exact:true}).waitFor();
+  await button("取消").click();
   await title("新增行").waitFor();
   await page.mouse.move(10,10);
   if(images)await page.screenshot({path:images+"/database.png", animations:"disabled"});
@@ -2307,11 +2331,11 @@ async function menu(page, choice) {
   await page.locator(".menu-popup").getByText(choice, { exact: true }).click();
 }
 
-async function openTestDatabase(page, name, database, user) {
+async function openTestDatabase(page, name, database, user, engine = "PostgreSQL") {
   await page.getByTitle("新建标签", { exact: true }).click();
   await page.getByRole("dialog").getByRole("button", { name: "数据库管理", exact: true }).click();
   const pane = page.locator(".pane.current");
-  await pane.getByRole("button", {name:"PostgreSQL"}).click();
+  await pane.getByRole("button", {name:engine, exact:true}).click();
   await pane.getByLabel("连接名称").fill(name);
   await pane.getByLabel("数据库名").fill(database);
   await pane.getByLabel("用户名").fill(user);
@@ -3606,4 +3630,229 @@ test("shell documents use the printed path and current host without writing to t
   await pane.locator(".doc-place").getByText("/etc/nginx/nginx.conf").waitFor();
   assert.deepEqual((await opens()).at(-1), { op: "remote", target, path: "/etc/nginx/nginx.conf" });
   assert.deepEqual(await page.evaluate(() => window.typed), []);
+});
+
+test("database tree targets the clicked object for structure, DDL, table backup and database commands", async (t) => {
+  const page = await databasePage(t);
+  const images = process.env.ZT_DB_SCREENSHOTS;
+  await openTestDatabase(page, "订单服务", "app", "operator");
+  const button = (name) => page.getByRole("button", { name, exact: true });
+  const item = (name) => page.getByRole("menuitem", { name, exact: true });
+  const right = async (name) => {
+    await button(name).click({ button: "right" });
+    await page.getByRole("menu").waitFor();
+  };
+  const calls = () => page.evaluate(() => window.calls);
+  const dialog = page.getByRole("dialog");
+  await page.evaluate(() =>
+    Object.defineProperty(navigator, "clipboard", {
+      value: {
+        writeText: async (value) => {
+          window.copied = value;
+        },
+      },
+    }),
+  );
+  await right("products");
+  if (images) await page.screenshot({ path: images + "/tree.png", animations: "disabled" });
+  await item("备份表 · 结构和数据").click();
+  await page.getByText("完成 backup_table", { exact: true }).waitFor();
+  assert.deepEqual((await calls()).at(-1).job, {
+    kind: "backup_table",
+    table: { schema: "public", name: "products" },
+  });
+  await right("accounts");
+  await item("导出整表 CSV").click();
+  await page.getByText("完成 export", { exact: true }).waitFor();
+  assert.equal((await calls()).at(-1).job.table.name, "accounts");
+  await right("products");
+  await item("复制表结构 · SQL").click();
+  await page.getByText(/已复制 public.products/).waitFor();
+  assert.match(await page.evaluate(() => window.copied), /CREATE TABLE "products"/);
+  await right("recent_orders");
+  assert.equal(await item("修改表结构").count(), 0);
+  assert.equal(await item("备份表 · 结构和数据").count(), 0);
+  await item("查看视图数据").click();
+  await page.getByText("public.recent_orders", { exact: true }).waitFor();
+  assert.ok(await button("新增行").isDisabled());
+  await button("products").focus();
+  await page.keyboard.press("Shift+F10");
+  await item("修改表结构").click();
+  const schema = page.getByRole("table", { name: "表结构" });
+  await schema.waitFor();
+  assert.deepEqual((await calls()).at(-1).job, {
+    kind: "structure",
+    table: { schema: "public", name: "products" },
+  });
+  assert.equal(
+    (await calls()).some((r) => r.op === "write"),
+    false,
+  );
+  assert.ok(await button("删除字段 id").isDisabled());
+  if (images) await page.screenshot({ path: images + "/structure.png", animations: "disabled" });
+  await button("新增字段").click();
+  await dialog.getByLabel("字段名称").fill("notes");
+  await dialog.getByLabel("长度").fill("120");
+  if (images) await page.screenshot({ path: images + "/field.png", animations: "disabled" });
+  await page.evaluate(() => (window.alterFailure = true));
+  await button("核对 SQL").click();
+  await dialog.getByRole("alert").waitFor();
+  assert.equal(await dialog.getByLabel("字段名称").inputValue(), "notes");
+  await page.evaluate(() => (window.alterFailure = false));
+  await button("核对 SQL").click();
+  await schema.getByText("notes", { exact: true }).waitFor();
+  const alter = (await calls()).filter((r) => r.job?.kind === "alter").at(-1);
+  assert.deepEqual(alter.job.change, { op: "add", name: "notes", datatype: "VARCHAR(120)", nullable: true });
+  assert.equal(alter.job.table.name, "products");
+  assert.equal(alter.job.fields.length, 5);
+  assert.equal((await calls()).filter((r) => r.op === "write").length, 1);
+  await button("修改字段 total").click();
+  assert.equal(await dialog.getByLabel("字段类型").inputValue(), "unchanged");
+  await dialog.getByLabel("允许 NULL").uncheck();
+  await button("核对 SQL").click();
+  await dialog.waitFor({ state: "hidden" });
+  const nullableChange = (await calls()).filter((r) => r.job?.kind === "alter").at(-1);
+  assert.deepEqual(nullableChange.job.change, { op: "modify", column: "total", datatype: null, nullable: false });
+  await button("复制为新表").click();
+  await dialog.getByLabel("新表名称").fill("product_catalog");
+  await button("核对 SQL").click();
+  await page.getByText("public.product_catalog", { exact: true }).waitFor();
+  await page.getByLabel("切换数据库").click({ button: "right" });
+  await item("备份数据库").click();
+  await page.getByText("完成 backup", { exact: true }).waitFor();
+  await button("数据库操作").click();
+  await item("新建表 · SQL 模板").click();
+  assert.match(await page.getByLabel("SQL 编辑器").inputValue(), /CREATE TABLE "public"."new_table"/);
+  assert.equal(
+    (await calls()).some((r) => r.job?.kind === "sql"),
+    false,
+  );
+  await page.setViewportSize({ width: 490, height: 400 });
+  await page.locator(".db-live.compact").waitFor();
+  await page.getByTitle("切换对象树").click();
+  await button("accounts 操作").click();
+  const rect = await page.getByRole("menu").boundingBox();
+  assert.ok(rect.x >= 0 && rect.x + rect.width <= 490 && rect.y + rect.height <= 400);
+  await item("查看表数据").click();
+  await page.getByText("public.accounts", { exact: true }).waitFor();
+});
+
+test("MySQL unkeyed grids allow new records, protect stored rows and only prepare the quoted create template", async (t) => {
+  const page = await databasePage(t);
+  await openTestDatabase(page, "发货服务", "store`log", "operator", "MySQL");
+  const button = (name) => page.getByRole("button", { name, exact: true });
+  const dialog = page.getByRole("dialog");
+  const calls = () => page.evaluate(() => window.calls);
+  await button("shipments").click();
+  await page.getByText("无主键 · 只可新增").waitFor();
+  await page.getByRole("checkbox", { name: "选择第 1 行", exact: true }).click();
+  assert.ok(await button("编辑行").isDisabled());
+  assert.ok(await button("删除行").isDisabled());
+  await button("新增行").click();
+  await dialog.getByLabel("customer", { exact: true }).fill("新增客户");
+  await button("加入待提交").click();
+  await page.getByRole("table", { name: "表数据" }).getByText("新增客户").click();
+  await button("删除行").click();
+  await button("预览变更").waitFor({ state: "hidden" });
+  assert.equal((await calls()).some((r) => r.job?.kind === "apply"), false);
+  await button("新增行").click();
+  await dialog.getByLabel("customer", { exact: true }).fill("第二次新增");
+  await button("加入待提交").click();
+  await button("预览变更").click();
+  await button("确认提交").click();
+  await page.getByText("已提交 1 行。").waitFor();
+  const applied = (await calls()).filter((r) => r.job?.kind === "apply");
+  assert.equal(applied.length, 1);
+  assert.deepEqual(applied[0].job.edits, [{ before: null, values: [{ index: 1, value: "第二次新增" }] }]);
+  await button("数据库操作").click();
+  await page.getByRole("menuitem", { name: "新建表 · SQL 模板" }).click();
+  const sql = await page.getByLabel("SQL 编辑器").inputValue();
+  assert.ok(sql.includes("CREATE TABLE `store``log`.`new_table`"));
+  assert.ok(sql.includes("AUTO_INCREMENT"));
+  assert.equal((await calls()).some((r) => r.job?.kind === "sql"), false);
+});
+
+test("grid batches merge staged edits, remove only checked records, and keep conflicts for review", async (t) => {
+  const page = await databasePage(t);
+  const images = process.env.ZT_DB_SCREENSHOTS;
+  await openTestDatabase(page, "订单服务", "app", "operator");
+  const button = (name) => page.getByRole("button", { name, exact: true });
+  const row = (n) => page.getByRole("checkbox", { name: "选择第 " + n + " 行", exact: true });
+  const dialog = page.getByRole("dialog");
+  const table = page.getByRole("table", { name: "表数据" });
+  const calls = () => page.evaluate(() => window.calls);
+  await row(2).click();
+  await table.getByText("23001").click({ button: "right", modifiers: ["Control"] });
+  await page.getByRole("menu").waitFor();
+  assert.equal(await row(1).isChecked(), true);
+  assert.equal(await row(2).isChecked(), false);
+  await page.keyboard.press("Escape");
+  await row(3).click({ modifiers: ["Shift"] });
+  await page.getByText("已选 3 行").waitFor();
+  await button("批量修改").click();
+  await dialog.getByLabel("要更新的字段").selectOption("2");
+  await dialog.getByLabel("批量新值").fill("已退款");
+  if (images) await page.screenshot({ path: images + "/batch.png", animations: "disabled" });
+  await button("加入待提交").click();
+  assert.equal((await calls()).filter((r) => r.op === "write").length, 1);
+  assert.equal(await table.getByText("已退款").count(), 3);
+  await table.getByText("云杉书店").first().dblclick();
+  const input = table.getByLabel("customer", { exact: true });
+  await input.fill("临时编辑");
+  await input.press("Escape");
+  assert.equal(await table.getByText("临时编辑").count(), 0);
+  await table.getByText("云杉书店").first().dblclick();
+  await input.fill("新客户");
+  await input.press("Enter");
+  await row(5).click();
+  await row(7).click();
+  if (images) await page.screenshot({ path: images + "/selection.png", animations: "disabled" });
+  await table.getByText("23005").click({ button: "right" });
+  await page.getByRole("menuitem", { name: "批量删除" }).click();
+  assert.equal(await table.locator("tr.removed").count(), 2);
+  await row(5).click();
+  await button("撤销所选").click();
+  assert.equal(await table.locator("tr.removed").count(), 1);
+  await button("新增行").click();
+  await dialog.getByLabel("id", { exact: true }).fill("30001");
+  await button("加入待提交").click();
+  await page.getByText("5 行待提交").waitFor();
+  assert.equal(
+    (await calls()).some((r) => r.job?.kind === "apply"),
+    false,
+  );
+  assert.ok(await button("products").isDisabled());
+  await button("预览变更").click();
+  await dialog.getByText("新增 1 · 修改 3 · 删除 1").waitFor();
+  if (images) await page.screenshot({ path: images + "/review.png", animations: "disabled" });
+  await page.evaluate(() => (window.conflict = true));
+  await button("确认提交").click();
+  await page.getByText(/行已被修改/).waitFor();
+  await page.getByText("5 行待提交").waitFor();
+  await page.evaluate(() => (window.conflict = false));
+  await button("预览变更").click();
+  await dialog.getByText("新增 1 · 修改 3 · 删除 1").waitFor();
+  await button("确认提交").click();
+  await page.getByText("已提交 5 行。").waitFor();
+  const batches = (await calls()).filter((r) => r.job?.kind === "apply");
+  assert.equal(batches.length, 2);
+  assert.deepEqual(batches[0].job, batches[1].job);
+  const changes = batches[1].job.edits;
+  assert.deepEqual(
+    changes.map((e) => e.before?.[0]),
+    ["23001", "23002", "23003", "23007", undefined],
+  );
+  assert.deepEqual(changes[0].values, [
+    { index: 2, value: "已退款" },
+    { index: 1, value: "新客户" },
+  ]);
+  assert.equal(changes[3].values, null);
+  await page.setViewportSize({ width: 505, height: 525 });
+  await page.getByLabel("全选当前页").click();
+  await page.getByText("已选 18 行").waitFor();
+  if (images) await page.screenshot({ path: images + "/compact.png", animations: "disabled" });
+  await button("批量删除").click();
+  await page.getByText("18 行待提交").waitFor();
+  await button("撤销全部").click();
+  assert.equal((await calls()).filter((r) => r.job?.kind === "apply").length, 2);
 });
