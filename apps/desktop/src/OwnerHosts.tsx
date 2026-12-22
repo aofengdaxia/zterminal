@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { ArrowLeft, FolderClosed, KeyRound, Pencil, Plus, RefreshCw, Search, Server, SquareTerminal, Trash2, UserCheck } from "lucide-react";
 import { personalHosts, terminalSupported, manage, message, localTerminalSupported, type SavedHost, type Profile } from "./owner";
 import { Health } from "./Health";
@@ -30,6 +30,8 @@ function HostList({ files, openShell, openFiles, personal, choose }: Props & {
   const [draft, edit] = useState<Draft>();
   const [pendingTarget, preview] = useState<SshTarget>();
   const [rejectedPaste, rejectPaste] = useState(false);
+  const [securityOpen, showSecurity] = useState(false);
+  const form = useRef<HTMLFormElement>(null);
   const addressBlocked = !!pendingTarget || rejectedPaste;
   const priorAddress = useRef("");
   const [removing, remove] = useState<string>();
@@ -38,6 +40,13 @@ function HostList({ files, openShell, openFiles, personal, choose }: Props & {
   const [notice, notify] = useState("");
   const [auditing, showAudit] = useState(false);
   const [accessHost, selectHost] = useState<string>();
+
+  useLayoutEffect(() => {
+    // Reveal the new message above the pinned controls in a short dialog.
+    if (!securityOpen && !rejectedPaste && !pendingTarget && !error && !busy) return;
+    const dialog = form.current?.closest("dialog");
+    if (dialog) dialog.scrollTop = dialog.scrollHeight;
+  }, [securityOpen, rejectedPaste, pendingTarget, error, busy]);
 
   useEffect(() => {
     let current = true;
@@ -57,6 +66,7 @@ function HostList({ files, openShell, openFiles, personal, choose }: Props & {
   function change(next?: Draft) {
     preview(undefined);
     rejectPaste(false);
+    showSecurity(false);
     edit(next);
     remove(undefined);
     fail("");
@@ -172,7 +182,7 @@ function HostList({ files, openShell, openFiles, personal, choose }: Props & {
           : "受管连接 · 在「助手授权」中查看允许的操作、到期时间，或撤销权限。"}</p>
       </>}
       {draft && p ? (
-        <form className="host-form" autoComplete="off" onSubmit={(e) => {
+        <form ref={form} className="host-form" autoComplete="off" onSubmit={(e) => {
           e.preventDefault();
           const button = (e.nativeEvent as SubmitEvent).submitter;
           void save(live && button?.getAttribute("value") !== "only");
@@ -240,17 +250,25 @@ function HostList({ files, openShell, openFiles, personal, choose }: Props & {
             <input type="checkbox" disabled={!!busy} checked={keep} onChange={(e) => edit({ ...draft, replace: !e.target.checked })} />
             使用已保存的{methodName[p.method]}
           </label>}
-          <p className="credential-hint"><KeyRound />{keep ? "当前登录信息将保留。" :
+          <p className="credential-hint"><KeyRound /><span>{keep ? "当前登录信息将保留。" :
             p.method === "password" ? "下一步在系统窗口输入或粘贴服务器密码。" :
             p.method === "certificate" ? "下一步依次选择 SSH 私钥和配套的 OpenSSH 用户证书。" :
             p.method === "ed25519" ? "下一步选择未加密的 OpenSSH Ed25519 私钥。" :
-            "下一步选择 SSH 私钥。如果设置了口令，系统会提示解锁。"}
+            "下一步选择 SSH 私钥。如果设置了口令，系统会提示解锁。"}</span>
+            {personal && <button type="button" className="credential-info" aria-expanded={securityOpen}
+              onClick={() => showSecurity(!securityOpen)}>{securityOpen ? "收起说明" : "凭据安全"}</button>}
           </p>
-          {personal && <p>同一系统账号下的程序可能访问本机凭据文件。需要隔离助手时，请使用独立系统账号和受管授权。</p>}
+          {personal && <p className="host-security" data-open={securityOpen}>
+            同一系统账号下的程序可能访问本机凭据文件。需要隔离助手时，请使用独立系统账号和受管授权。
+          </p>}
           {!personal && old && <p>验证成功后将断开旧终端、替换原配置并撤销这台主机的助手授权。</p>}
-          <div className="host-buttons">
-            <button className="primary" type="submit" disabled={!!busy || addressBlocked}>{live ? files ? "保存并打开文件" : "保存并连接" : "验证并保存"}</button>
-            {live && <button className="secondary" type="submit" value="only" disabled={!!busy || addressBlocked}>{personal ? "仅保存" : "验证并保存"}</button>}
+          <div className="host-footer">
+            {busy && <p role="status">{busy}</p>}
+            {error && <p role="alert">{error}</p>}
+            <div className="host-buttons">
+              <button className="primary" type="submit" disabled={!!busy || addressBlocked}>{live ? files ? "保存并打开文件" : "保存并连接" : "验证并保存"}</button>
+              {live && <button className="secondary" type="submit" value="only" disabled={!!busy || addressBlocked}>{personal ? "仅保存" : "验证并保存"}</button>}
+            </div>
           </div>
         </form>
       ) : items?.length === 0 ? (
@@ -305,8 +323,8 @@ function HostList({ files, openShell, openFiles, personal, choose }: Props & {
         </>
       )}
       {!draft && !personal && items && <button className="audit-link" disabled={!!busy} onClick={() => showAudit(true)}>审计记录</button>}
-      {busy && <p role="status">{busy}</p>}
-      {error && <p role="alert">{error}</p>}
+      {!draft && busy && <p role="status">{busy}</p>}
+      {!draft && error && <p role="alert">{error}</p>}
       {live && !personal && !items && !busy && error && <details>
         <summary>本机自检与配置帮助</summary>
         <Health retry={() => void refresh()} />

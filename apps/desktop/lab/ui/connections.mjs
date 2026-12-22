@@ -687,11 +687,28 @@ test("Mac SSH and SFTP share named hosts, opaque targets and native credentials"
   await dialog.getByLabel("登录方式").selectOption("password");
   const connect = button("保存并连接");
   await page.setViewportSize({ width: 540, height: 400 });
-  const buttonBox = await connect.boundingBox();
-  const dialogBox = await dialog.boundingBox();
-  assert.ok(buttonBox.y + buttonBox.height <= dialogBox.y + dialogBox.height);
+  const accessibleFooter = async () => {
+    const buttonBox = await connect.boundingBox();
+    const dialogBox = await dialog.boundingBox();
+    assert.ok(buttonBox.y >= dialogBox.y && buttonBox.y + buttonBox.height <= dialogBox.y + dialogBox.height);
+    assert.ok(await connect.evaluate(b => {
+      const { x, y, width, height } = b.getBoundingClientRect();
+      return b.contains(document.elementFromPoint(x + width / 2, y + height / 2));
+    }));
+  };
+  await accessibleFooter();
+  await button("凭据安全").click();
+  await dialog.getByText(/同一系统账号下的程序/).waitFor();
+  const noteBox = await dialog.locator(".host-security").boundingBox();
+  assert.ok(noteBox.y >= 0 && noteBox.y + noteBox.height <= (await connect.boundingBox()).y);
+  await accessibleFooter();
+  await button("收起说明").click();
+  await dialog.getByLabel("登录方式").selectOption("certificate");
+  await accessibleFooter();
+  await dialog.getByLabel("登录方式").selectOption("password");
   await connect.click();
   await dialog.getByRole("alert").waitFor();
+  await accessibleFooter();
   assert.deepEqual(await page.evaluate(() => window.targets), [null]);
   await dialog.getByLabel("服务器地址").fill("192.0.2.44");
   await dialog.getByLabel("端口").fill("2222");

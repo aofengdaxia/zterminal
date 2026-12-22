@@ -179,6 +179,11 @@ dialog:has(.owner-panel) {
 .host-form .host-port { grid-column: 3 / 4; }
 .host-form fieldset :is(input, select) { height: 38px; padding: 7px 10px; }
 .host-form .credential-hint { display: flex; align-items: center; gap: 8px; margin: 16px 0; }
+.host-form .credential-hint svg { flex: none; }
+.host-form .credential-info { display: none; }
+.host-form .host-footer { position: sticky; bottom: 0; background: #1a1d27; }
+.host-form .host-footer p { margin: 0; padding: 4px 0 8px; }
+dialog:has(.host-form) { scroll-padding-bottom: 54px; }
 .host-form .host-paste-warning { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; color: var(--red); margin-top: 10px; }
 .host-form .host-paste-warning span { flex: 1 1 200px; }
 .host-form .host-paste-warning button { font-size: 12px; padding: 6px 9px; }
@@ -212,6 +217,9 @@ dialog:has(.owner-panel) {
   .owner-panel .host-form fieldset { gap: 6px 10px; }
   .host-form fieldset :is(input, select) { height: 32px; margin-top: 2px; padding-block: 4px; }
   .host-form .credential-hint, .host-form .owner-check { margin: 8px 0; }
+  .host-form .credential-info { display: inline-flex; flex: none; margin-left: auto; color: var(--accent); font-size: 12px; }
+  .host-form .host-security[data-open="false"] { display: none; }
+  .host-form .host-footer { padding: 6px 0 10px; margin: -6px 0 -10px; }
 }
 
 .owner-panel .host-source {
