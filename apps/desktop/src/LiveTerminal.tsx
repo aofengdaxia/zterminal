@@ -91,16 +91,22 @@ export default function LiveTerminal({ target, fontSize, focus, begin, tabId, se
   const canPick = documentsSupported() && (!target || personal);
   const canOpen = canPick && !powershell;
   const directories = useRef<ReturnType<typeof shellDirectories> | null>(null);
-  const pressed = useRef<{ x: number; y: number; file: DocumentAddress } | null>(null);
-  const [pathMenu, setPathMenu] = useState<{ at: MenuPoint; address: DocumentAddress }>();
+  type Candidate = DocumentAddress & { choices?: DocumentAddress[] };
+  const pressed = useRef<{ x: number; y: number; file: Candidate } | null>(null);
+  const [pathMenu, setPathMenu] = useState<{ at: MenuPoint; address: Candidate; beside?: boolean }>();
   useEffect(() => {
     if (!connected || focus < 0 || search || editor) setPathMenu(undefined);
   }, [connected, focus, search, editor]);
-  function pathAt(event: { clientX: number; clientY: number }) {
+  function pathAt(event: { clientX: number; clientY: number }): Candidate | undefined {
     const term = view.current?.term;
     if (!canOpen || !connected || !term) return;
     const link = documentUnderPointer(term, event);
-    if (link) return directories.current?.resolve(link) ?? link;
+    if (!link) return;
+    const address = directories.current?.resolve(link) ?? link;
+    if (!link.alternatives) return address;
+    const choices = link.alternatives.map(path =>
+      directories.current?.resolve({ ...link, path }) ?? { path, line: link.line });
+    return { ...address, choices: [address, ...choices] };
   }
   async function copyPath(path: string) {
     try {
@@ -591,8 +597,10 @@ export default function LiveTerminal({ target, fontSize, focus, begin, tabId, se
               Math.hypot(e.clientX - down.x, e.clientY - down.y) > 4) return;
           const file = pathAt(e);
           if (file && file.path === down.file.path && file.line === down.file.line &&
-              file.base?.directory === down.file.base?.directory && file.base?.session === down.file.base?.session)
-            openPath(openFile, target, file, e.altKey);
+              file.base?.directory === down.file.base?.directory && file.base?.session === down.file.base?.session) {
+            if (file.choices) setPathMenu({at:{x:e.clientX, y:e.clientY, trigger:view.current?.term.textarea ?? e.currentTarget},address:file,beside:e.altKey});
+            else if (!down.file.choices) openPath(openFile, target, file, e.altKey);
+          }
         }}
         onContextMenuCapture={e=>{
           const term=view.current?.term;
@@ -602,7 +610,10 @@ export default function LiveTerminal({ target, fontSize, focus, begin, tabId, se
           e.stopPropagation();
           setPathMenu({at:{x:e.clientX,y:e.clientY,trigger:term.textarea ?? e.currentTarget},address});
         }} />
-      {pathMenu && <ActionMenu at={pathMenu.at} title={pathMenu.address.path.split("/").at(-1)!}
+      {pathMenu?.address.choices ? <ActionMenu at={pathMenu.at} title="请选择完整文件名"
+        close={()=>setPathMenu(undefined)} actions={pathMenu.address.choices.map(address => ({
+          label: address.path, icon: FileCode2, run: () => openPath(openFile, target, address, pathMenu.beside),
+        }))}/> : pathMenu && <ActionMenu at={pathMenu.at} title={pathMenu.address.path.split("/").at(-1)!}
         close={()=>setPathMenu(undefined)} actions={pathMenu.address.base || pathMenu.address.path.startsWith("/") || pathMenu.address.path.startsWith("~/") ? [
           {label:"打开文件",icon:FileCode2,run:()=>openPath(openFile,target,pathMenu.address)},
           {label:"在右侧打开",icon:Columns2,run:()=>openPath(openFile,target,pathMenu.address,true)},
@@ -623,6 +634,7 @@ export default function LiveTerminal({ target, fontSize, focus, begin, tabId, se
           locateFiles={canOpen && note && serviceGoal((note.origin?.question ?? "")+" "+(conclusion?.text ?? "")) ?
             ()=>locateFiles(note.origin?.question) : undefined} term={view.current.term} output={note} settings={settings}
           locate={note ? view.current.output.actionPosition : view.current.output.hintPosition}
+          scope={view.current.output.scope}
           explain={view.current.explainOutput} close={() => ask(undefined)} />}
       {connected && !asking && guide && !history.visible && !search && <ManualGuide session={guide} top={nearTop}/>}
       {assistant && connected && <LiveAssistant manuals={books} locateFiles={canOpen ? locateFiles : undefined}
@@ -653,6 +665,7 @@ export default function LiveTerminal({ target, fontSize, focus, begin, tabId, se
           <button className="live-explain" aria-label="定位服务配置" title="定位服务配置 · Nginx / PHP-FPM"
             onClick={()=>locateFiles()}><FileSearch/><small>配置</small></button>}
         {assistant && connected && !asking && <button className="live-explain" aria-label="解读输出"
+          onMouseEnter={e => { e.currentTarget.title = view.current?.output?.scope() || "选择需要解读的文字"; }}
           title="结合对应命令解读选区或最近一次可见输出，空提示符下可按 Tab"
           onMouseDown={e => e.preventDefault()} onClick={() => view.current?.explainOutput()}>
           <BookOpenText /><small>解读</small>

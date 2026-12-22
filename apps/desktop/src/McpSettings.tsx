@@ -39,8 +39,11 @@ export default function McpSettings() {
   const paired = mode === "paired";
   const [input, setInput] = useState("");
   const [tools, setTools] = useState<Toolset>("none");
-  const [report, setReport] = useState<Report>();
-  const [selected, setSelected] = useState<string[]>([]);
+  const [scan, setScan] = useState<{ key: string; report: Report }>();
+  // Only the first successful scan selects all. An explicit empty list is
+  // meaningful, including after registration or removing a client.
+  const [selection, setSelected] = useState<string[]>();
+  const selected = selection ?? [];
   const [scanning, setScanning] = useState(false);
   const [pending, setPending] = useState(false);
   const [revision, refresh] = useState(0);
@@ -52,6 +55,8 @@ export default function McpSettings() {
   const identity = windows ? "SID" : "UID";
   const code = managed ? (windows ? "windows:" : "linux:") + uid : paired ? input.trim() : "";
   const files = paired || managed ? tools : "none";
+  const scanKey = JSON.stringify([code, files, revision]);
+  const report = scan?.key === scanKey ? scan.report : undefined;
   const valid = managed ? (windows ? /^S-1-(?:5-21|12-1)(?:-\d{1,10}){4}$/.test(uid) : /^[1-9]\d{0,9}$/.test(uid) && Number(uid) < 4294967295) : !paired || (windows ?
     /^(?:S-1-(?:5-21|12-1)(?:-\d{1,10}){4}:){2}[A-Za-z0-9][\w.-]{0,47}$/.test(code) :
     /^\d{1,10}:\d{1,10}:[A-Za-z0-9][\w.-]{0,47}$/.test(code));
@@ -61,24 +66,25 @@ export default function McpSettings() {
 
   useEffect(() => {
     let current = true;
-    setReport(undefined); setNotice(""); setSelected([]);
+    setScan(undefined); setNotice("");
     setError(!valid && code && !code.endsWith(":") ? managed ? "请填写有效的服务 " + identity + "。" : errors.invalid_mcp_request : "");
     setScanning(valid);
     if (valid) {
       void send("scan", [], code, files).then(result => {
         if (!current) return;
-        setReport(result);
-        setSelected(result.clients.filter(ready).map(c => c.id));
+        setScan({ key: scanKey, report: result });
+        const eligible = result.clients.filter(ready).map(c => c.id);
+        setSelected(old => old === undefined ? eligible : old.filter(id => eligible.includes(id)));
       }).catch(e => {
         if (current) setError(errors[String(e)] ?? "检测失败，请稍后重试。");
       }).finally(() => { if (current) setScanning(false); });
     }
     return () => { current = false; };
-  }, [code, files, revision, valid, managed]);
+  }, [code, files, scanKey, valid, managed, identity]);
 
   useEffect(() => {
     if (selectAll.current) selectAll.current.indeterminate = selected.length > 0 && selected.length < available.length;
-  }, [selected.length, available.length]);
+  }, [selected.length, available.length, report]);
 
   async function change(action: "install" | "remove", ids: string[]) {
     if (!report || !valid || !ids.length || scanning || pending) return;
@@ -86,8 +92,8 @@ export default function McpSettings() {
     try {
       const result = await send(action, ids, code, files);
       const updated = new Map(result.clients.map(c => [c.id, c]));
-      setReport({ ...result, clients: report.clients.map(c => updated.get(c.id) ?? c) });
-      setSelected(old => old.filter(id => !updated.has(id)));
+      setScan({ key: scanKey, report: { ...result, clients: report.clients.map(c => updated.get(c.id) ?? c) } });
+      setSelected(old => old?.filter(id => !updated.has(id)));
       const changed = result.clients.filter(c => c.state === "added" || c.state === "removed").length;
       const skipped = result.clients.length - changed;
       const summary = action === "install" ? `已注册 ${changed} 个客户端` : `已移除 ${changed} 项注册`;
@@ -125,7 +131,8 @@ export default function McpSettings() {
         </div>
       </> : <p>添加本机 MCP 工具入口。查询后台状态需要运行 zterminald。要让助手操作远程主机，请选择{localShell()!=="zsh" && "「本机受管」或"}「已配对执行机」。</p>}
     </section>
-    {valid && !!code && report?.installed && <RunbookBuilder key={code} code={code} files={files} disabled={pending || scanning}/>}
+    {valid && !!code && <RunbookBuilder key={code} code={code} files={files}
+      registered={visible.filter(registered).length} installed={!!report?.installed} disabled={pending || scanning}/>}
     {valid && <section className="exec-card">
       <div className="exec-row">
         <h3>本机客户端{report && <span className="mcp-count">{visible.length}</span>}</h3>
@@ -158,6 +165,9 @@ export default function McpSettings() {
             <Plug/>一键注册{selected.length ? `（${selected.length}）` : ""}
           </button>
         </div>}
+        {report.installed && selected.length > 0 && <p className="mcp-selection">
+          将注册 {available.filter(c => selected.includes(c.id)).map(c => c.name).join("、")}
+        </p>}
         <p className="mcp-scope">仅修改当前账号（{windows ? "SID" : "UID"} {report.uid}）的用户配置，保留其他 MCP 和同名冲突项。不会写入 SSH 密码、私钥或模型密钥。</p>
       </>}
       {pending && <p role="status">请在系统窗口确认，等待操作完成…</p>}

@@ -2,13 +2,25 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import { inlineReply, singleLine } from "../src/inlineReply.ts";
 import { emptyPrompt, questionDraft } from "../src/echoPrompt.ts";
-import { describeCommand, summarize, platform } from "../src/terminalContext.ts";
+import { describeCommand, parseExitCode, summarize, platform } from "../src/terminalContext.ts";
 import { statusSpans } from "../src/outputColors.ts";
 import { shellTokens } from "../src/preview/shellSyntax.ts";
 
 import { excerpt, privateText, trackOutput, questionForExplanation, suggestionOrigin } from "../src/explainOutput.ts";
 import { candidate } from "../src/bashPrompt.ts";
 import { shellForAgent } from "../src/owner.ts";
+
+test("accept signed native exit codes only for PowerShell", () => {
+  for (const code of [0, 1, 42, 127, 255]) {
+    for (const powershell of [false, true]) assert.equal(parseExitCode(String(code), powershell), code);
+  }
+  for (const code of [-2147483648, -1073741819, 3010, 2147483647]) {
+    assert.equal(parseExitCode(String(code), true), code);
+    assert.equal(parseExitCode(String(code), false), undefined);
+  }
+  for (const value of ["", "NaN", "3.0", "0x20", "1e2", "2147483648", "-2147483649", " ", "123a"])
+    assert.equal(parseExitCode(value, true), undefined);
+});
 
 test("only single-line prompt candidates and conservative argument previews reach history", () => {
   for (const text of ["", " pwd", "\tpwd", "ls\npwd", "echo\u001b[2J", "ls /\u202espoof"])
@@ -192,8 +204,8 @@ test("possible credentials, invisible controls and private keys stop explanation
   }
 });
 
-test("output bounds are per command, exclude prompt and command, and expire on resize or alternate screen", () => {
-  let parsed, reset, switched, selection, hidden = -1, wrapped = -1;
+test("output markers survive valid reflow, never a lost command or alternate screen", () => {
+  let parsed, resize, switched, selection, hidden = -1, wrapped = -1;
   const rows = ["earlier", "dev@host ~ % test"];
   const b = {
     type: "normal", baseY: 0, viewportY: 0,
@@ -212,7 +224,7 @@ test("output bounds are per command, exclude prompt and command, and expire on r
     getSelectionPosition: () => selection,
     getSelection: () => "fixture",
     onWriteParsed(fn) { parsed = fn; return disposable; },
-    onResize(fn) { reset = fn; return disposable; },
+    onResize(fn) { resize = fn; return disposable; },
   });
   output.begin();
   rows.push("hidden continuation of command", "one", "two", "dev@host ~ % ");
@@ -222,7 +234,11 @@ test("output bounds are per command, exclude prompt and command, and expire on r
   hidden = 3;
   assert.equal(output.read().text, undefined);
   hidden = -1;
-  reset();
+  resize();
+  assert.equal(output.read().text, "one\ntwo");
+  hidden = 1;
+  resize();
+  hidden = -1;
   assert.equal(output.read().text, undefined);
   rows[5] += "df -h";
   output.begin();
@@ -230,6 +246,7 @@ test("output bounds are per command, exclude prompt and command, and expire on r
   output.event("C");
   rows.push("dev@host ~ % ");
   output.event("D");
+  resize();
   assert.equal(output.read().text, "new");
   b.type = "alternate";
   switched();

@@ -11,7 +11,7 @@ import {
 } from "lucide-react";
 import { ActionMenu, type MenuPoint, type MenuAction } from "./ActionMenu";
 import { FileSort } from "./FileNavigation";
-import { eligible, sorted, formatSize, type Sort } from "./fileBrowser";
+import { eligible, oversized, sorted, formatSize, type Sort } from "./fileBrowser";
 import type { FolderView } from "./useFileDirectory";
 import type { DirectoryEntry } from "./owner";
 import { joinPath } from "./filePaths";
@@ -142,7 +142,7 @@ export function LinuxFileList({ folder, rows, disabled, choose, upload }: Props)
                 onClick={() => choose(entry)}
               >
                 <ArrowDownToLine />
-                下载
+                {oversized(entry) ? "超限" : "下载"}
               </button>
             )}
           </div>

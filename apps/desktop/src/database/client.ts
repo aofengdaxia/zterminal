@@ -64,6 +64,11 @@ export type Connect =
 export type Probe = {
   ticket: string | null;
   version: string;
+  tools?: {
+    name: "pg_dump" | "pg_restore" | "mysqldump" | "mysql";
+    version: string | null;
+    state: "detected" | "older" | "mysql_required" | "unknown" | "missing";
+  }[];
   elapsed_ms: number;
   objects: number;
   more: boolean;
@@ -90,6 +95,7 @@ export const stages = {
   tunnel: "建立 SSH 隧道",
   login: "连接数据库并验证身份",
   catalog: "读取数据库和表",
+  tools: "检查本机备份与恢复工具",
   saving: "加密保存到本机",
 };
 export type Stage = keyof typeof stages;

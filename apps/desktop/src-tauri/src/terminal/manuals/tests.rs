@@ -1,7 +1,7 @@
 use super::*;
 use history::{Entry, Source};
 
-fn source(command: &str, source: Source, code: u8, time: u64) -> Entry {
+fn source(command: &str, source: Source, code: i32, time: u64) -> Entry {
     Entry {
         source,
         code,

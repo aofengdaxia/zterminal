@@ -47,6 +47,7 @@ const request = <T,>(value: object) => invoke<T>("executor_settings", { request:
 export function CopyBlock({ label, text }: { label: string; text: string }) {
   const [notice, setNotice] = useState("");
   const field = useRef<HTMLTextAreaElement>(null);
+  useEffect(() => setNotice(""), [text]);
   async function copy() {
     try {
       await navigator.clipboard.writeText(text);

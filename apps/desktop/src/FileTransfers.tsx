@@ -1,5 +1,5 @@
 import { macShortcuts } from "./owner";
-import { useEffect, useRef } from "react";
+import { useEffect, useRef, useState } from "react";
 import {
   ArrowLeftRight,
   ArrowRight,
@@ -43,6 +43,8 @@ function completionHint(items: QueueItem[]) {
 function BatchPanel({ actions }: { actions: FileOperations }) {
   const { queue, startQueue, halting, pauseQueue, dismissQueue, version, busy } = actions;
   const current = useRef<HTMLLIElement>(null);
+  const [unfinished, showUnfinished] = useState(false);
+  useEffect(() => { showUnfinished(false); }, [queue?.phase]);
   const index = queue?.items.findIndex((item) => item.state === "running");
   useEffect(() => {
     current.current?.scrollIntoView({ block: "nearest" });
@@ -54,6 +56,8 @@ function BatchPanel({ actions }: { actions: FileOperations }) {
   const chosen = review ? items.filter((i) => i.state === "waiting") : items;
   const count = chosen.length;
   const waiting = items.filter((i) => i.state === "waiting").length;
+  const pending = items.filter(i => i.state !== "completed");
+  const filtered = phase === "done" && unfinished && pending.length > 0;
   const Icon = up ? ArrowUpFromLine : ArrowDownToLine;
   return (
     <section className={"fm-batch " + phase} aria-label="传输队列">
@@ -96,6 +100,16 @@ function BatchPanel({ actions }: { actions: FileOperations }) {
               </button>
             </>
           )}
+          {phase === "done" && pending.length > 0 && pending.length < count && (
+            <button aria-pressed={filtered} onClick={() => showUnfinished(!filtered)}>
+              {filtered ? "显示全部" : "仅看未完成 " + pending.length + " 项"}
+            </button>
+          )}
+          {phase === "done" && actions.remaining > 0 && (
+            <button disabled={actions.blocked} onClick={actions.reviewRemaining} title="重新核对源文件和目标，确认后才会传送">
+              复核未发送 {actions.remaining} 项
+            </button>
+          )}
           {phase === "done" && (
             <button title="关闭队列" disabled={!!busy} onClick={() => void dismissQueue()}>
               <X />
@@ -109,7 +123,7 @@ function BatchPanel({ actions }: { actions: FileOperations }) {
         <strong title={queue.destination}>{queue.destination}</strong>
       </div>
       <ul>
-        {items.map((item, i) => {
+        {(filtered ? pending : items).map((item, i) => {
           const StatusIcon =
             item.state === "running"
               ? LoaderCircle

@@ -351,7 +351,7 @@ impl Account {
         text: &str,
         question: Option<&str>,
         command: Option<&str>,
-        exit_code: Option<u8>,
+        exit_code: Option<i32>,
         sample: Option<Sample>,
     ) -> Result<String> {
         let invalid = |value: &str| {
@@ -599,7 +599,7 @@ pub mod bridge {
             text: String,
             question: Option<String>,
             command: Option<String>,
-            exit_code: Option<u8>,
+            exit_code: Option<i32>,
             sample: Option<Sample>,
             revision: Option<String>,
         },

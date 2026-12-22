@@ -73,3 +73,33 @@
 .runbook-steps button { color: var(--sub); padding: 6px; }
 .runbook-steps button:enabled:hover { color: var(--accent); }
 .exec-panel .runbook-revision input { width: 95px; margin: 0 0 0 6px; }
+
+.runbook-diagnostics {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px 14px;
+  list-style: none;
+  padding: 0;
+  margin: 0 0 10px;
+  color: var(--sub);
+  font-size: 12px;
+}
+.runbook-diagnostics li::before {
+  content: "· ";
+  color: var(--accent);
+}
+.runbook-source {
+  display: grid;
+  gap: 8px;
+  margin: 10px 0;
+  overflow-wrap: anywhere;
+  grid-template-columns: minmax(0,1fr);
+}
+.runbook-source > button { justify-self: start; }
+.runbook-source small { display: block; }
+.exec-panel .runbook-source select {
+  display: block;
+  width: 100%;
+  max-width: 100%;
+  margin-top: 5px;
+}

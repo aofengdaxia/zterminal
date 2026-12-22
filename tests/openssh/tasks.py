@@ -199,6 +199,14 @@ def submit():
     uploader = Mcp(UPLOADER)
     assert "zterminal_upload" not in inspector.tools()
     assert "zterminal_upload" in uploader.tools()
+    assert uploader.call("inspect")["readiness"]["upload"]["ready"]
+    limited = identity(UPLOADER)
+    limited["env"].pop("ZTERMINAL_UPLOAD_DIR", None)
+    result = subprocess.run(["zterminal", "doctor", "--json"], **limited, capture_output=True)
+    assert result.returncode == 5
+    report = json.loads(result.stdout)
+    assert report["hosts"] and not report["ready"] and not report["target_checked"]
+    assert report["readiness"]["upload"]["blocked_reason"] == "file_channel_disabled"
     assert "zterminal_resume" not in inspector.tools()
     assert {"zterminal_resume", "zterminal_cancel"} <= uploader.tools()
     assert not any("audit" in name for name in uploader.tools())

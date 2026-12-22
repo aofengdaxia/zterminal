@@ -467,6 +467,9 @@
 .db-connect form .db-test-ok p {
   color: #a9c9c0;
 }
+.db-connect form .db-test-ok .tool-warning {
+  color: #f6cb86;
+}
 .db-remedy {
   flex-wrap: wrap;
 }
@@ -696,6 +699,19 @@
 .db-live-grid .db-tools .db-filter {
   width: 100%;
 }
+.db-live-grid .db-filter > button { flex: none; padding: 0; }
+.db-filter-pending {
+  display: flex;
+  align-items: center;
+  flex: none;
+  gap: 8px;
+  padding: 4px 10px;
+  background: #ffbd5110;
+  color: #eac481;
+  font-size: 12px;
+}
+.db-filter-pending span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.db-filter-pending button { margin-left: auto; flex: none; font-size: inherit; }
 .db-live-grid tbody tr {
   cursor: pointer;
 }

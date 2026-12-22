@@ -143,7 +143,7 @@ pub enum Action {
         id: u32,
         command: String,
         cwd: String,
-        code: u8,
+        code: i32,
         #[serde(default)]
         source: Source,
     },
@@ -168,7 +168,7 @@ pub struct Entry {
     pub(super) time: u64,
     pub(super) command: String,
     pub(super) cwd: String,
-    pub(super) code: u8,
+    pub(super) code: i32,
 }
 
 use zterminal_core::history::{plain, project};

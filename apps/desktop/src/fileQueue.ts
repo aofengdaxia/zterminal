@@ -19,6 +19,7 @@ export type QueueItem = {
     | "failed"
     | "skipped";
   task?: string;
+  rejectedBeforeStart?: boolean;
   detail?: string;
 };
 export type FileQueue = {
@@ -65,7 +66,15 @@ export function queueSummary(items: QueueItem[]) {
   return list.join(" · ");
 }
 
-export type Receipt = Pick<QueueItem, "state" | "task" | "detail">;
+export type Receipt = Pick<QueueItem, "state" | "task" | "detail" | "rejectedBeforeStart">;
+
+// A folder manifest and a system picker selection are single-use. Jobs with
+// a receipt must be handled by ID from the task log, including paused jobs.
+export function unsentItems(plan: FileQueue) {
+  if (plan.phase !== "done" || plan.batch) return [];
+  return plan.items.filter(i => !i.directory && !i.task && i.request.op !== "tree" &&
+    (i.state === "skipped" || (i.state === "failed" && i.rejectedBeforeStart)));
+}
 // Submit only unsent entries, one at a time. A failed or uncertain operation
 // stays in the task log and is never replayed by 'continue remaining'.
 export async function processQueue(

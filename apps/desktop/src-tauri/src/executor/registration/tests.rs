@@ -29,6 +29,9 @@ fn diagnostics_reject_wrong_route_protocol_and_unexpected_fields() {
     let mut result = json!({"structuredContent":{"executor":"lab","ready":false,"hosts":[],"observed_at":100,
         "status":{"service_version":"0.1.0","protocol_version":1}}});
     assert!(parse_access(&result, Some(&name)).is_ok());
+    result["structuredContent"]["readiness"] = json!({"upload":{"ready":false}});
+    result["structuredContent"]["target_checked"] = json!(false);
+    assert!(parse_access(&result, Some(&name)).is_ok());
     assert!(parse_access(&result, None).is_err());
     result["structuredContent"]["status"]["protocol_version"] = json!(2);
     assert!(parse_access(&result, Some(&name)).is_err());

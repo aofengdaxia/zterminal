@@ -179,6 +179,10 @@ dialog:has(.owner-panel) {
 .host-form .host-port { grid-column: 3 / 4; }
 .host-form fieldset :is(input, select) { height: 38px; padding: 7px 10px; }
 .host-form .credential-hint { display: flex; align-items: center; gap: 8px; margin: 16px 0; }
+.host-form .host-paste-warning { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; color: var(--red); margin-top: 10px; }
+.host-form .host-paste-warning span { flex: 1 1 200px; }
+.host-form .host-paste-warning button { font-size: 12px; padding: 6px 9px; }
+.host-form .host-address input[aria-invalid="true"] { border-color: var(--red); }
 .credential-hint svg, .saved-summary svg { color: var(--accent); }
 .owner-panel .host-form .host-buttons { display: flex; flex-direction: row-reverse; gap: 10px; }
 .owner-panel .host-buttons .primary { width: auto; flex: 1; }

@@ -7,6 +7,7 @@ import {
   transferFailure,
   processQueue,
   queueSummary,
+  unsentItems,
   totalSize,
 } from "../src/fileQueue.ts";
 
@@ -167,4 +168,16 @@ test("rates ignore skipped prefixes, reset for each verification phase, and hand
   assert.equal(sample(event(15000, "verifying"), 2000).rate, undefined);
   assert.equal(sample(event(17000, "reading"), 2100).rate, undefined);
   assert.equal(sample(event(20000, "reading"), 3100).rate, 3000);
+});
+
+test("only review files known not to have started, never replay a task or a single-use selection", () => {
+  const row = (state, extra={}) => ({state,request:{op:"upload",token:"reviewed"},...extra});
+  const skipped = row("skipped"), busy = row("failed",{rejectedBeforeStart:true});
+  const plan = {phase:"done", items:[
+    skipped, busy, row("failed"), row("unknown"), row("completed"), row("paused"), row("cancelled"),
+    row("skipped",{request:{op:"tree"}}), row("conflict"), row("failed",{rejectedBeforeStart:true,task:"saved"}),
+  ]};
+  assert.deepEqual(unsentItems(plan),[skipped,busy]);
+  assert.deepEqual(unsentItems({...plan, batch:"consumed"}),[]);
+  assert.deepEqual(unsentItems({...plan, phase:"held"}),[]);
 });

@@ -33,7 +33,13 @@ export function documentAddress(input: string): DocumentAddress | undefined {
 export function documentPaths(text: string, includeNames = false) {
   // ls -F adds '*' to executable script names. Preserve the cell offsets
   // and never interpret wildcards in a path entered by the user.
-  if (includeNames) text = text.replace(/(\.sh)\*(?=$|\s)/gi, "$1 ");
+  if (includeNames) {
+    text = text.replace(/(\.sh)\*(?=$|\s)/gi, "$1 ");
+    // Drop the metadata of a long ls listing, retaining the exact cell
+    // offsets. Otherwise the size, date or owner can become part of a name.
+    const listing = /^\s*[-bcdlps][rwxStTs-]{9}[.+@]?\s+\d+\s+\S+\s+\S+\s+\S+\s+(?:\S+\s+\d+\s+(?:\d\d?:\d\d|\d{4})|\d{4}-\d\d-\d\d\s+\d\d?:\d\d(?::\d\d(?:\.\d+)?\s+[+-]\d{4})?)\s+/u;
+    text = text.replace(listing, prefix => " ".repeat(prefix.length));
+  }
   const pattern =
     /(?:^|[\s(\x60=，：（])("[^"\r\n]+"|'[^'\r\n]+'|(?:~\/)?(?:[\/\p{L}\p{N}_.@+-]|\\ )+)(:[1-9]\d{0,5}(?::\d+)?)?(?=$|[\s)\x60,;:，。；）])/gu;
   // A printed wildcard expansion can be a single path split by spaces.
@@ -63,7 +69,10 @@ export function documentPaths(text: string, includeNames = false) {
       const address = absolute ?? { path: relative!.path.slice(1), line: relative!.line };
       links.push({ ...address, index, text: token });
       start = undefined;
-    } else if (includeNames && !quoted && (rooted || suffix.includes("/") || suffix.includes("\\ "))) {
+    } else if (includeNames && !quoted && !number) {
+      // Bare names from echo, ls -1 and glob expansions can contain spaces
+      // just like ./name. Never retry a final component on its own. A
+      // complete filename, a quoted token or a new rooted path is a boundary.
       start = index;
     }
   }
@@ -92,7 +101,7 @@ export function documentIntent(question: string) {
   };
 }
 
-export type DocumentLink = DocumentAddress & { text: string; range: ILink["range"] };
+export type DocumentLink = DocumentAddress & { text: string; range: ILink["range"]; alternatives?: string[] };
 
 // xterm reports one-based physical coordinates, while a printed path can
 // wrap to the next row. Keep the cell map for wide characters and scrollback.
@@ -122,11 +131,21 @@ export function documentLinks(term: Terminal, y: number): DocumentLink[] {
     if (!next?.isWrapped) break;
     if (row === first + limit - 1) return [];
   }
-  return documentPaths(text, true).flatMap(({ path, index, text, line }) => {
+  const links = documentPaths(text, true);
+  const bare = (n: number) => !!links[n] && links[n].text === links[n].path && !links[n].path.includes("/");
+  const adjacent = (n: number) => bare(n) && bare(n + 1) &&
+    text.slice(links[n].index + links[n].text.length, links[n + 1].index) === " ";
+  return links.flatMap(({ path, index, text: token, line }, i) => {
     const start = positions[index],
-      end = positions[index + text.length - 1];
+      end = positions[index + token.length - 1];
     if (!start || !end || start.y > y || end.y < y) return [];
-    return [{ path, line, text, range: { start, end } }];
+    // "stage.sh prod.sh" might be a single name or two glob results. A
+    // quote, a slash, a line number or a real column gap breaks the group.
+    const alternatives: string[] = [];
+    if (adjacent(i - 1)) alternatives.push(links[i - 1].path + " " + path);
+    if (adjacent(i)) alternatives.push(path + " " + links[i + 1].path);
+    return [{ path, line, text: token, range: { start, end },
+      ...(alternatives.length ? { alternatives: [...new Set(alternatives)] } : {}) }];
   });
 }
 

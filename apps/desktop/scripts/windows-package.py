@@ -5,6 +5,7 @@ from pathlib import Path
 import re
 import struct
 import subprocess
+import sys
 from tempfile import TemporaryDirectory
 from zipfile import ZipFile, ZIP_DEFLATED
 
@@ -51,6 +52,16 @@ def notices(path):
     return result
 
 
+def sign(path, thumbprint):
+    # Select an existing signing identity in the current user's certificate store.
+    # Never accept a key file, a password, or an arbitrary signing command.
+    subprocess.run([
+        "signtool", "sign", "/sha1", thumbprint, "/fd", "SHA256",
+        "/tr", "https://timestamp.digicert.com", "/td", "SHA256", str(path),
+    ], check=True)
+    subprocess.run(["signtool", "verify", "/pa", "/all", str(path)], check=True)
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--bin", required=True, type=Path, help="Workspace release directory")
@@ -59,7 +70,12 @@ def main():
     parser.add_argument("--notices", required=True, type=Path)
     parser.add_argument("--headless-notices", required=True, type=Path)
     parser.add_argument("--output", required=True, type=Path)
+    parser.add_argument("--sign-thumbprint", help="Windows certificate store identity. Enables Authenticode and RFC 3161 timestamping.")
     args = parser.parse_args()
+    if args.sign_thumbprint is not None and (
+        sys.platform != "win32" or not re.fullmatch("[0-9a-fA-F]{40}", args.sign_thumbprint)
+    ):
+        parser.error("Signing requires Windows and a 40-digit certificate thumbprint")
     version = json.loads((NATIVE / "tauri.conf.json").read_text(encoding="utf-8"))["version"]
     label = (DESKTOP / "src/build.ts").read_text(encoding="utf-8")
     match = re.search(rf'zterminal {re.escape(version)} · Build ([0-9]+)"', label)
@@ -75,7 +91,7 @@ def main():
     headless["THIRD_PARTY_NOTICES.txt"] = notices(args.headless_notices)
     desktop = dict(headless)
     desktop["zterminal-desktop.exe"] = read_executable(args.desktop / "zterminal-desktop.exe")
-    desktop["README.txt"] = guide("build" + build, "headless-quickstart", "paired-executor", "database")
+    desktop["README.txt"] = guide("build" + build, "build34", "headless-quickstart", "paired-executor", "database")
     desktop["THIRD_PARTY_NOTICES.txt"] = notices(args.notices)
     dll = "WebView2Loader.dll"
     desktop[dll] = read_executable(args.desktop / dll)
@@ -89,15 +105,28 @@ def main():
         payload = Path(tmp).resolve()
         for name, data in desktop.items():
             (payload / name).write_bytes(data)
+        definitions = []
+        if args.sign_thumbprint:
+            definitions.append("-DSIGN_THUMBPRINT=" + args.sign_thumbprint)
+            for name in desktop:
+                if not name.endswith(".exe"):
+                    continue
+                sign(payload / name, args.sign_thumbprint)
+                desktop[name] = read_executable(payload / name)
+                if name in headless:
+                    headless[name] = desktop[name]
         size = sum((len(data) + 1023) // 1024 for data in desktop.values())
-        setup = out / f"{base}-setup.exe"
+        setup = payload / f"{base}-setup.exe"
         subprocess.run([
             "makensis", "-INPUTCHARSET", "UTF8", f"-DVERSION={version}", f"-DBUILD={build}",
             f"-DSIZE_KB={size}", f"-DAPP_ICON={NATIVE / 'icons/icon.ico'}",
             f"-DPAYLOAD={payload}", f"-DOUTPUT={setup}",
+            *definitions,
             str(DESKTOP / "scripts/windows-installer.nsi"),
         ], check=True)
-        read_executable(setup)
+        if args.sign_thumbprint:
+            sign(setup, args.sign_thumbprint)
+        (out / setup.name).write_bytes(read_executable(setup))
     archive(out / f"{base}-headless.zip", headless)
     archive(out / f"{base}-portable.zip", desktop)
 

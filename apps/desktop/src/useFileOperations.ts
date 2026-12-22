@@ -11,6 +11,7 @@ import {
   transferFailure,
   type TransferProgress as Progress,
   processQueue,
+  unsentItems,
   type FileQueue,
   type QueueItem,
   type Receipt,
@@ -113,6 +114,7 @@ export function useFileOperations(session: string, host: string, local: FolderVi
       return {
         state: outcome(reason),
         task,
+        rejectedBeforeStart: !task && ["transfer_busy", "capacity_reached"].includes(reason),
         detail: reason === "cancelled" ? "已取消操作" : message(reason),
       };
     } finally {
@@ -217,6 +219,28 @@ export function useFileOperations(session: string, host: string, local: FolderVi
           }
         : plan,
     );
+  }
+  const remaining = queue ? unsentItems(queue) : [];
+  function reviewRemaining() {
+    if (!queue || !remaining.length || blocked || locked.current) return;
+    const current = remaining.every(({ request, name, bytes }) => {
+      if (request.op === "upload") {
+        return uploadable && remote.dir?.path === request.directory && !!request.token &&
+          local.dir?.entries.some(r => r.token === request.token && r.name === name && r.bytes === bytes);
+      }
+      return request.op === "download" && downloadable && !!remote.dir &&
+        local.dir?.folder === request.folder && joinPath(remote.dir.path, name) === request.source &&
+        remote.dir.entries.some(r => r.name === name && r.bytes === bytes && eligible(r));
+    });
+    if (!current) {
+      fail("原文件或目录已变化，请核对两侧位置后重新选择。");
+      return;
+    }
+    clear();
+    setQueue({
+      ...queue, phase: "review",
+      items: remaining.map(({ name, bytes, request }) => ({ name, bytes, request, state: "waiting" })),
+    });
   }
   async function startQueue() {
     if (!queue || !["review", "held"].includes(queue.phase) || locked.current) return;
@@ -418,6 +442,8 @@ export function useFileOperations(session: string, host: string, local: FolderVi
     queue,
     planned,
     includeItem,
+    reviewRemaining,
+    remaining: remaining.length,
     startQueue,
     dismissQueue,
     pauseQueue,

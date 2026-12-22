@@ -12,6 +12,11 @@ AllowSkipFiles off
 !include "LogicLib.nsh"
 !include "WinVer.nsh"
 
+!ifdef SIGN_THUMBPRINT
+  !uninstfinalize 'signtool sign /sha1 ${SIGN_THUMBPRINT} /fd SHA256 /tr https://timestamp.digicert.com /td SHA256 "%1"' = 0
+  !uninstfinalize 'signtool verify /pa /all "%1"' = 0
+!endif
+
 !define APPID "io.github.aofengdaxia.zterminal"
 !define UNINSTALL_KEY "Software\Microsoft\Windows\CurrentVersion\Uninstall\${APPID}"
 !define WV2_KEY "Microsoft\EdgeUpdate\Clients\{F3017226-FE2A-4295-8BDF-00C3A9A7E4C5}"

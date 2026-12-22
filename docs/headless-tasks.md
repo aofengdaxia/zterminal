@@ -2,9 +2,11 @@
 
 新用户先看[无头快速上手](headless-quickstart.md)。本页的命令与 UID 示例使用 Linux。Windows 的服务改用 `--headless 维护者SID --assistant-sid 助手SID`、助手使用 `ZTERMINAL_TASK_SID`，维护者使用 `ZTERMINAL_AUTH_SID` 和 `ZTERMINAL_ASSISTANT_SID`，授权时将 `--uid` 换成 `--assistant-sid`。本机文件目录和管道分别校验账号权限，Windows 不需要 D-Bus 或 WebView2。
 
-Build 34 可以从 CLI 或 MCP 发起已批准的固定检查、受限日志读取和单文件 SFTP 上传或下载。退出客户端后可以继续查询、跟随输出、领取下载、请求取消或恢复中断的上传或下载。维护者可通过 CLI 或 Linux 桌面发放和撤销授权、管理任务并归档审计记录。系统需要保持唤醒，认证账号的 Secret Service、密钥库和服务进程需要持续可用。
+Build 35 可以从 CLI 或 MCP 发起已批准的固定检查、受限日志读取和单文件 SFTP 上传或下载。退出客户端后可以继续查询、跟随输出、领取下载、请求取消或恢复中断的上传或下载。维护者可通过 CLI 或 Linux 桌面发放和撤销授权、管理任务并归档审计记录。系统需要保持唤醒，认证账号的 Secret Service、密钥库和服务进程需要持续可用。
 
 本页描述同机使用。其他机器上的助手请看[配对执行机](paired-executor.md)。两种方式均可用 `zterminal tasks deliver --host "$HOST" --scope config-v1 --check-scope verify-v1 --file '配置 样例.conf' --request-id release-42 --wait --json` 或 MCP `zterminal_deliver` 一次提交上传和固定检查。需同一助手对同一目标持有两项授权。主 ID 取回两步结果，`check.id` 用于取检查输出。授权上传可以选择本机审核文件或独立核实的 `--bytes` 和 `--sha256`。两种方式互斥。
+
+提交前可以用 `zterminal doctor --json` 或 MCP `zterminal_inspect` 核对各动作的 `readiness`。全局 `ready` 需要至少一项有效授权且对应通道可用。公开服务和没有可用操作的自检返回 `ready=false`，CLI 退出码为 5。`target_checked=false` 表示没有建立目标 SSH 连接。仍需核对选定主机、作用域、到期时间与审批状态。
 
 ## 1. 在隔离环境复测
 

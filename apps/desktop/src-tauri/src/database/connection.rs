@@ -23,6 +23,7 @@ pub(super) enum Stage {
     Tunnel,
     Login,
     Catalog,
+    Tools,
     Saving,
 }
 
@@ -226,6 +227,15 @@ impl Pending {
         let start = Instant::now();
         let (session, catalog, version) = Session::new(window, record, test, report).await?;
         session.check(window)?;
+        let elapsed_ms = start.elapsed().as_millis();
+        let tools = if let Some(server) = version.as_deref() {
+            report(Stage::Tools);
+            let checks = super::tools::inspect(session.record.saved.profile.engine, server).await;
+            session.check(window)?;
+            Some(checks)
+        } else {
+            None
+        };
         // Honor a cancellation received in the final poll of the login future.
         if !self
             .attempts
@@ -247,7 +257,7 @@ impl Pending {
             };
             return Ok(json!({
                 "ticket":ticket, "version":version,
-                "elapsed_ms":start.elapsed().as_millis(),
+                "elapsed_ms":elapsed_ms, "tools":tools,
                 "objects":catalog.relations.len(), "more":catalog.more
             }));
         }

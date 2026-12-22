@@ -161,7 +161,7 @@ export function trackOutput(term: Terminal, expectsMarkers: () => boolean = () =
       start = term.registerMarker(0);
     } else {
       end = term.registerMarker(0);
-      if (code !== undefined && Number.isInteger(code) && code >= 0 && code <= 255) exitCode = code;
+      if (code !== undefined && Number.isInteger(code) && code >= -2147483648 && code <= 2147483647) exitCode = code;
     }
   }
   function echoedCommand() {
@@ -194,7 +194,25 @@ export function trackOutput(term: Terminal, expectsMarkers: () => boolean = () =
     end = term.registerMarker(0);
   });
   const switchBuffer = term.buffer.onBufferChange(reset);
-  const resize = term.onResize(reset);
+  // xterm moves markers along with logical lines. Only retain a completed
+  // result when the command still ends exactly where the output starts.
+  // Do not cache a copy of the PTY or re-arm an automatic explanation.
+  const resize = term.onResize(() => {
+    const b = term.buffer.active;
+    const range = bounds();
+    if (b.type !== "normal" || !submitted || submitted.isDisposed || !range ||
+        submitted.line >= range.first || range.first > range.last ||
+        b.baseY + b.cursorY !== range.last || !emptyPrompt(term) ||
+        b.getLine(submitted.line)?.isWrapped || b.getLine(range.first)?.isWrapped) {
+      reset();
+      return;
+    }
+    const echo = echoedCommand();
+    if (!echo || (origin && echo.trim() !== origin.command.trim())) return reset();
+    for (let row = submitted.line + 1; row < range.first; row++) {
+      if (!b.getLine(row)?.isWrapped) return reset();
+    }
+  });
 
   function bounds() {
     if (!submitted || !end || (start ?? submitted).isDisposed || end.isDisposed) return;
@@ -252,7 +270,8 @@ export function trackOutput(term: Terminal, expectsMarkers: () => boolean = () =
     if (!value.text) return value;
     if (!submitted || submitted.isDisposed) return { title: value.title, note: blocked };
     const echo = echoedCommand();
-    if (echo === undefined) return { title: value.title, note: "无法核对完整的命令回显，未发送。" };
+    if (echo === undefined || (origin && echo.trim() !== origin.command.trim()))
+      return { title: value.title, note: "无法核对完整的命令回显，未发送。" + select };
     if (unsafeSource(echo) || (origin && unsafeSource(origin.command)))
       return { title: value.title, note: "命令或参数可能涉及凭据，未发送命令和输出。" };
     const context = exitCode === undefined ? value : { ...value, exitCode };
@@ -335,6 +354,13 @@ export function trackOutput(term: Terminal, expectsMarkers: () => boolean = () =
   }
   return {
     begin, stage, forget, event, read, reset, actionPosition, takeSummary, cancelSummary,
+    scope() {
+      const value = read();
+      if (!value.text || value.localAnswer) return value.note;
+      return value.note + (value.command || value.origin ? " · 包含本次命令" : "") +
+        (value.exitCode !== undefined && value.sample !== "silent" ? " · 退出码 " + value.exitCode : "") +
+        "。可选中文字后按 Tab，只解读选区。";
+    },
     pendingSummary: () => automatic,
     hintPosition: () => automatic ? undefined : actionPosition(),
     dispose() { reset(); parsed.dispose(); switchBuffer.dispose(); resize.dispose(); },

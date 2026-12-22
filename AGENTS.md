@@ -4,7 +4,7 @@
 
 ## 从哪里开始
 
-- [README](README.md) 说明当前能运行的内容、依赖和启动方法。
+- [README](README.md) 说明当前能运行的内容、依赖和启动方法。现版复现路径与验收点见 [Build 35](docs/build35.md)。
 - [系统架构](docs/architecture.md) 定义进程、信任边界、依赖和开发顺序。
 - [功能清单](docs/features.md) 中 C01–C23 代表开发项，S01–S12 是使用场景。[需求文档](docs/requirements.md#6-试点验收清单)中的 A1–A10 是验收依据。旧 F 编号见[对照表](docs/feature-reuse.md)。
 - [技术选型](docs/tech-stack.md) 区分确定的架构和待验证的依赖。引入第三方实现前核对版本、许可与平台支持。

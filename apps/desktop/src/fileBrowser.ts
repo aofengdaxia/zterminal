@@ -45,8 +45,12 @@ export function sorted<T extends DirectoryEntry>(page: T[], sort: Sort) {
   });
 }
 
+export const maxFileBytes = 1024 ** 3;
+export function oversized(row: DirectoryEntry) {
+  return row.kind === "file" && (row.bytes ?? 0) > maxFileBytes;
+}
 export function eligible(row: DirectoryEntry) {
-  return row.kind === "file" && row.bytes !== null && row.bytes >= 0 && row.bytes <= 1073741824;
+  return row.kind === "file" && row.bytes !== null && row.bytes >= 0 && row.bytes <= maxFileBytes;
 }
 export function selectedFiles<T>(
   rows: T[],

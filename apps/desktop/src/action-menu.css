@@ -31,12 +31,18 @@
 .action-menu button {
   padding: 0 10px;
   width: 100%;
-  height: 31px;
+  min-height: 31px;
   justify-content: flex-start;
   gap: 10px;
   border-radius: 5px;
   color: inherit;
 }
+.action-menu button > span {
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  text-align: start;
+}
+.action-menu button > svg { flex: none; }
 .action-menu button:not(:disabled):is(:hover, :focus-visible) {
   background: #37354e;
   outline: none;

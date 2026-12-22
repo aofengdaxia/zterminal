@@ -389,6 +389,15 @@ export function ConnectForm({ connect }: { connect: (session: Session) => void }
                     {report.more ? "+" : ""} 个可见对象{report.saved && " · 测试结束，未保留会话"}
                   </p>
                   {report.ticket && <p>两分钟内可直接连接，无需再输密码。尚未保存到本机。</p>}
+                  {report.tools?.map(tool => (
+                    <p key={tool.name} className={tool.state === "detected" ? undefined : "tool-warning"}>
+                      {tool.name.endsWith("dump") ? "备份" : "恢复"} · {tool.name} {tool.version}
+                      {tool.state === "older" && " · 版本低于服务器，请升级后再备份"}
+                      {tool.state === "mysql_required" && " · 检测到 MariaDB 工具，请安装 MySQL 客户端"}
+                      {tool.state === "missing" && " · 未找到，请安装对应的客户端工具"}
+                      {tool.state === "unknown" && " · 无法确认版本，请检查本机工具"}
+                    </p>
+                  ))}
                 </div>
                 {!report.saved && (
                   <button className="icon-btn" type="button" title="关闭测试结果" onClick={reset}>

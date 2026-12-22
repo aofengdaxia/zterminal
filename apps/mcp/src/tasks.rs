@@ -122,7 +122,7 @@ pub fn reply(
 impl Server {
     #[tool(
         name = "zterminal_inspect",
-        description = "Read-only preflight. Return the selected executor, its clock, visible hosts, approved operations with expiry and time limits, and available file tools. Never contacts a target."
+        description = "Read-only preflight. Return visible hosts, authorized scopes, expiry, approval requirements and per-action channel readiness. Ready permits planning, not automatic approval. Never contacts a target."
     )]
     async fn inspect(&self, _args: Parameters<super::NoArguments>) -> CallToolResult {
         let Some(client) = &self.tasks else {

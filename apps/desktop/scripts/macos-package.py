@@ -1,0 +1,161 @@
+"""Build a universal desktop app and client archive from prebuilt Mac binaries."""
+import argparse
+import hashlib
+import json
+import os
+from pathlib import Path
+import plistlib
+import re
+import shutil
+import stat
+import subprocess
+import sys
+import tarfile
+import tempfile
+import zipfile
+
+ROOT = Path(__file__).resolve().parents[3]
+DESKTOP = ROOT / "apps/desktop"
+NATIVE = DESKTOP / "src-tauri"
+ARCHES = ("aarch64", "x86_64")
+CLIENTS = ("zterminal", "zterminal-bridge", "zterminal-mcp")
+
+
+def common_binaries(target, name, path):
+    lipo = os.environ.get("LIPO", "lipo")
+    slices = [target / f"{arch}-apple-darwin/release" / name for arch in ARCHES]
+    subprocess.run([lipo, "-create", *slices, "-output", path], check=True)
+    subprocess.run([lipo, "-verify_arch", "arm64", "x86_64", path], check=True)
+    path.chmod(0o755)
+
+
+def sign(path, identity):
+    if sys.platform == "darwin":
+        flags = ["--options", "runtime", "--timestamp"] if identity else []
+        subprocess.run(["codesign", "--force", "--sign", identity or "-", *flags, path], check=True)
+        subprocess.run(["codesign", "--verify", "--strict", "--verbose", path], check=True)
+    elif not identity:
+        flags = [] if path.is_dir() else ["--binary-identifier", path.name]
+        subprocess.run(["rcodesign", "sign", "-C", os.devnull, "--timestamp-url", "none", *flags, path],
+                       check=True)
+    else:
+        raise ValueError("Developer ID signing requires macOS")
+
+
+def copy(source, dest):
+    if not source.stat().st_size:
+        raise ValueError(f"Empty resource {source.name}")
+    shutil.copyfile(source, dest)
+    dest.chmod(0o644)
+
+
+def package_client(args, folder, label):
+    client = folder / "client"
+    bin_dir = client / "bin"
+    bin_dir.mkdir(parents=True)
+    for name in CLIENTS:
+        common_binaries(args.client_target, name, bin_dir / name)
+        sign(bin_dir / name, args.identity)
+    checks = "".join(f"{hashlib.sha256(f.read_bytes()).hexdigest()}  bin/{f.name}\n"
+                     for f in sorted(bin_dir.iterdir()))
+    (client / "BIN-SHA256SUMS").write_text(checks, encoding="ascii")
+    (client / "docs").mkdir()
+    for name in ["headless-quickstart", "headless-tasks", "paired-executor", "build22", "build25"]:
+        body = (ROOT / f"docs/{name}.md").read_text(encoding="utf-8")
+        body = body.replace("[界面测试](../apps/desktop/lab/discovery.test.mjs)",
+                            "界面测试（仓库 `apps/desktop/lab/discovery.test.mjs`）")
+        (client / f"docs/{name}.md").write_text(body, encoding="utf-8")
+    (client / "README.md").write_text(
+        f"# {label} · macOS 13.3+\n\n"
+        "解压后运行 `shasum -a 256 -c BIN-SHA256SUMS`。请将 bin 中的三个程序安装在助手不可写的目录。"
+        "此包用于向已配对的 Linux 或 Windows 执行机提交任务。参阅[无头快速上手](docs/headless-quickstart.md)。\n",
+        encoding="utf-8")
+    copy(ROOT / "LICENSE", client / "LICENSE")
+    copy(args.client_notices, client / "THIRD_PARTY_NOTICES.txt")
+    archive = folder / f"{label}-cli.tar.gz"
+    with tarfile.open(archive, "w:gz") as out:
+        for file in sorted(client.iterdir()):
+            out.add(file, arcname=file.name)
+    with tarfile.open(archive) as check:
+        for file in sorted(client.rglob("*")):
+            if file.is_file() and check.extractfile(file.relative_to(client).as_posix()).read() != file.read_bytes():
+                raise ValueError(f"Client verification failed for {file.name}")
+    return archive
+
+
+def package_desktop(args, folder, label, cfg, build):
+    app = folder / "zterminal.app"
+    contents = app / "Contents"
+    resources = contents / "Resources"
+    executables = contents / "MacOS"
+    resources.mkdir(parents=True)
+    executables.mkdir()
+    copy(args.icon, resources / "icon.icns")
+    copy(ROOT / "LICENSE", resources / "LICENSE")
+    copy(args.notices, resources / "THIRD_PARTY_NOTICES.txt")
+    info = dict(
+        CFBundleName=cfg["productName"], CFBundleDisplayName=cfg["productName"],
+        CFBundleExecutable="zterminal", CFBundleIdentifier=cfg["identifier"],
+        CFBundleInfoDictionaryVersion="6.0", CFBundleIconFile="icon.icns",
+        CFBundleDevelopmentRegion="zh_CN", CFBundleLocalizations=["zh-Hans", "en"],
+        CFBundleVersion=build, CFBundleShortVersionString=cfg["version"],
+        CFBundlePackageType="APPL", CFBundleSupportedPlatforms=["MacOSX"],
+        LSApplicationCategoryType="public.app-category.developer-tools",
+        LSMinimumSystemVersion=os.environ.get("MACOSX_DEPLOYMENT_TARGET", "13.3"),
+        NSPrincipalClass="NSApplication", NSHighResolutionCapable=True,
+        NSHumanReadableCopyright="Copyright © 2026 Shiyu Zhang",
+    )
+    (contents / "Info.plist").write_bytes(plistlib.dumps(info))
+    common_binaries(args.desktop_target, "zterminal-desktop", executables / "zterminal")
+    # Reuse the already signed universal sidecar, never an executable from PATH.
+    shutil.copy2(folder / "client/bin/zterminal-mcp", executables / "zterminal-mcp")
+    sign(app, args.identity)
+    archive = folder / f"{label}.zip"
+    entries = [app, *sorted(app.rglob("*"))]
+    with zipfile.ZipFile(archive, "w", zipfile.ZIP_DEFLATED, compresslevel=9) as out:
+        for file in entries:
+            out.write(file, file.relative_to(folder))
+    with zipfile.ZipFile(archive) as check:
+        if check.testzip() or len(check.infolist()) != len(entries):
+            raise ValueError("Invalid archive")
+        for entry in check.infolist():
+            file = folder / entry.filename
+            if stat.S_IMODE(file.stat().st_mode) != stat.S_IMODE(entry.external_attr >> 16):
+                raise ValueError(f"Mode mismatch for {file.name}")
+            if file.is_file() and check.read(entry) != file.read_bytes():
+                raise ValueError(f"Content mismatch for {file.name}")
+    return archive
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--desktop-target", type=Path, default=NATIVE / "target")
+    parser.add_argument("--client-target", type=Path, default=ROOT / "target")
+    parser.add_argument("--icon", type=Path, required=True, help="icon.icns generated by Tauri")
+    parser.add_argument("--notices", type=Path, required=True)
+    parser.add_argument("--client-notices", type=Path, required=True)
+    parser.add_argument("--output", type=Path, required=True)
+    signing = parser.add_mutually_exclusive_group(required=True)
+    signing.add_argument("--adhoc", action="store_true", help="Local testing without a Developer ID")
+    signing.add_argument("--identity", help="Installed Developer ID Application signing identity")
+    args = parser.parse_args()
+    if not args.adhoc and (sys.platform != "darwin" or not args.identity or args.identity.strip() in ("", "-")):
+        parser.error("Use an installed Developer ID identity on macOS, or explicitly select --adhoc")
+    cfg = json.loads((NATIVE / "tauri.conf.json").read_text(encoding="utf-8"))
+    source = (DESKTOP / "src/build.ts").read_text(encoding="utf-8")
+    build = re.search(rf'zterminal {re.escape(cfg["version"])} · Build ([0-9]+)"', source)
+    if not build or not re.fullmatch(r"[0-9]+\.[0-9]+\.[0-9]+", cfg["version"]):
+        parser.error("Check the version and build number")
+    label = f'zterminal-{cfg["version"]}-build{build[1]}-macos-universal'
+    args.output.mkdir(parents=True, exist_ok=True)
+    os.umask(0o022)
+    with tempfile.TemporaryDirectory(dir=args.output) as tmp:
+        client = package_client(args, Path(tmp), label)
+        desktop = package_desktop(args, Path(tmp), label, cfg, build[1])
+        for path in (client, desktop):
+            path.replace(args.output / path.name)
+            print(f"{path.name} verified")
+
+
+if __name__ == "__main__":
+    main()

@@ -47,7 +47,11 @@ fn change(before: &Row, value: &str) -> Edit {
     }
 }
 
-async fn verified(profile: &Profile, password: &Credentials) -> (Profile, Credentials) {
+async fn verified(
+    profile: &Profile,
+    password: &Credentials,
+    backup: bool,
+) -> (Profile, Credentials) {
     let mut secure = profile.clone();
     secure.tls = true;
     let error = Db::open(&secure, password)
@@ -73,6 +77,16 @@ async fn verified(profile: &Profile, password: &Credentials) -> (Profile, Creden
     assert!(error.contains("服务器地址不匹配"), "{error}");
     let mut db = Db::open(&secure, &credentials).await.unwrap();
     let version = db.server_version().await.unwrap();
+    for tool in tools::inspect(profile.engine, &version).await {
+        if backup {
+            assert_eq!(tool.state, "detected", "{tool:?}");
+            assert!(tool.version.is_some());
+        } else if tools::tool(tool.name).is_err() {
+            // A fresh Windows install may have only the embedded SQL drivers.
+            assert_eq!(tool.state, "missing");
+            assert!(tool.version.is_none());
+        }
+    }
     assert!(version.starts_with(if profile.engine.pg() { "17." } else { "8.4." }));
     let mut missing = secure.clone();
     missing.database = "zt_missing_connection_test".into();
@@ -138,7 +152,7 @@ async fn exercise_database(backup: bool) {
     {
         let (profile, pass) = fixture(engine);
         println!("Testing {engine:?}");
-        let (secure, credentials) = verified(&profile, &pass).await;
+        let (secure, credentials) = verified(&profile, &pass, backup).await;
         let open = || Db::open(&profile, &pass);
         let mut db = open().await.unwrap();
         let table = Table {

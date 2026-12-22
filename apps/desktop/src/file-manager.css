@@ -181,6 +181,20 @@
   height: 38px;
   border-bottom: 1px solid var(--stroke);
 }
+.fm-hidden-selected {
+  display: flex;
+  flex-wrap: wrap;
+  flex: none;
+  align-items: center;
+  gap: 5px;
+  padding: 4px 10px;
+  font-size: 11px;
+  color: var(--sub);
+  background: #9080fd0d;
+}
+.fm-hidden-selected span { margin-right: auto; }
+.fm-hidden-selected button { font-size: inherit; color: var(--accent); padding: 3px; }
+.fm-hidden-selected svg { width: 13px; height: 13px; }
 .fm-filter input {
   flex: 1;
   color: var(--text);

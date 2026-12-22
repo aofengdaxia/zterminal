@@ -17,41 +17,50 @@ export function Filter({
   label,
   value,
   change,
+  query,
 }: {
   label: string;
   value: string;
   change: (value: string) => void;
+  query?: { applied: string; disabled: boolean; clear: () => void };
 }) {
   const field = useRef<HTMLInputElement>(null);
   return (
-    <label className="db-filter">
-      <Search aria-hidden />
+    <div className="db-filter">
+      {query ? <button type="submit" title="查询全表" aria-label="查询全表" disabled={query.disabled}>
+        <Search aria-hidden />
+      </button> : <Search aria-hidden />}
       <input
         ref={field}
         placeholder={label}
         aria-label={label}
         value={value}
+        disabled={query?.disabled}
         spellCheck={false}
         onChange={(e) => change(e.target.value)}
         onKeyDown={(e) => {
-          if (e.key === "Escape" && value) {
+          if (e.key === "Escape" && !e.nativeEvent.isComposing && (value || query?.applied)) {
+            e.preventDefault();
             e.stopPropagation();
-            change("");
+            change(query?.applied ?? "");
           }
         }}
       />
       {value && (
         <button
+          type="button"
+          disabled={query?.disabled}
           aria-label={`清空${label}`}
           onClick={() => {
-            change("");
+            if (query) query.clear();
+            else change("");
             field.current?.focus();
           }}
         >
           <X />
         </button>
       )}
-    </label>
+    </div>
   );
 }
 

@@ -34,7 +34,7 @@ import {
 import type { FolderView, Row, Side } from "./useFileDirectory";
 import type { FileOperations } from "./useFileOperations";
 import { DirectoryNotice, FileNavigation, FilePages, FileSort, fileShortcut } from "./FileNavigation";
-import { eligible, formatSize, selectedFiles, sorted, type Sort } from "./fileBrowser";
+import { eligible, formatSize, oversized, selectedFiles, sorted, type Sort } from "./fileBrowser";
 import { totalSize } from "./fileQueue";
 import type { SavedHost } from "./owner";
 import { joinPath, validName } from "./filePaths";
@@ -166,6 +166,9 @@ export function FilePane({
   );
   const selectableFiles = local || actions.hasDestination;
   const transferable = selectableFiles ? rows.filter(canSelect) : [];
+  // Keep selection scoped to the directory page, while actions (including
+  // menus and drag) can only consume the currently visible rows.
+  const hiddenSelection = selection.filter(row => !rows.includes(row) && canSelect(row));
   const checked = rows.filter((row) => selection.includes(row));
   const picked = checked.filter((row) => transferable.includes(row));
   const focused = checked.length === 1 ? checked[0] : undefined;
@@ -178,7 +181,7 @@ export function FilePane({
     (entry.kind === "file" && writable && entry.bytes !== null && (!local || !!entry.token));
   const canBatch = !!picked.length && canSend && !disabled;
   const all = !!transferable.length && picked.length === transferable.length;
-  const sendLabel = local ? "上传所选" : "下载所选";
+  const sendLabel = (local ? "上传" : "下载") + (hiddenSelection.length ? "可见所选" : "所选");
   const Send = local ? ArrowUpFromLine : ArrowDownToLine;
   const openDocument = useContext(OpenDocument);
   const panel = useContext(FileEditorPanel);
@@ -200,11 +203,8 @@ export function FilePane({
     if (actions.queue?.side === side && actions.queue.phase === "done") reset();
   }, [actions.queue?.phase, actions.queue?.side, side]);
   useEffect(() => {
-    // Keep visible selections; never send an item hidden by the new filter.
-    const visible = (row: Row) => (hidden || !row.name.startsWith(".") || !!query?.startsWith(".")) &&
-      row.name.toLowerCase().includes(query?.toLowerCase() ?? "");
-    select(old => old.filter(visible));
-    if (anchor.current && !visible(anchor.current)) anchor.current = undefined;
+    // A range must not start on a different view of the page.
+    anchor.current = undefined;
     edit((current) => (current?.entry ? undefined : current));
     setMenu(undefined);
   }, [query, hidden]);
@@ -237,15 +237,14 @@ export function FilePane({
       }
       return;
     }
-    select(selectedFiles(transferable, picked, entry, anchor.current, range, add));
+    const next = selectedFiles(transferable, picked, entry, anchor.current, range, add);
+    select(add || range ? [...hiddenSelection, ...next] : next);
     if (!range || !anchor.current) anchor.current = entry;
   }
   function selectAll(value: boolean) {
     reset();
-    if (value) {
-      select(transferable);
-      anchor.current = transferable[0];
-    }
+    select(value ? [...hiddenSelection, ...transferable] : hiddenSelection);
+    if (value) anchor.current = transferable[0];
   }
   function context(at: MenuPoint, entry?: Row) {
     if (disabled || !dir) return;
@@ -282,7 +281,7 @@ export function FilePane({
     if (cmd && key === "a") selectAll(true);
     else if (cmd && key === "f") search("");
     else if (cmd && e.shiftKey && key === "n") newFolder();
-    else if (key === "escape" && (checked.length || showChecks)) {
+    else if (key === "escape" && (selection.length || showChecks)) {
       reset();
       setChecks(false);
     }
@@ -369,7 +368,7 @@ export function FilePane({
         items.push({
           label: "下载到其他目录…",
           icon: FolderOpen,
-          disabled: !canSelect(entry),
+          disabled: !canSelect(entry) || actions.blocked,
           run: () => void send(side, [entry], true),
         });
     }
@@ -410,6 +409,7 @@ export function FilePane({
           <button
             className="fm-toggle"
             aria-label={local ? "折叠本机栏" : "展开本机栏"}
+            disabled={local && folder.unresolved}
             title={local ? "折叠本机栏" : "展开本机栏" + (destination ? " · 下载到 " + destination : "")}
             aria-expanded={!localHidden}
             onClick={toggleLocal}
@@ -520,6 +520,14 @@ export function FilePane({
           </button>
         </div>
       )}
+      {hiddenSelection.length > 0 && <div className="fm-hidden-selected">
+        <span role="status">{hiddenSelection.length} 项已选但隐藏，本次不传</span>
+        <button disabled={disabled} onClick={() => {
+          if (hiddenSelection.some(row => row.name.startsWith("."))) toggle(true);
+          search(undefined);
+        }}>显示全部</button>
+        <button title="取消全部选择" aria-label="取消全部选择" disabled={disabled} onClick={reset}><X /></button>
+      </div>}
       <DirectoryNotice folder={folder} disabled={navigating} reconnect={local ? undefined : reconnect} />
       {!error && dir && ((!local && current === "/") || (local && dir.can_download === false)) && (
         <div className="fm-restricted">
@@ -694,12 +702,12 @@ export function FilePane({
                   {entry.kind === "file" && (
                     <button
                       className="fm-send"
-                      disabled={disabled || !selectable || (local && !uploadable) || (group && !canBatch)}
+                      disabled={disabled || !selectable || (elsewhere ? actions.blocked : !canSend) || (group && !canBatch)}
                       title={selectable ? title : "仅支持可信目录内不超过 1 GiB 的普通文件"}
                       onClick={() => void send(side, group ? picked : [entry], elsewhere)}
                     >
                       {local ? <ArrowRight /> : <ArrowDownToLine />}
-                      <span>{group ? "所选" : local ? "上传" : elsewhere ? "另存" : "下载"}</span>
+                      <span>{oversized(entry) ? "超限" : group ? "所选" : local ? "上传" : elsewhere ? "另存" : "下载"}</span>
                     </button>
                   )}
                 </>

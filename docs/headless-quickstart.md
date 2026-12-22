@@ -1,6 +1,6 @@
 # 从空环境到第一次无头任务
 
-适用于 Build 34 的 Linux x86_64 与 Windows x64 执行机。可以只用后台程序、维护者自己的终端和 CLI。配置好以后，助手通过 MCP 或 CLI 工作，桌面客户端可以关闭，机器要保持唤醒。把笔记本合盖后若系统进入睡眠，请把执行机放到常在线主机。
+适用于 Build 35 的 Linux x86_64 与 Windows x64 执行机。可以只用后台程序、维护者自己的终端和 CLI。配置好以后，助手通过 MCP 或 CLI 工作，桌面客户端可以关闭，机器要保持唤醒。把笔记本合盖后若系统进入睡眠，请把执行机放到常在线主机。
 
 ## 先选路径
 
@@ -107,7 +107,7 @@ zterminal.exe doctor --json
 zterminal.exe tasks check --host HOST_ID --scope disk --request-id disk-001 --wait --json
 ```
 
-`doctor` 和 MCP 的 `zterminal_inspect` 只读取授权清单、作用域、到期时间、超时及文件通道状态，不登录目标机。`ready=false` 表示尚无可用授权，CLI 返回 5。`ready=true` 仍要通过实际获批的检查确认目标在线。检查完成要核对 `state` 与 `result.exit_code`。断线后用 `zterminal tasks lookup disk-001 --json` 取回原结果，新操作使用新编号。
+`doctor` 和 MCP 的 `zterminal_inspect` 只读取授权清单、作用域、到期时间、超时及文件通道状态，不登录目标机。`ready=false` 表示没有同时具备有效授权和必要通道的动作，或仅连接了公开状态服务，CLI 此时返回 5。`ready=true` 仍要通过实际获批的检查确认目标在线。检查完成要核对 `state` 与 `result.exit_code`。断线后用 `zterminal tasks lookup disk-001 --json` 取回原结果，新操作使用新编号。
 
 **接入 IDE**　用运行 IDE 的独立账号打开「设置 → MCP 接入 → 本机受管」，填服务 UID 或 SID，点「检查可用权限」。按需启用文件工具，选择检测到的客户端并注册，重启客户端。只添加了「本机服务」时只提供基础发现能力。无桌面时把下面的示例合并进自己的 MCP 配置，保留其他服务器。Windows 手动配置请换成该账号可信的绝对路径，环境字段换成 `ZTERMINAL_TASK_SID` 与实际服务 SID。不要把 `ZTERMINAL_AUTH_*` 交给助手。
 
@@ -130,7 +130,11 @@ command = "/usr/bin/zterminal-mcp"
 ZTERMINAL_TASK_UID = "12001"
 ```
 
+`readiness` 按 `run_check`、`read_logs`、`upload`、`download` 汇总所有主机上的 `active_scopes` 和 `approval_scopes`。`blocked_reason` 为 `no_active_grant` 时先检查授权与有效期，为 `file_channel_disabled` 时检查助手账号文件目录和启用的文件方向。操作可用仍可能需要逐次审批。请再核对 `hosts` 中的目标与范围。`target_checked=false` 表示未访问目标机。
+
 ## 5. 用手册复用步骤和逐次审批
+
+在桌面「设置 → MCP 接入」自检成功后，可以在空白手册中使用「从个人手册整理」，逐项指定当前目标已批准的操作。只有明确匹配的步骤会进入预览。原始命令、历史路径与人工核验说明仅供本机参考。新草稿需要重新填写待发文件名。
 
 维护者可在创建授权时加 `--review-required`，或在「执行方式」选择「逐次审批」。这类权限不能从单步命令、普通交付或续传接口绕过审批。在「MCP 接入 → 检查可用权限」中选主机、添加步骤、调整顺序，复制 MCP 参数或 CLI 手册。也可以手写下列 `manual.json`，替换主机 ID。
 

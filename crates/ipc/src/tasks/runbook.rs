@@ -7,7 +7,7 @@ use std::time::Duration;
 use tokio::time::{Instant, sleep};
 use zterminal_protocol::{
     Action, PROTOCOL_VERSION,
-    runbook::{Book, Plan, PlanState, RunStep, Step},
+    runbook::{Access, Book, Plan, PlanState, RunStep, Step},
     tasks::{Reply, Request, State},
 };
 
@@ -75,6 +75,50 @@ impl Manual {
     }
 }
 
+// The service reports grants. The caller also knows which of its file
+// channels exist. Never infer target connectivity or permission to execute
+// without approval from either of these facts.
+fn inspection(access: &Access, upload: bool, download: bool) -> serde_json::Value {
+    let mut result = serde_json::json!(access);
+    result["upload_enabled"] = upload.into();
+    result["download_enabled"] = download.into();
+    let mut any = false;
+    for (action, name, enabled) in [
+        (Action::RunCheck, "run_check", true),
+        (Action::ReadLogs, "read_logs", true),
+        (Action::Upload, "upload", upload),
+        (Action::Download, "download", download),
+    ] {
+        let mut scopes = 0;
+        let mut review = 0;
+        for scope in access.hosts.iter().flat_map(|h| &h.permissions) {
+            if scope.action == action && scope.expires_at > access.observed_at {
+                scopes += 1;
+                if scope.review_required {
+                    review += 1;
+                }
+            }
+        }
+        let blocked = if scopes == 0 {
+            Some("no_active_grant")
+        } else if !enabled {
+            Some("file_channel_disabled")
+        } else {
+            None
+        };
+        any |= blocked.is_none();
+        result["readiness"][name] = serde_json::json!({
+            "active_scopes": scopes,
+            "approval_scopes": review,
+            "ready": blocked.is_none(),
+            "blocked_reason": blocked,
+        });
+    }
+    result["ready"] = any.into();
+    result["target_checked"] = false.into();
+    result
+}
+
 impl Client {
     /// Does not open an SSH session to the managed targets, send file data or
     /// query the desktop's credentials, history or manual store.
@@ -85,11 +129,11 @@ impl Client {
         if access.status.protocol_version != PROTOCOL_VERSION {
             return Err("incompatible_protocol".into());
         }
-        let mut result = serde_json::json!(access);
-        result["upload_enabled"] = self.uploads_enabled().into();
-        result["download_enabled"] = self.downloads_enabled().into();
-        result["ready"] = (!access.hosts.is_empty()).into();
-        Ok(self.identify(result))
+        Ok(self.identify(inspection(
+            &access,
+            self.uploads_enabled(),
+            self.downloads_enabled(),
+        )))
     }
 
     async fn preview(&self, book: &Book) -> Result<Plan, String> {
@@ -245,6 +289,39 @@ impl Client {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn readiness_requires_a_live_grant_and_matching_channel() {
+        let mut access: Access = serde_json::from_value(serde_json::json!({
+            "status": {"protocol_version": PROTOCOL_VERSION, "service_version": "0.1.0"},
+            "observed_at": 100, "hosts": [{"id":"h", "alias": "lab", "environment": "test",
+                "permissions": [
+                    {"action":"upload", "scope":"conf", "review_required":true, "expires_at":101, "timeout_seconds":2},
+                    {"action":"download", "scope":"log", "expires_at":100, "timeout_seconds":2}
+                ]}]
+        })).unwrap();
+        let off = inspection(&access, false, true);
+        assert_eq!(off["ready"], false);
+        assert_eq!(
+            off["readiness"]["upload"]["blocked_reason"],
+            "file_channel_disabled"
+        );
+        assert_eq!(
+            off["readiness"]["download"]["blocked_reason"],
+            "no_active_grant"
+        );
+        let on = inspection(&access, true, false);
+        assert_eq!(on["ready"], true);
+        assert_eq!(on["readiness"]["upload"]["approval_scopes"], 1);
+        assert_eq!(on["target_checked"], false);
+        access.hosts[0].permissions[0].action = Action::Download;
+        assert_eq!(inspection(&access, true, false)["ready"], false);
+        assert_eq!(inspection(&access, false, true)["ready"], true);
+        access.hosts[0].permissions[0].action = Action::ReadLogs;
+        assert_eq!(inspection(&access, false, false)["ready"], true);
+        access.hosts[0].permissions.clear();
+        assert_eq!(inspection(&access, true, true)["ready"], false);
+    }
+
     #[test]
     fn local_names_never_enter_executor_messages() {
         let mut manual:Manual=serde_json::from_str(r#"{"host_id":"h","run_id":"unit","version":1,"steps":[{"action":"upload","scope":"release","file":"private-name.zip"}]}"#).unwrap();

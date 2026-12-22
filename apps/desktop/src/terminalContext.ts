@@ -107,6 +107,14 @@ export function summarize(program: string | undefined, code: number, output: str
     (code ? "。请诊断失败原因，必要时提供修正建议。" : "。请判断任务是否完成，必要时继续下一步。");
 }
 
+// PowerShell reports the signed Int32 exit value of the native process.
+// Keep the Unix protocol at its existing byte range.
+export function parseExitCode(value: string, powershell: boolean) {
+  if (!(powershell ? /^-?\d{1,10}$/ : /^\d{1,3}$/).test(value)) return;
+  const n = Number(value);
+  if (powershell ? n >= -2147483648 && n <= 2147483647 : n <= 255) return n;
+}
+
 type Attempt = {
   marker: IMarker;
   column: number;
@@ -121,6 +129,7 @@ type Attempt = {
 export function monitorShell(term: Terminal, tag: string, remote: boolean, report: (question: string, intent?: string) => void,
   boundary?: (type: "C" | "D", exitCode?: number) => void, completed?: (entry: Completed) => void, bashHistory = false) {
   let system: string | undefined, role = "", place = "", hasStart = true;
+  let powershell = false;
   let attempt: Attempt | undefined;
   let timer: number | undefined;
   let running = false;
@@ -196,6 +205,7 @@ export function monitorShell(term: Terminal, tag: string, remote: boolean, repor
     const [, type, ...parts] = data.split(";");
     if (type === "E") {
       system = platform(parts);
+      powershell = parts[0] === "windows" && parts[3] === "powershell";
       hasStart = parts[3] !== "bash" || !/^(?:3\.|4\.[0-3]$)/.test(parts[4]);
     } else if (type === "C" && !parts.length) {
       const line = !running && hasStart ? takeEcho() : undefined;
@@ -209,17 +219,19 @@ export function monitorShell(term: Terminal, tag: string, remote: boolean, repor
         if (!attempt.description) describeAttempt(attempt);
         attempt.start = term.registerMarker(0);
       } else reset();
-    } else if (type === "D" && system && parts.length === 3 && /^\d{1,3}$/.test(parts[0]) &&
+    } else if (type === "D" && system && parts.length === 3 &&
         ["root", "user"].includes(parts[1]) && locations.has(parts[2])) {
-      if (running && echoed && Number(parts[0]) <= 255) {
-        completed?.({index: ++index, command: echoed, cwd: "…", code: Number(parts[0]), ...(assistant && {source:"assistant" as const})});
+      const code = parseExitCode(parts[0], powershell);
+      if (running && echoed && code !== undefined) {
+        completed?.({index: ++index, command: echoed, cwd: "…", code, ...(assistant && {source:"assistant" as const})});
       }
       dropSubmission();
       running = false;
-      boundary?.("D", Number(parts[0]));
+      boundary?.("D", code);
       role = parts[1];
       place = locations.get(parts[2])!;
-      if (attempt) complete(Number(parts[0]));
+      if (code === undefined) reset();
+      else if (attempt) complete(code);
     } else reset();
     return true;
   });

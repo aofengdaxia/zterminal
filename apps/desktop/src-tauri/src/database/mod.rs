@@ -2,11 +2,12 @@
 mod connection;
 mod driver;
 mod files;
+mod tools;
 
 pub(crate) fn missing_tools() -> Vec<&'static str> {
     ["pg_dump", "pg_restore", "mysql", "mysqldump"]
         .into_iter()
-        .filter(|tool| files::tool(tool).is_err())
+        .filter(|tool| tools::tool(tool).is_err())
         .collect()
 }
 mod native;

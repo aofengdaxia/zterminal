@@ -1,1 +1,1 @@
-export const appBuild = "zterminal 0.1.0 · Build 34";
+export const appBuild = "zterminal 0.1.0 · Build 35";

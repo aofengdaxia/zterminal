@@ -147,9 +147,17 @@ function TaskDetails({ task, alias, refresh, collect }: { collect:Collect; task:
         </div>
       )}
       {task.error && <code className="job-error">{task.error}</code>}
-      {task.state === "unknown" && <p>无法确认远程结果，请核实后再操作。</p>}
-      {!task.desktop && task.state === "interrupted" && <p>{p?.phase === "cleaning" ? "清理未完成，请用原账号再次请求取消。" : "请用原账号通过 CLI 或 MCP 续传或取消。"}</p>}
-      {!task.desktop && task.action === "download" && task.state === "succeeded" && <p>服务器文件已校验。原账号可在暂存有效期内领取一次。本状态不代表已保存到本地。</p>}
+      {task.state === "unknown" && <p>无法确认远程结果，请核实后再操作。保留原任务 ID 查询回执，勿重复提交变更。</p>}
+      {!task.desktop && task.state === "interrupted" && <p>{p?.phase === "cleaning"
+        ? "清理未完成，请用原账号再次请求取消。"
+        : task.action === "upload" || task.action === "download"
+          ? "请用原账号和任务 ID 调用 zterminal_resume 续传，或用 zterminal_cancel 取消。请勿重新创建任务。"
+          : "请用原任务 ID 核对回执和服务器状态。不会自动重跑。"}</p>}
+      {!task.desktop && task.action === "download" && task.state === "succeeded" && <p>
+        {task.download_available
+          ? "文件已校验，等待领取。请用原账号和任务 ID 调用 zterminal_fetch，或使用 zterminal tasks fetch。"
+          : "文件已校验，当前没有可领取的暂存。请检查原账号的本地文件和领取回执。"}
+      </p>}
       {task.state==="succeeded" && !task.exit_code && <button className="secondary" onClick={()=>collect(task.host_id,task.id)}>整理为手册</button>}
       <DesktopActions task={task} refresh={refresh} />
       {task.state === "running" && p?.phase !== "publishing" && (

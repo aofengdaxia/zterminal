@@ -1,0 +1,85 @@
+name: Release checks
+# Manual release gate. No publishing, signing, credential or network targets.
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+env:
+  CARGO_INCREMENTAL: "0"
+  CARGO_PROFILE_DEV_DEBUG: "0"
+  CARGO_PROFILE_TEST_DEBUG: "0"
+
+jobs:
+  verify:
+    name: Verify on ${{ matrix.system }}
+    strategy:
+      fail-fast: false
+      matrix:
+        system: [ubuntu-24.04, windows-2025, macos-15]
+    runs-on: ${{ matrix.system }}
+    timeout-minutes: 90
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+      - name: Install GTK, WebKit and terminal dependencies
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libwebkit2gtk-4.1-dev libayatana-appindicator3-dev libssl-dev libxdo-dev librsvg2-dev libdbus-1-dev pkg-config zsh vim-tiny
+          echo "CHROMIUM_PATH=$(command -v google-chrome)" >> "$GITHUB_ENV"
+      - name: Prepare Rust
+        run: |
+          rustup toolchain install stable --profile minimal --component rustfmt,clippy
+          rustup default stable
+          rustc --version
+      - name: Verify shared services, CLI and MCP
+        run: |
+          cargo fmt --all --check
+          cargo clippy --locked --workspace --all-targets -- -D warnings
+          cargo test --locked --workspace
+          cargo build --locked --workspace
+          node --test tests/status.test.mjs
+      - name: Check the user interface and both bundles
+        working-directory: apps/desktop
+        run: |
+          npm ci
+          npm test
+          npm run offline
+          npm run build
+      - name: Verify the native desktop
+        working-directory: apps/desktop/src-tauri
+        run: |
+          cargo fmt --check
+          cargo clippy --locked --all-targets -- -D warnings
+          cargo test --locked
+          cargo build --locked --features tauri/custom-protocol
+      - name: Exercise Windows PowerShell 5.1
+        if: runner.os == 'Windows'
+        shell: powershell
+        run: .\tests\powershell-prompt.ps1
+      - name: Exercise PowerShell 7
+        if: runner.os != 'macOS'
+        shell: pwsh
+        run: ./tests/powershell-prompt.ps1
+      - name: Exercise terminal input, database forms, transfers and registration
+        if: runner.os == 'Linux'
+        run: |
+          cargo build --locked -p zterminald --example pty_probe
+          npm --prefix apps/desktop run test:pty
+          npm --prefix apps/desktop run test:discovery
+      - name: Exercise the background listener without opening the desktop
+        if: runner.os != 'Windows'
+        run: python3 tests/desktop-listener.py apps/desktop/src-tauri/target/debug/zterminal-desktop target/debug/zterminal-bridge
+      - name: Check the source tree
+        run: |
+          git diff --check
+          git diff --exit-code

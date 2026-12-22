@@ -67,13 +67,15 @@ run_database() {
   ZT_DB_ENGINE="$engine" ZT_DB_FIXTURES="$lab" "$test_binary" --exact database::tests::real_databases --ignored --nocapture
 }
 
-pg=$(docker create --env-file "$lab/pg.env" -p 127.0.0.1::5432 postgres:17-bookworm)
+pg=$(docker create --tmpfs /var/lib/postgresql/data:rw,nosuid,size=512m \
+  --env-file "$lab/pg.env" -p 127.0.0.1::5432 postgres:17-bookworm)
 docker cp "$lab/pg-tls.sh" "$pg:/docker-entrypoint-initdb.d/tls.sh"
 run_database pg "$pg" 5432
 docker rm -fv "$pg" >/dev/null
 pg=""
 
-my=$(docker create --env-file "$lab/my.env" -p 127.0.0.1::3306 mysql:8.4 \
+my=$(docker create --tmpfs /var/lib/mysql:rw,nosuid,size=1024m \
+  --env-file "$lab/my.env" -p 127.0.0.1::3306 mysql:8.4 \
   --ssl-ca=/tmp/zt-ca.pem --ssl-cert=/tmp/zt-server.pem --ssl-key=/tmp/zt-server.key)
 docker cp "$lab/ca.pem" "$my:/tmp/zt-ca.pem"
 run_database my "$my" 3306

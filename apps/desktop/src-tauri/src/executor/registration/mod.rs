@@ -201,7 +201,14 @@ fn parse_access(result: &Value, paired: Option<&String>) -> Result<Access> {
         return Err(PAIR);
     }
     let object = data.as_object_mut().ok_or(PAIR)?;
-    for key in ["executor", "ready", "upload_enabled", "download_enabled"] {
+    for key in [
+        "executor",
+        "ready",
+        "upload_enabled",
+        "download_enabled",
+        "readiness",
+        "target_checked",
+    ] {
         object.remove(key);
     }
     let access: Access = serde_json::from_value(data).map_err(|_| PAIR)?;

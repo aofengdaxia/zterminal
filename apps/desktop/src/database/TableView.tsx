@@ -358,8 +358,12 @@ export function TableView({
   const editable = schema.editable && !grid.binary;
   const insertable = schema.insertable && !grid.binary;
   const inEditor = editing !== undefined || batch || !!inline;
-  const frozen = busy || inEditor;
-  const locked = frozen || !!edits.length;
+  const filterPending = term !== page.filter;
+  const filterLocked = busy || inEditor || !!edits.length;
+  // A failed or unsubmitted filter leaves the previous page on screen.
+  // Never apply a bulk action to that page under a different search term.
+  const frozen = busy || inEditor || filterPending;
+  const locked = filterLocked || filterPending;
   const canEdit = (r: Edit) => r.values && (r.before ? editable : insertable);
   const revisable =
     count > 0 &&
@@ -471,10 +475,17 @@ export function TableView({
         <form
           onSubmit={(e) => {
             e.preventDefault();
-            if (!locked) load({ ...page, offset: 0, filter: term });
+            if (!filterLocked) load({ ...page, offset: 0, filter: term });
           }}
         >
-          <Filter label="筛选全表，回车查询" value={term} change={filter} />
+          <Filter label="筛选全表，回车查询" value={term} change={filter} query={{
+            disabled: filterLocked,
+            applied: page.filter,
+            clear() {
+              filter("");
+              if (page.filter) load({ ...page, offset: 0, filter: "" });
+            },
+          }}/>
         </form>
         <button className="icon-btn" title="刷新表数据" disabled={locked} onClick={() => load(page)}>
           <RefreshCw />
@@ -536,6 +547,10 @@ export function TableView({
           <span>导出整表</span>
         </button>
       </div>
+      {filterPending && <div className="db-filter-pending" role="status">
+        <span>筛选尚未生效 · 当前显示{page.filter ? "“" + page.filter + "”的结果" : "未筛选的数据"}</span>
+        <button disabled={busy} onClick={() => filter(page.filter)}>恢复条件 <kbd>Esc</kbd></button>
+      </div>}
       {edits.length > 0 && (
         <div className="db-pending">
           <span>{edits.length} 行待提交</span>

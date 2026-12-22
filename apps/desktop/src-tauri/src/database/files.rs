@@ -272,86 +272,6 @@ pub async fn import(w: &WebviewWindow, db: &mut Db, table: &Table, details: &str
     Ok(json!({"message":format!("已导入 {n} 行。")}))
 }
 
-// Only trusted, absolute install locations. Do not invoke a shell or look up
-// user-supplied executables in the working directory or PATH.
-pub(super) fn tool(name: &str) -> Result<PathBuf> {
-    let mut roots = Vec::new();
-    #[cfg(test)]
-    if let Some(path) = std::env::var_os("ZT_DB_FIXTURES") {
-        roots.push(PathBuf::from(path).join("dbtools"));
-    }
-    #[cfg(unix)]
-    for prefix in ["/opt/homebrew", "/usr/local"] {
-        for location in [
-            "opt/libpq/bin",
-            "opt/mysql-client/bin",
-            "opt/mysql/bin",
-            "mysql/bin",
-            "bin",
-        ] {
-            roots.push(Path::new(prefix).join(location));
-        }
-        for n in (13..=19).rev() {
-            roots.push(Path::new(prefix).join(format!("opt/postgresql@{n}/bin")));
-        }
-    }
-    #[cfg(unix)]
-    roots.push("/usr/bin".into());
-    #[cfg(windows)]
-    {
-        // Only the official installation roots. Do not use the Shell PATH,
-        // alternate command extensions, the workspace or the current directory.
-        if let Some(base) = std::env::var_os("ProgramFiles").map(PathBuf::from)
-            && base.is_absolute()
-        {
-            for version in (13..=19).rev() {
-                roots.push(
-                    base.join("PostgreSQL")
-                        .join(version.to_string())
-                        .join("bin"),
-                );
-            }
-            for version in [
-                "9.7", "9.6", "9.5", "9.4", "9.3", "9.2", "9.1", "9.0", "8.4", "8.0", "5.7",
-            ] {
-                roots.push(
-                    base.join("MySQL")
-                        .join(format!("MySQL Server {version}"))
-                        .join("bin"),
-                );
-            }
-        }
-    }
-    roots
-        .into_iter()
-        .map(|dir| {
-            if cfg!(windows) {
-                dir.join(format!("{name}.exe"))
-            } else {
-                dir.join(name)
-            }
-        })
-        .find(|path| {
-            #[cfg(unix)]
-            {
-                use std::os::unix::fs::PermissionsExt;
-                path.metadata()
-                    .is_ok_and(|m| m.is_file() && m.permissions().mode() & 0o111 != 0)
-            }
-            #[cfg(windows)]
-            {
-                crate::local_fs::checked_path(path).is_ok_and(|p| p.is_file())
-            }
-        })
-        .ok_or_else(|| {
-            let package = if name.starts_with("pg_") {
-                "libpq"
-            } else {
-                "mysql-client"
-            };
-            format!("未找到 {name}。请安装与服务器版本兼容的 {package} 客户端工具。")
-        })
-}
 pub async fn transfer(
     p: &Profile,
     credentials: &Credentials,
@@ -379,37 +299,8 @@ pub(super) async fn transfer_scope(
     credentials.check(p)?;
     let password = &credentials.password;
     let pg = p.engine == Engine::Postgres;
-    let bin = match (pg, restore) {
-        (true, false) => "pg_dump",
-        (true, true) => "pg_restore",
-        (false, true) => "mysql",
-        (false, false) => "mysqldump",
-    };
-    let program = tool(bin)?;
-    let mut cmd = tokio::process::Command::new(&program);
-    let private = tempfile::tempdir().map_err(|_| IO)?;
-    cmd.kill_on_drop(true)
-        .env_clear()
-        .env("LC_ALL", "C")
-        .current_dir(private.path())
-        .env("HOME", private.path());
-    #[cfg(unix)]
-    cmd.env("PATH", "/usr/bin:/bin:/usr/local/bin:/opt/homebrew/bin");
-    #[cfg(windows)]
-    {
-        let root = std::env::var_os("SystemRoot")
-            .map(PathBuf::from)
-            .filter(|p| p.is_absolute())
-            .ok_or(IO)?;
-        let path = std::env::join_paths([program.parent().ok_or(IO)?, &root.join("System32")])
-            .map_err(|_| IO)?;
-        cmd.creation_flags(0x08000000)
-            .env("PATH", path)
-            .env("SystemRoot", root);
-        for key in ["APPDATA", "LOCALAPPDATA", "USERPROFILE", "TEMP", "TMP"] {
-            cmd.env(key, private.path());
-        }
-    }
+    let bin = super::tools::name(p.engine, restore);
+    let (mut cmd, private) = super::tools::command(p.engine, restore)?;
     let mut auth = NamedTempFile::new_in(private.path()).map_err(|_| IO)?;
     // The tools run with an isolated HOME and cannot rely on the user's
     // ~/.postgresql/root.crt, ~/.my.cnf or any implicit authentication state.

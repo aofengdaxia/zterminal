@@ -259,7 +259,7 @@ pub async fn doctor() -> Result<(serde_json::Value, ExitCode), String> {
             .await
             .map_err(|_| "service_unavailable")?;
         Ok((
-            serde_json::json!({"status":status,"ready":false,"hosts":[],"mode":"public_status_only"}),
+            serde_json::json!({"status":status,"ready":false,"target_checked":false,"hosts":[],"mode":"public_status_only"}),
             ExitCode::from(5),
         ))
     }

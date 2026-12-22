@@ -2,13 +2,13 @@
 
 面向维护者、Codex 和 Claude Code 的跨平台终端项目。三端桌面支持个人 SSH、SFTP、文档编辑、数据库和终端 AI。Linux 与 Windows 另可运行独立认证服务，按系统账号授权无头任务。
 
-**[Build 34 · 三端桌面与无头执行机](docs/build34.md)**　只想自己连接服务器时，直接用「＋ → 远程主机 → 个人主机」。Windows 启动 `zterminal-desktop.exe`，Linux 启动 `zterminal-desktop`。需要助手在锁屏后工作时，按[无头快速上手](docs/headless-quickstart.md)启动服务、录入受管主机、批准固定操作，再从助手账号用 CLI 或 MCP 调用。
+**[Build 35 · 三端桌面与无头执行机](docs/build35.md)**　只想自己连接服务器时，直接用「＋ → 远程主机 → 个人主机」。Windows 启动 `zterminal-desktop.exe`，Linux 解压版启动 `bin/zterminal-start`。需要助手在锁屏后工作时，按[无头快速上手](docs/headless-quickstart.md)启动服务、录入受管主机、批准固定操作，再从助手账号用 CLI 或 MCP 调用。
 
 [功能与平台验收](docs/implementation-status.md) · [文件、日志与审计](docs/headless-tasks.md) · [跨机配对](docs/paired-executor.md) · [数据库](docs/database.md)
 
 ### 版本记录
 
-下列条目记录各版本发布时的范围。最新支持情况以 Build 34 为准。
+下列条目记录各版本发布时的范围。最新支持情况以 Build 35 为准。上一版见 [Build 34](docs/build34.md)。
 
 **[Build 33 · 脚本编辑、结果解读和文件分栏](docs/build33.md)**　三平台均可编辑本机 `.sh`。Mac 的远程脚本可在文件列表右边编辑，解读结果时附带对应命令。Windows x64 提供安装包和便携包，支持 PowerShell 和本机编辑器。
 

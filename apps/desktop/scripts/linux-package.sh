@@ -33,6 +33,7 @@ archive() {
   (
     cd "$d"
     for file in bin/*; do
+      [[ "$file" == bin/zterminal-start ]] && continue
       readelf -h "$file" | grep -q 'Advanced Micro Devices X86-64'
       use=$(objdump -T "$file" | grep -Eo 'GLIBC_[0-9.]+' | sort -Vu | tail -1)
       [[ $(printf "%s\n" "$use" "$max" | sort -V | tail -1) == "$max" ]] || {
@@ -62,17 +63,19 @@ archive "$name-headless" GLIBC_2.34
 
 install -m 755 "$gui/zterminal-desktop" "$d/bin/"
 install -m 644 "$2" "$d/THIRD_PARTY_NOTICES.txt"
-install -m 644 docs/{build34,build32,database}.md "$d/docs/"
+install -m 755 apps/desktop/scripts/linux-start.sh "$d/bin/zterminal-start"
+install -m 644 docs/{build35,build34,build32,database}.md "$d/docs/"
 sed -i 's/需要 glibc 2.34/无头程序需要 glibc 2.34/' "$d/README.md"
 cat >>"$d/README.md" <<'EOF'
 
 ## 桌面
 
-运行 `bin/zterminal-desktop`。桌面需要 glibc 2.39、GTK 3、WebKitGTK 4.1 和 Bash。
-使用桌面版时将全部五个程序放在同一可信目录。个人主机不需要后台服务。
-详见[使用指南](docs/build34.md)和[数据库操作](docs/database.md)。
+运行 `bin/zterminal-start`。如只检查依赖，运行 `bin/zterminal-start --check`。
+桌面需要 glibc 2.34、GTK 3、WebKitGTK 4.1 和 Bash。
+使用桌面版时将 bin 内文件放在同一可信目录。个人主机不需要后台服务。
+详见[本版说明](docs/build35.md)、[使用指南](docs/build34.md)和[数据库操作](docs/database.md)。
 EOF
-archive "$name" GLIBC_2.39
+archive "$name" GLIBC_2.34
 
 deb="$root/deb"
 share="$deb/usr/share"
@@ -115,7 +118,7 @@ Maintainer: zterminal <local-build@zterminal.invalid>
 Section: utils
 Priority: optional
 Installed-Size: $(du -sk "$deb/usr" | cut -f1)
-Depends: bash, libc6 (>= 2.39), libgcc-s1, libgtk-3-0t64 | libgtk-3-0, libwebkit2gtk-4.1-0, libjavascriptcoregtk-4.1-0, libsoup-3.0-0, libdbus-1-3, zlib1g
+Depends: bash, libc6 (>= 2.34), libgcc-s1, libgtk-3-0t64 | libgtk-3-0, libwebkit2gtk-4.1-0, libjavascriptcoregtk-4.1-0, libsoup-3.0-0, libdbus-1-3, zlib1g
 Recommends: ca-certificates
 Description: Terminal, SSH, SFTP and database workspace
  Desktop terminal with separately authorized CLI and MCP tasks.

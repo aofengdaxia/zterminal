@@ -3,8 +3,11 @@
 set -euo pipefail
 cd "$(dirname "$0")/../.."
 cargo build --locked -p zterminald --example owner_probe
-cargo build --locked -p zterminald -p zterminal -p zterminal-mcp
 target_dir="${CARGO_TARGET_DIR:-target}/debug"
+bin="${ZTERMINAL_TEST_BIN_DIR:-$target_dir}"
+if [[ -z "${ZTERMINAL_TEST_BIN_DIR:-}" ]]; then
+    cargo build --locked -p zterminald -p zterminal -p zterminal-mcp
+fi
 image="zterminal-openssh-test:local"
 docker build -q -t "$image" tests/openssh
 client_image="$image"
@@ -24,8 +27,15 @@ cleanup() {
 }
 docker network create --internal "$network" >/dev/null
 trap cleanup EXIT
-server=$(docker run -d --rm --network "$network" --network-alias ssh-target "$image" sleep 480)
-client=$(docker run -d --rm --network "$network" "$client_image" sleep 480)
+server_storage=()
+client_storage=()
+if [[ "${ZTERMINAL_TEST_TMPFS:-0}" == 1 ]]; then
+    # Large-file testing on VFS: disposable staging in RAM, not the host's filesystem.
+    server_storage=(--tmpfs /home/sshtrial/inbox:size=1250m,uid=12004,gid=12004,mode=700)
+    client_storage=(--tmpfs /home/inspector:size=1250m,uid=12005,gid=12005,mode=700 --tmpfs /tmp:rw,size=1400m,mode=1777)
+fi
+server=$(docker run -d --rm "${server_storage[@]}" --network "$network" --network-alias ssh-target "$image" sleep 480)
+client=$(docker run -d --rm "${client_storage[@]}" --network "$network" "$client_image" sleep 480)
 if [[ "$client_image" != "$image" ]]; then
     docker cp tests/openssh/clients.py "$client:/usr/local/bin/clients.py"
 fi
@@ -38,10 +48,10 @@ if [[ -n "${ZTERMINAL_TEST_CLAUDE:-}" ]]; then
     docker cp -L "$ZTERMINAL_TEST_CLAUDE" "$client:/usr/local/bin/claude"
     docker exec "$client" chmod 755 /usr/local/bin/claude
 fi
-docker cp "$target_dir/zterminald" "$client:/usr/local/bin/zterminald"
+docker cp "$bin/zterminald" "$client:/usr/local/bin/zterminald"
 docker cp "$target_dir/examples/owner_probe" "$client:/usr/local/bin/owner_probe"
 for binary in zterminal zterminal-mcp; do
-    docker cp "$target_dir/$binary" "$client:/usr/local/bin/$binary"
+    docker cp "$bin/$binary" "$client:/usr/local/bin/$binary"
 done
 docker exec "$client" chmod 755 /usr/local/bin/zterminald /usr/local/bin/owner_probe /usr/local/bin/zterminal /usr/local/bin/zterminal-mcp
 docker exec -u desktop "$client" sh -ec '

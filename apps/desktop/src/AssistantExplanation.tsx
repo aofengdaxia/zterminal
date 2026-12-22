@@ -38,9 +38,9 @@ type Locate = ReturnType<typeof trackOutput>["actionPosition"];
 
 // The hint, progress indicator and answer use the same comment and anchor.
 // Keep all three outside xterm, including when a full line needs extra room.
-export function OutputNote({ term, locate, output, close, settings, explain, remember, quote, resume, locateFiles }: {
+export function OutputNote({ term, locate, scope, output, close, settings, explain, remember, quote, resume, locateFiles }: {
   quote?: Conclusion; resume: () => void; locateFiles?: () => void;
-  term: Terminal; locate: Locate; output?: OutputExcerpt; close: () => void;
+  term: Terminal; locate: Locate; scope: () => string; output?: OutputExcerpt; close: () => void;
   settings: () => void; explain: () => void; remember: (value: Conclusion) => void;
 }) {
   const note = useRef<HTMLDivElement>(null);
@@ -114,7 +114,9 @@ export function OutputNote({ term, locate, output, close, settings, explain, rem
   if (!output) return <div ref={note} className="ai-output-note ai-result-action">
     <button type="button" className="ai-comment ai-result-hint" aria-label="解读结果" aria-keyshortcuts="Tab"
       onMouseDown={event => event.preventDefault()} onClick={explain}
-      title="将本次命令和可见输出交给 AI 解读"><span>按 Tab 解读结果</span></button>
+      onMouseEnter={e => { e.currentTarget.title = scope(); }}
+      onFocus={e => { e.currentTarget.title = scope(); }}
+      title="结合本次命令解读可见输出，也可以选中文字后按 Tab"><span>按 Tab 解读结果</span></button>
   </div>;
 
   const description = [output.origin?.question.replaceAll("\n", " · ") || output.title, output.note].join(" · ");
@@ -188,6 +190,8 @@ export function AssistantExplanation({ target, text, revision, origin, manualCom
   });
   const [answer, display] = useState("");
   const [error, fail] = useState("");
+  const [retry, retrySelection] = useState<{revision: string}>();
+  const [retryable, allowRetry] = useState<string>();
   useEffect(() => {
     let live = true;
     if (privateText(text) || (command && privateText(command))) {
@@ -197,11 +201,11 @@ export function AssistantExplanation({ target, text, revision, origin, manualCom
     // StrictMode can synchronously mount, unmount and remount this component.
     queueMicrotask(async () => {
       if (!live) return;
+      let bound = retry?.revision ?? version;
       try {
         // Manual results have no prior conversation. Bind the user's Tab
         // action to the saved model without authorizing automatic summaries.
-        let bound = version;
-        if (command && !origin && !bound) {
+        if ((command || sample === "selection") && !origin && !bound) {
           const saved = await modelRequest({ op: "read" });
           if (!live) return;
           if (saved.kind !== "settings" || !saved.revision) throw "model_missing";
@@ -218,13 +222,23 @@ export function AssistantExplanation({ target, text, revision, origin, manualCom
         display(reply.text.trim());
         offer(reply.text.trim(), reply.revision ?? bound);
       } catch (reason) {
-        if (live) fail(modelError(reason));
+        if (!live) return;
+        // Retry only a manual selection, never an automatically read result.
+        // Pin the original model revision and the already filtered excerpt.
+        if (sample === "selection" && bound && ["model_network", "model_timeout", "model_limit"].includes(String(reason)))
+          allowRetry(bound);
+        fail(modelError(reason));
       }
     });
     return () => { live = false; };
-  }, [target, text, version, question, command, exitCode, sample]);
+  }, [target, text, version, question, command, exitCode, sample, retry]);
 
   if (error) return <div className="ai-detail" role="alert">{error}
+    {retryable && <button onMouseDown={e=>e.preventDefault()} onClick={() => {
+      retrySelection({revision: retryable});
+      allowRetry(undefined);
+      fail("");
+    }}>重试原选区</button>}
     <button onClick={settings}>模型设置</button>
   </div>;
   if (!answer) return <Thinking label={target === "command" ? "正在解释命令" : "正在解读输出"} />;

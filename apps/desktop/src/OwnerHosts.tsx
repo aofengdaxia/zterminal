@@ -29,6 +29,8 @@ function HostList({ files, openShell, openFiles, personal, choose }: Props & {
   const [query, search] = useState("");
   const [draft, edit] = useState<Draft>();
   const [pendingTarget, preview] = useState<SshTarget>();
+  const [rejectedPaste, rejectPaste] = useState(false);
+  const addressBlocked = !!pendingTarget || rejectedPaste;
   const priorAddress = useRef("");
   const [removing, remove] = useState<string>();
   const [busy, wait] = useState("正在读取主机…");
@@ -54,6 +56,7 @@ function HostList({ files, openShell, openFiles, personal, choose }: Props & {
 
   function change(next?: Draft) {
     preview(undefined);
+    rejectPaste(false);
     edit(next);
     remove(undefined);
     fail("");
@@ -86,7 +89,7 @@ function HostList({ files, openShell, openFiles, personal, choose }: Props & {
     p.login === old.profile.login && p.method === old.profile.method;
   const keep = !!canReuse && !draft?.replace;
   async function save(connect: boolean) {
-    if (!p || busy || pendingTarget) return;
+    if (!p || busy || addressBlocked) return;
     const parsed = parseSshAddress(p.address);
     if (!parsed) return fail("地址无效。请核对主机、端口和用户名，地址中请勿包含口令或路径。");
     if (parsed.address !== p.address) {
@@ -135,11 +138,16 @@ function HostList({ files, openShell, openFiles, personal, choose }: Props & {
   const shown = items?.filter(({ profile }) => [profile.alias, profile.address, profile.login, profile.environment]
     .some((field) => field.toLowerCase().includes(query.trim().toLowerCase())));
   function update(fields: Partial<Profile>) {
-    preview(undefined);
+    // Editing the label, port or login is not an acknowledgement of a rejected target.
+    if (fields.address !== undefined) {
+      preview(undefined);
+      rejectPaste(false);
+    }
     if (draft) edit({ ...draft, profile: { ...draft.profile, ...fields } });
     fail("");
   }
   function applyAddress(fields: SshTarget) {
+    rejectPaste(false);
     if (p && targetConflicts(p, fields)) {
       preview(fields);
       fail("");
@@ -160,8 +168,8 @@ function HostList({ files, openShell, openFiles, personal, choose }: Props & {
           <button aria-pressed={!personal} onClick={() => choose(false)}>受管主机</button>
         </nav>
         <p className="host-source-note">{personal
-          ? "凭据加密保存在本机，供终端、文件传送和数据库隧道使用。"
-          : "由本机独立认证服务管理。可为助手单独授权和查看审计记录。"}</p>
+          ? "个人连接 · 凭据加密保存在本机，供终端、文件传送和数据库隧道使用。不会注册给 MCP 助手。"
+          : "受管连接 · 在「助手授权」中查看允许的操作、到期时间，或撤销权限。"}</p>
       </>}
       {draft && p ? (
         <form className="host-form" autoComplete="off" onSubmit={(e) => {
@@ -183,10 +191,11 @@ function HostList({ files, openShell, openFiles, personal, choose }: Props & {
             </label>}
             <label className="host-address">服务器地址
               <input required maxLength={345} spellCheck={false} placeholder="IP、域名或 user@host:端口" value={p.address}
+                aria-invalid={rejectedPaste}
                 onFocus={() => { priorAddress.current = p.address; }}
-                onBlur={(e) => { if (!pendingTarget) splitAddress(e.target.value); }}
+                onBlur={(e) => { if (!addressBlocked) splitAddress(e.target.value); }}
                 onKeyDown={(e) => {
-                  if (e.key === "Enter" && !e.nativeEvent.isComposing && splitAddress(e.currentTarget.value))
+                  if (e.key === "Enter" && !e.nativeEvent.isComposing && (addressBlocked || splitAddress(e.currentTarget.value)))
                     e.preventDefault();
                 }}
                 onPaste={(e) => {
@@ -196,7 +205,8 @@ function HostList({ files, openShell, openFiles, personal, choose }: Props & {
                   if (parsed) applyAddress(parsed);
                   else {
                     preview(undefined);
-                    fail("无法识别 SSH 地址。请使用主机、主机:端口或 用户名@主机:端口，密码请在系统窗口中输入。");
+                    rejectPaste(true);
+                    fail("");
                   }
                 }}
                 onChange={(e) => update({ address: e.target.value })} />
@@ -215,6 +225,10 @@ function HostList({ files, openShell, openFiles, personal, choose }: Props & {
               </select>
             </label>
           </fieldset>
+          {rejectedPaste && <div role="alert" className="host-paste-warning">
+            <span>无法识别 SSH 地址，尚未替换。请重新输入主机和端口。密码请在系统窗口中输入。</span>
+            {p.address && <button type="button" className="secondary" onClick={() => rejectPaste(false)}>继续使用原地址</button>}
+          </div>}
           {pendingTarget && <div role="group" aria-label="确认 SSH 地址">
             <p>用户名或端口与已填内容不同。使用 <code>{targetLabel({ ...p, ...pendingTarget })}</code> 吗？</p>
             <div className="owner-actions">
@@ -232,10 +246,11 @@ function HostList({ files, openShell, openFiles, personal, choose }: Props & {
             p.method === "ed25519" ? "下一步选择未加密的 OpenSSH Ed25519 私钥。" :
             "下一步选择 SSH 私钥。如果设置了口令，系统会提示解锁。"}
           </p>
+          {personal && <p>同一系统账号下的程序可能访问本机凭据文件。需要隔离助手时，请使用独立系统账号和受管授权。</p>}
           {!personal && old && <p>验证成功后将断开旧终端、替换原配置并撤销这台主机的助手授权。</p>}
           <div className="host-buttons">
-            <button className="primary" type="submit" disabled={!!busy || !!pendingTarget}>{live ? files ? "保存并打开文件" : "保存并连接" : "验证并保存"}</button>
-            {live && <button className="secondary" type="submit" value="only" disabled={!!busy || !!pendingTarget}>{personal ? "仅保存" : "验证并保存"}</button>}
+            <button className="primary" type="submit" disabled={!!busy || addressBlocked}>{live ? files ? "保存并打开文件" : "保存并连接" : "验证并保存"}</button>
+            {live && <button className="secondary" type="submit" value="only" disabled={!!busy || addressBlocked}>{personal ? "仅保存" : "验证并保存"}</button>}
           </div>
         </form>
       ) : items?.length === 0 ? (
