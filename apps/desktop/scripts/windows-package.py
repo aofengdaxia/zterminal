@@ -1,4 +1,4 @@
-"""Bundle release binaries into matching Windows x64 desktop and headless packages."""
+"""Build the Windows x64 installer including the MCP helper, with optional standalone archives."""
 import argparse
 import json
 from pathlib import Path
@@ -68,10 +68,13 @@ def main():
     parser.add_argument("--desktop", required=True, type=Path, help="Desktop release directory")
     parser.add_argument("--webview2-sdk", required=True, type=Path, help="Matching Microsoft.Web.WebView2 nupkg")
     parser.add_argument("--notices", required=True, type=Path)
-    parser.add_argument("--headless-notices", required=True, type=Path)
+    parser.add_argument("--extras", action="store_true", help="Also build standalone and portable archives")
+    parser.add_argument("--headless-notices", type=Path, help="Required with --extras")
     parser.add_argument("--output", required=True, type=Path)
     parser.add_argument("--sign-thumbprint", help="Windows certificate store identity. Enables Authenticode and RFC 3161 timestamping.")
     args = parser.parse_args()
+    if args.extras and not args.headless_notices:
+        parser.error("--extras requires --headless-notices")
     if args.sign_thumbprint is not None and (
         sys.platform != "win32" or not re.fullmatch("[0-9a-fA-F]{40}", args.sign_thumbprint)
     ):
@@ -87,9 +90,10 @@ def main():
     out.mkdir(parents=True, exist_ok=True)
     headless = {f"{tool}.exe": read_executable(args.bin / f"{tool}.exe") for tool in TOOLS}
     headless["LICENSE.txt"] = (ROOT / "LICENSE").read_bytes()
-    headless["README.txt"] = guide("headless-quickstart", "paired-executor")
-    headless["THIRD_PARTY_NOTICES.txt"] = notices(args.headless_notices)
     desktop = dict(headless)
+    if args.extras:
+        headless["README.txt"] = guide("headless-quickstart", "paired-executor")
+        headless["THIRD_PARTY_NOTICES.txt"] = notices(args.headless_notices)
     desktop["zterminal-desktop.exe"] = read_executable(args.desktop / "zterminal-desktop.exe")
     desktop["README.txt"] = guide("build" + build, "build34", "headless-quickstart", "paired-executor", "database")
     desktop["THIRD_PARTY_NOTICES.txt"] = notices(args.notices)
@@ -127,8 +131,9 @@ def main():
         if args.sign_thumbprint:
             sign(setup, args.sign_thumbprint)
         (out / setup.name).write_bytes(read_executable(setup))
-    archive(out / f"{base}-headless.zip", headless)
-    archive(out / f"{base}-portable.zip", desktop)
+    if args.extras:
+        archive(out / f"{base}-headless.zip", headless)
+        archive(out / f"{base}-portable.zip", desktop)
 
 
 if __name__ == "__main__":

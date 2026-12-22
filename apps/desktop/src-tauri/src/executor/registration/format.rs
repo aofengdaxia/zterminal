@@ -82,6 +82,31 @@ impl Entry {
     }
 
     pub(super) fn edit(&self, format: Format, input: &str, action: Action) -> Edit {
+        let result = self.exact(format, input, action);
+        // A previous desktop build wrote the same verified command with no
+        // environment. Upgrade only that exact public entry, in one publish.
+        // Never replace a managed, paired, custom or ambiguous entry.
+        if matches!(result, Err(State::Conflict))
+            && self
+                .env
+                .contains_key(zterminal_protocol::desktop::CLIENT_ENV)
+            && action != Action::Remove
+        {
+            let public = Entry {
+                command: self.command,
+                env: Default::default(),
+            };
+            if let Ok((State::Removed, Some(clean))) = public.exact(format, input, Action::Remove) {
+                if action == Action::Scan {
+                    return Ok((State::Upgrade, None));
+                }
+                return self.exact(format, &clean, Action::Install);
+            }
+        }
+        result
+    }
+
+    fn exact(&self, format: Format, input: &str, action: Action) -> Edit {
         if format == Format::Codex {
             return self.edit_toml(input, action);
         }

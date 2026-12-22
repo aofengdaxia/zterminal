@@ -6,5 +6,6 @@ import "./ui/terminal.mjs";
 import "./ui/files.mjs";
 import "./ui/database.mjs";
 import "./ui/workspace.mjs";
+import "./ui/personal.mjs";
 import "./ui/automation.mjs";
 import "./ui/editor.mjs";

@@ -103,3 +103,59 @@
   max-width: 100%;
   margin-top: 5px;
 }
+
+.personal-back { margin-top: 16px; }
+.personal-panel h3, .personal-trust, .personal-host, .personal-scopes,
+.personal-host label, .personal-log summary {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.personal-heading h3 svg, .personal-trust svg { color: var(--accent); }
+.personal-panel > .personal-description { margin-top: -9px; }
+.personal-host {
+  flex-wrap: wrap;
+  justify-content: space-between;
+  min-height: 46px;
+  padding-block: 6px;
+  border-top: 1px solid var(--stroke);
+}
+.personal-host > label { flex: 1 1 160px; }
+.personal-host label { cursor: pointer; min-height: 28px; }
+.personal-host label:has(:disabled) { cursor: default; color: var(--sub); }
+.personal-panel .personal-host input[type="checkbox"] {
+  width: 15px;
+  height: 15px;
+  accent-color: var(--accent);
+  margin: 0;
+  padding: 0;
+  flex: none;
+  cursor: inherit;
+}
+.personal-scopes { flex-wrap: wrap; gap: 4px 18px; }
+.personal-trust { align-items: start; }
+.personal-trust svg { flex: none; margin-top: 2px; }
+.personal-actions {
+  position: sticky;
+  bottom: 0;
+  z-index: 1;
+  border: 1px solid var(--stroke);
+  background: var(--surface);
+  border-radius: 10px;
+  padding: 13px 20px;
+  box-shadow: 0 -6px 16px var(--page);
+}
+.personal-actions .exec-row > div { flex: 1 1 145px; }
+.personal-actions button { gap: 6px; }
+.personal-actions p { margin: 7px 0 0; }
+.personal-panel .personal-log { display: block; }
+.personal-log summary { min-height: 28px; }
+.personal-log .exec-row { border-top: 1px solid var(--stroke); padding-top: 8px; margin-top: 8px; }
+.personal-log .exec-row span:last-child { font-size: 12px; color: var(--sub); }
+@container (max-width: 520px) {
+  .personal-scopes { width: 100%; gap: 4px 13px; }
+  .personal-actions { padding: 10px 14px; }
+}
+@media (max-height: 480px) {
+  .personal-actions { position: static; }
+}

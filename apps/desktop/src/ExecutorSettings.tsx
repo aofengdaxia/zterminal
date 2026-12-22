@@ -104,7 +104,7 @@ function Configuration({ pair }: { pair: Pair }) {
   return <section className="exec-card">
     <h3><Server/>连接 AI 助手</h3>
     <CopyBlock label="MCP 接入码" text={[pair.broker_uid,pair.assistant_uid,pair.name].join(":")}/>
-    <p>启动代理后，在运行 IDE 的助手账号（{identifier} {pair.assistant_uid}）打开「设置 → MCP 接入 → 已配对执行机」，粘贴接入码即可批量注册。接入码只标明账号和配对名，不含密钥。</p>
+    <p>启动代理后，在运行 IDE 的助手账号（{identifier} {pair.assistant_uid}）打开「设置 → MCP 接入 → 高级接入 → 已配对执行机」，粘贴接入码即可批量注册。接入码只标明账号和配对名，不含密钥。</p>
     <strong>手动配置单个客户端</strong>
     <div className="exec-row">
       <div className="exec-choices" role="group" aria-label="客户端">

@@ -9,6 +9,7 @@ test("MCP settings only write selected clients, preserve conflicts and handle pa
   const latest=()=>page.evaluate(()=>window.requests.at(-1));
   assert.equal(await page.evaluate(()=>window.requests.length),0);
   await button("MCP 接入").click();
+  await button("高级接入").click();
   await check("Codex").waitFor();
   assert.deepEqual(await latest(),{action:"scan",clients:[],code:"",files:"none"});
   assert.ok(await check("全选可注册项").isChecked());
@@ -54,6 +55,7 @@ test("MCP paired mode requires a matching assistant and never falls back after a
   const page=await pairingPage(t,"Linux");
   const button=name=>page.getByRole("button",{name,exact:true});
   await button("MCP 接入").click();
+  await button("高级接入").click();
   await button("已配对执行机").click();
   const code=page.getByLabel("MCP 接入码");
   await code.fill("501:503:deploy");
@@ -380,6 +382,7 @@ test("Linux and Windows local and paired MCP inspection builds only scoped CLI a
     const linux=platform==="Linux";
     const button=name=>page.getByRole("button",{name,exact:true});
     await button("MCP 接入").click();
+    await button("高级接入").click();
     const code=linux?"linux:12001":paired?"S-1-5-21-1-2-3-501:S-1-5-21-1-2-3-502:deploy":"windows:S-1-5-21-1-2-3-12003";
     await button(paired?"已配对执行机":"本机受管").click();
     await page.getByLabel(linux?"服务 UID":paired?"MCP 接入码":"服务 SID",{exact:true}).fill(paired?code:code.split(":")[1]);
@@ -418,6 +421,7 @@ async function managedMcp(t, win=false) {
   const page = await pairingPage(t, win ? "Windows NT 10.0" : "Linux");
   const button = name => page.getByRole("button", { name, exact:true });
   await button("MCP 接入").click();
+  await button("高级接入").click();
   await button("本机受管").click();
   await page.getByLabel(win ? "服务 SID" : "服务 UID", {exact:true}).fill(win ? "S-1-5-21-1-2-3-12003" : "12001");
   await button("检查可用权限").waitFor();
@@ -612,6 +616,7 @@ test("personal steps stay local and can only become a draft after mapping curren
     };
   });
   await button("MCP 接入").click();
+  await button("高级接入").click();
   await button("本机受管").click();
   await page.getByLabel("服务 UID", { exact:true }).fill("12001");
   const tools = page.getByLabel("文件工具");

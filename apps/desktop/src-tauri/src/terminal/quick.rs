@@ -5,6 +5,7 @@ mod compat;
 mod files;
 pub mod model;
 pub(crate) mod native;
+pub(crate) mod personal;
 mod store;
 #[cfg(all(test, any(target_os = "linux", windows)))]
 mod tests;

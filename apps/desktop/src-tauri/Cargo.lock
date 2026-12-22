@@ -6553,6 +6553,7 @@ name = "zterminal-desktop"
 version = "0.1.0"
 dependencies = [
  "csv",
+ "dirs",
  "futures-util",
  "gtk",
  "jsonc-parser",

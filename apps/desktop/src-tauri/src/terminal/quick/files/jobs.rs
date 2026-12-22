@@ -576,6 +576,21 @@ impl Job {
         self.digest = Some(hash.as_ref().try_into().map_err(|_| IO)?);
         Ok(hash)
     }
+    // One-shot MCP requests use their own isolated staging names, never
+    // the interactive resumable journal or an existing user transfer.
+    pub(in crate::terminal::quick) async fn send_once(
+        &mut self,
+        sftp: &SftpSession,
+        report: &Report<'_>,
+    ) -> Result<()> {
+        self.check_local()?;
+        let result = self.upload(sftp, &|_| Ok(()), report).await;
+        if result.is_err() && self.staged && result != Err("publication_unknown") {
+            self.cleanup(sftp).await.map_err(|_| "cleanup_unknown")?;
+        }
+        result
+    }
+
     async fn upload(
         &mut self,
         sftp: &SftpSession,

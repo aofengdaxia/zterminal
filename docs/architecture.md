@@ -2,14 +2,14 @@
 
 [功能清单](features.md) · [产品需求](requirements.md) · [技术选型](tech-stack.md) · [开发指南](../AGENTS.md) · [运行说明](../README.md)
 
-**个人操作与助手任务分开。** 本地终端、个人 SSH、SFTP、数据库和模型由桌面 Rust 进程管理，关闭桌面不保持交互会话。受管主机由单独账号运行的 Rust 服务持有。受管桌面、CLI、MCP 通过各自获准的通道操作。退出桌面不停止独立后台，服务需要保持运行，机器需要保持唤醒。
+**桌面支持个人使用和独立受管任务。** 本地终端、个人 SSH、SFTP、数据库和模型由桌面 Rust 进程管理，关闭桌面不保持交互会话。个人 MCP 在获准后可以按需启动同一程序的无窗口进程，重新连接选中的主机。受管主机由单独账号运行的 Rust 服务持有。受管桌面、CLI、MCP 通过各自获准的通道操作。退出桌面不停止独立后台，服务需要保持运行，机器需要保持唤醒。
 
 ## 1. 当前实现与目标边界
 
 | 范围 | Build 34 | 后续实现 |
 | --- | --- | --- |
 | 本机后台 | 无参数仅供状态检查。Linux、Windows 支持独立 `--headless` 认证服务，保存主机、授权、审批、任务结果与分段审计归档。Linux 保留旧 `--owner-service` 模式 | 持久化排队和整机恢复演练 |
-| 外部调用 | CLI 与 MCP 支持自检、手册预览、申请批准、按顺序执行、固定检查、受限日志、输出、双向传输与续传、取消及查询 | 异地审批客户端和多机编排 |
+| 外部调用 | 桌面内置个人 MCP，可连接与巡检选定主机、按授权执行一次性命令与单文件传输。受管 CLI 与 MCP 支持自检、手册预览、申请批准、按顺序执行、固定检查、受限日志、输出、双向传输与续传、取消及查询 | 异地审批客户端和多机编排 |
 | 桌面 | 三端本地 PTY、加密个人主机、SSH、SFTP、终端 AI 与操作手册。Linux、Windows 另有受管主机和授权入口 | 多平台真机联调、更多 Shell |
 | 文档编辑 | 三端本机文档、个人 SFTP 写回和经用户确认的模型片段问答。Windows 本机文档用系统选择器 | 更多格式与版本验证 |
 | 可选扩展 | 三端数据库直连与个人 SSH 转发，三端可提交到单台 Linux 或 Windows 执行机。浏览器仅使用内存示例 | Windows 多账号与 OpenSSH、Mac 休眠唤醒真机验收 |
@@ -17,6 +17,16 @@
 **默认助手接口只读。** 维护者显式授权后可使用 [无头任务](headless-quickstart.md)。Linux 和 Windows 维护者另有[专用主机管理通道](#linux-桌面主机管理)。[交互原型](../README.md#试用交互原型)在 `apps/desktop/src/preview` 中用内存数据模拟主机、会话、传输、只读数据表、助手和手册。模拟终端由 React 呈现命令样例，不能验证真实 PTY、SSH 或 xterm.js 交互。单文件版与浏览器开发版均无本机服务访问能力。刷新时重置会话和示例状态，预置主机的脱敏命令记录可在本机保留。
 
 演示数据与真实主机分开，原型未接入模型或外部数据库。接入真实操作时，先验证调用身份、授权和隔离，按协议替换对应的示例数据与模拟响应。权限和执行规则由 Rust 后台负责。功能完成度以[平台实现与验收清单](implementation-status.md)为准。
+
+### 个人 MCP 与本机账号
+
+[个人接入](build36.md)默认使用当前桌面账号。IDE 只需安装包内的 `zterminal-mcp`，不需要启动 GUI、单独安装 CLI 或配置常驻服务。IDE 的工具确认受客户端设置影响。客户端名称仅标识配置和操作来源，不能证明进程身份。具有同一系统账号权限的进程可调用相同工具，也可能读到应用私有文件。对不受信任的助手使用独立受管账号。
+
+1. [登记端](../apps/desktop/src-tauri/src/executor/registration/personal.rs)仅允许打包主窗口调用。原生端检测固定用户级配置及相邻的内置 MCP。对已核验指纹的个人主机显示操作范围，一次原生确认后探测真实无窗口进程、再次核对主机版本并更新 IDE 配置。只迁移精确匹配的旧版普通登记，保留其他服务和不匹配条目。
+2. [本机授权](../apps/desktop/src-tauri/src/terminal/quick/personal.rs)使用 `credentials/assistant.v1`，与主机记录使用不同的认证附加数据。绑定 UID 或 SID、登记客户端、主机标识和版本，区分连接与固定巡检、非交互远程命令、上传和下载。新增主机不继承授权。凭据不用写入 IDE 配置。允许远程命令后，该 SSH 用户的 Shell 权限不受单文件工具开关限制。
+3. [MCP 适配器](../apps/mcp/src/personal.rs)识别 `ZTERMINAL_DESKTOP_CLIENT`，拒绝与其他任务通道混用。使用相邻桌面程序的固定内部入口，[单请求协议](../crates/protocol/src/desktop.rs)走重定向标准输入输出，禁止传入系统身份、凭据、服务器地址、主机指纹或程序路径。每次请求原生进程重新校验当前账号、IDE 中的登记条目与加密授权。工具列表仅用于发现，不能代替这些检查。
+4. [远端操作](../apps/desktop/src-tauri/src/terminal/quick/personal/remote.rs)复用个人主机目录与 SSH 指纹验证。未授权不得探测远程网络。发送凭据、执行命令、传输及发布前复查权限。命令不使用交互 PTY，不保留工作目录。限制执行时间和输出字节，遇到结果未知不重试。文件走主目录内的私有 `zt-out` 和 `zt-in`，复用独立校验、临时文件和不覆盖发布。退出 GUI 不停止 IDE 调用，撤销不能回滚已经发出的远程操作。
+5. 记录最近 100 次操作的元数据，先记结果未知，结束后再更新。命令内容、输出和文件正文不进入此记录。个人 MCP 无法查询受管任务、个人手册、交互终端历史、数据库或模型配置。
 
 ### 受管任务的身份和操作边界
 
@@ -57,7 +67,10 @@ flowchart TB
   Agent["Codex / Claude Code"] -->|stdio| MCP["zterminal-mcp"]
   Bridge --> IPC["本机 IPC"]
   CLI --> IPC
-  MCP --> IPC
+  MCP -->|受管通道| IPC
+  MCP -->|个人通道，单次管道| Personal["桌面原生程序 · 无窗口"]
+  Personal --> LocalGrants["登记与个人授权复核"]
+  LocalGrants --> PersonalSSH["个人主机 SSH / SFTP"]
   subgraph D["zterminald · 独立 Rust 后台"]
     Router["协议检查与请求分派"] --> Status["只读服务状态"]
     Router --> Discovery["Linux 受控通道 · 按授权筛选主机"]
@@ -200,8 +213,8 @@ CLI 的 `--json` 输出和 MCP 的 `structuredContent` 返回内层对象。后�
 
 「＋ → 远程主机」和「＋ → 文件传送」使用同一个 [OwnerHosts](../apps/desktop/src/OwnerHosts.tsx)。[原生桥](../apps/desktop/src-tauri/src/terminal/quick/bridge.rs)只接受打包主窗口。保存时接收公开配置，连接时只接收主机标识和配置版本。所有系统密码框和文件选择器通过[原生层](../apps/desktop/src-tauri/src/terminal/quick/native.rs)分别在 AppKit、GTK、Windows 上展示。用户证书须为 OpenSSH 用户类型，公钥与配套私钥必须匹配。
 
-- **本地凭据**由[加密主机目录](../apps/desktop/src-tauri/src/terminal/quick/store.rs)托管。自 Build 8 起，macOS 桌面无需系统钥匙串和应用解锁密码。应用数据目录下的 `credentials/hosts.v1` 与 `credentials/model.v1` 采用 AES-256-GCM，每次使用新的随机 nonce，两个文件的认证附加数据不同。私钥以解锁后的 OpenSSH 格式随目录加密存储，不保存私钥口令。仅名称变更可保留原登录信息。每次编辑都会更新版本。
-- **文件保护**由[本地存储](../apps/desktop/src-tauri/src/vault.rs)负责。仅在两个加密文件和主密钥均不存在时生成 32 字节随机密钥，独占发布到 `master.key`。目录权限为 0700，普通文件权限为 0600。核对所有者、权限和链接数，固定目录描述符，拒绝通过符号链接访问。持有文件锁时检查、写入并原子替换。缺少密钥、密钥错误或认证失败时保留原数据。旧版 `ssh/` 目录仅用于判断是否提示重新录入。
+- **本地凭据**由[加密主机目录](../apps/desktop/src-tauri/src/terminal/quick/store.rs)托管。自 Build 8 起，macOS 桌面无需系统钥匙串和应用解锁密码。应用数据目录下的 `credentials/hosts.v1`、`credentials/model.v1` 与 `credentials/assistant.v1` 采用 AES-256-GCM，每次使用新的随机 nonce，三个文件的认证附加数据不同。私钥以解锁后的 OpenSSH 格式随目录加密存储，不保存私钥口令。仅名称变更可保留原登录信息。每次编辑都会更新版本。
+- **文件保护**由[本地存储](../apps/desktop/src-tauri/src/vault.rs)负责。仅在三个加密文件和主密钥均不存在时生成 32 字节随机密钥，独占发布到 `master.key`。目录权限为 0700，普通文件权限为 0600。核对所有者、权限和链接数，固定目录描述符，拒绝通过符号链接访问。持有文件锁时检查、写入并原子替换。缺少密钥、密钥错误或认证失败时保留原数据。旧版 `ssh/` 目录仅用于判断是否提示重新录入。
 - **安全边界**由用户账号与磁盘保护提供。能读取完整凭据目录的程序或备份持有者也可能解密内容。请将能读取本地文件的助手放到不同账号，只向其开放经过授权的任务通道。
 - **服务器身份**按规范化地址与端口绑定，在不同用户名之间复用。[登录流程](../apps/desktop/src-tauri/src/terminal/quick.rs)首次通过无凭据握手取得指纹，关闭探测连接，由原生窗口询问是否信任。确认后保存指纹。已信任的主机直接连接，无需重复确认登录。[SSH 传输](../crates/ssh/src/lib.rs)必须先匹配指纹，再使用登录信息。确认期间主机记录失效时拒绝继续。
 - **连接进度**通过 `terminal_read` 在 `ready` 之前返回 `connecting` 事件。阶段只允许 `checking_host`、`confirming`、`connecting`、`authenticating`、`starting_shell`。仅首次连接获取新指纹。探测与正式握手、认证、Shell 启动分别限时 15 秒。派发原生窗口限时 8 秒，用户确认不计入网络超时。界面收到 `ready` 才允许输入。除等待用户确认外，Mac 端 25 秒没有收到下一阶段或结果就关闭该次尝试。取消、失败或关闭标签页会释放底层连接，重试使用新会话。前端按固定错误码提示，原始异常和服务端文本不进入状态栏。Linux 维护者通道继续使用原有事件顺序。

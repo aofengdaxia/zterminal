@@ -547,6 +547,48 @@ export async function pairingPage(t, platform) {
             {action:"run_check",scope:"verify",timeout_seconds:10,expires_at:now+600}
           ]}]};
       }
+      if(command==="personal_mcp"){
+        const r=args.request;
+        (window.personalRequests??=[]).push(r);
+        const report=window.personal??={
+          revision:"", enabled:[], installed:true, events:[],
+          clients:[
+            {id:"codex",name:"Codex",state:"available"},
+            {id:"claude",name:"Claude Code",state:"upgrade"},
+            {id:"vscode",name:"VS Code",state:"conflict"},
+            {id:"gemini",name:"Gemini CLI",state:"missing"},
+          ],
+          hosts:[
+            {host_id:"example",revision:"v1",trusted:true,alias:"测试机",scope:null},
+            {host_id:"other",revision:"v2",trusted:false,alias:"待确认",scope:null},
+          ],
+        };
+        report.installed=!window.noHelper;
+        if(r.action==="scan")return structuredClone(report);
+        if(window.blocked)throw "cancelled";
+        if(r.revision!==report.revision)throw "desktop_access_changed";
+        report.results=[];
+        if(r.action==="install"){
+          report.enabled=[];
+          for(const id of r.clients){
+            const c=report.clients.find(c=>c.id===id);
+            if(window.failed===id){report.results.push({id,state:"changed"});continue;}
+            report.enabled.push(id);
+            report.results.push({id,state:c.state==="registered"?"registered":"added"});
+            c.state="registered";
+          }
+          for(const h of report.hosts){
+            h.scope=r.grants.find(g=>g.target.host_id===h.host_id)?.scope??null;
+          }
+        }else if(r.action==="remove"){
+          report.enabled=report.enabled.filter(id=>id!==r.client);
+          report.clients.find(c=>c.id===r.client).state="available";
+          report.results.push({id:r.client,state:"removed"});
+        }else if(r.action==="disable")report.enabled=[];
+        if(!report.enabled.length)for(const h of report.hosts)h.scope=null;
+        report.revision+="x";
+        return structuredClone(report);
+      }
       if(command==="mcp_clients"){
         const r=args.request;
         window.requests.push(r);

@@ -1,14 +1,22 @@
 # zterminal
 
-面向维护者、Codex 和 Claude Code 的跨平台终端项目。三端桌面支持个人 SSH、SFTP、文档编辑、数据库和终端 AI。Linux 与 Windows 另可运行独立认证服务，按系统账号授权无头任务。
+面向维护者、Codex 和 Claude Code 的跨平台终端。macOS、Windows 和 Linux 桌面版支持个人 SSH、SFTP、文档编辑、数据库和终端 AI，内置 MCP。
 
-**[Build 35 · 三端桌面与无头执行机](docs/build35.md)**　只想自己连接服务器时，直接用「＋ → 远程主机 → 个人主机」。Windows 启动 `zterminal-desktop.exe`，Linux 解压版启动 `bin/zterminal-start`。需要助手在锁屏后工作时，按[无头快速上手](docs/headless-quickstart.md)启动服务、录入受管主机、批准固定操作，再从助手账号用 CLI 或 MCP 调用。
+**[Build 36 · 用桌面版接入 Codex、Claude Code](docs/build36.md)**
+
+1. 只安装对应系统的桌面版。Mac 将 `zterminal.app` 移入「应用程序」。Windows 和 Linux 从系统菜单启动。
+2. 在「＋ → 远程主机」保存并验证个人主机。已有记录可以直接使用。
+3. 在「设置 → MCP 接入」核对 IDE 和主机，按需勾选远程命令、上传或下载。点「一键登记」，确认后重载 IDE。
+
+默认允许连接和四项固定巡检。试试「用 zterminal 检查测试机的磁盘空间」。无需另装 CLI 或启动服务。电脑需保持唤醒和联网，IDE 可以在关闭桌面窗口后继续调用。个人模式信任同一系统账号，IDE 可能自动批准。开放远程命令即授予该 SSH 账号的完整命令权限。
+
+需要不同系统账号、逐次审批或常在线执行机时，使用[受管模式](docs/headless-quickstart.md)和「高级接入」。
 
 [功能与平台验收](docs/implementation-status.md) · [文件、日志与审计](docs/headless-tasks.md) · [跨机配对](docs/paired-executor.md) · [数据库](docs/database.md)
 
 ### 版本记录
 
-下列条目记录各版本发布时的范围。最新支持情况以 Build 35 为准。上一版见 [Build 34](docs/build34.md)。
+下列条目记录各版本发布时的范围。最新支持情况以 Build 36 为准。前两版见 [Build 35](docs/build35.md) 与 [Build 34](docs/build34.md)。
 
 **[Build 33 · 脚本编辑、结果解读和文件分栏](docs/build33.md)**　三平台均可编辑本机 `.sh`。Mac 的远程脚本可在文件列表右边编辑，解读结果时附带对应命令。Windows x64 提供安装包和便携包，支持 PowerShell 和本机编辑器。
 
@@ -410,18 +418,22 @@ Tauri 会启动 Vite 并打开交互原型。要验证真实通信，另行启�
 
 只检查前端可运行 `npm --prefix apps/desktop run build`。构建本机调试版可运行 `npm --prefix apps/desktop run tauri -- build --debug --no-bundle`。其他检查与代码归属见 [AGENTS.md](AGENTS.md)。
 
+### 制作 macOS 通用桌面包
+
+为 `aarch64-apple-darwin` 和 `x86_64-apple-darwin` 分别构建根工作区的 `zterminal-mcp` 和启用 `tauri/custom-protocol` 的桌面 release。先构建前端。执行 [macOS 打包脚本](apps/desktop/scripts/macos-package.py) 时提供 `--icon`、`--notices`、`--output` 和签名选项。默认只生成一个包含两种架构的 `zterminal.app` 压缩包。仅当需要额外的命令行包时才构建 `zterminal` 与 `zterminal-bridge` 并传入 `--extras --client-notices /path/to/client-notices.txt`。
+
 ### 制作 Linux x86_64 包
 
-安装桌面构建依赖、`desktop-file-utils`、`dpkg-dev` 与 `binutils`。在仓库根目录完成 `npm --prefix apps/desktop ci` 后，准备与本次依赖版本匹配的桌面完整声明和无头程序第三方声明，替换下面示例中的两个路径。
+安装桌面构建依赖、`desktop-file-utils`、`dpkg-dev` 与 `binutils`。在仓库根目录完成 `npm --prefix apps/desktop ci` 后，准备与本次依赖版本匹配的桌面完整第三方声明。
 
 ```sh
 npm --prefix apps/desktop run build
 cargo build --workspace --locked --release
 cargo build --manifest-path apps/desktop/src-tauri/Cargo.toml --locked --release --features tauri/custom-protocol
-bash apps/desktop/scripts/linux-package.sh /tmp/zterminal-out /path/to/desktop-notices.txt /path/to/headless-notices.txt
+bash apps/desktop/scripts/linux-package.sh /tmp/zterminal-out /path/to/desktop-notices.txt
 ```
 
-[打包脚本](apps/desktop/scripts/linux-package.sh)生成桌面 `.deb`、含桌面的压缩包与只含无头工具的压缩包。默认取两个 Cargo 项目的 `target/release`，自定义目录可设置 `ZT_HEADLESS_BIN` 和 `ZT_DESKTOP_BIN`。脚本检查架构与 glibc 符号版本，生成启动器和二进制校验清单。只需无头程序时，可单独运行根工作区的 `cargo build --workspace --locked --release`，不需要 GTK、Node.js 或 WebKitGTK。
+[打包脚本](apps/desktop/scripts/linux-package.sh)默认只生成桌面 `.deb`。如需另外生成便携与无头工具压缩包，在脚本名后加 `--extras`，并在所有参数末尾提供无头工具的声明文件。默认取两个 Cargo 项目的 `target/release`，自定义目录可设置 `ZT_HEADLESS_BIN` 和 `ZT_DESKTOP_BIN`。脚本检查架构与 glibc 符号版本，生成启动器和二进制校验清单。只需无头程序时，可单独运行根工作区的 `cargo build --workspace --locked --release`，不需要 GTK、Node.js 或 WebKitGTK。
 
 ### 制作 Windows x64 包
 
@@ -433,14 +445,14 @@ cargo build --manifest-path apps/desktop/src-tauri/Cargo.toml --locked --release
   --target x86_64-pc-windows-gnu --features tauri/custom-protocol
 ```
 
-使用 Python 3.10 或更新版本和 NSIS 可一次生成桌面安装版、便携版与无头压缩包。准备与构建版本匹配的 Microsoft.Web.WebView2 SDK 原始 `.nupkg`、完整第三方声明及无头程序声明，替换下面三个示例路径。脚本按文件名收集程序，核对 x64 和加载器原始字节，压缩后复核每项内容。
+使用 Python 3.10 或更新版本和 NSIS 生成桌面安装版。准备与构建版本匹配的 Microsoft.Web.WebView2 SDK 原始 `.nupkg` 和完整第三方声明。脚本按文件名收集程序，核对 x64 和加载器原始字节。需要额外的便携版和无头工具压缩包时，加 `--extras --headless-notices /path/to/headless-notices.txt`。
 
 ```sh
 python3 apps/desktop/scripts/windows-package.py \
   --bin target/x86_64-pc-windows-gnu/release \
   --desktop apps/desktop/src-tauri/target/x86_64-pc-windows-gnu/release \
   --webview2-sdk /path/to/sdk.nupkg --notices /path/to/desktop-notices.txt \
-  --headless-notices /path/to/headless-notices.txt --output /tmp/zterminal-out
+  --output /tmp/zterminal-out
 ```
 
 如需手工打包，将桌面目标目录的 `zterminal-desktop.exe` 与根工作区生成的 `zterminal.exe`、`zterminald.exe`、`zterminal-bridge.exe`、`zterminal-mcp.exe` 放到独立的打包目录。保留五个程序原名。同时放入同版本的 `WebView2Loader.dll` 和对应 Microsoft.Web.WebView2 SDK 的 `LICENSE.txt`、`NOTICE.txt`（分别重命名为 `WebView2-LICENSE.txt`、`WebView2-NOTICE.txt`）。将仓库根目录的 `LICENSE` 复制为 `LICENSE.txt`，加入使用说明 `README.txt` 与第三方声明 `THIRD_PARTY_NOTICES.txt`。检查这十一个文件后，将整个目录压缩为便携包。安装版使用相同内容。以指向打包目录的绝对路径 `PAYLOAD` 和输出文件路径 `SETUP` 为例，在 Bash 下运行以下命令。

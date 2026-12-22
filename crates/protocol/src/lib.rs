@@ -2,6 +2,7 @@
 use semver::Version;
 use serde::{Deserialize, Serialize};
 pub mod audit;
+pub mod desktop;
 pub mod executor;
 pub mod owner;
 pub mod runbook;

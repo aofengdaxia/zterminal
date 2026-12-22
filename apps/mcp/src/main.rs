@@ -7,6 +7,8 @@ use rmcp::{
     transport::stdio,
 };
 #[cfg(any(target_os = "linux", target_os = "macos", windows))]
+mod personal;
+#[cfg(any(target_os = "linux", target_os = "macos", windows))]
 mod tasks;
 
 #[derive(Clone)]
@@ -15,6 +17,8 @@ struct Server {
     tool_router: ToolRouter<Self>,
     #[cfg(any(target_os = "linux", target_os = "macos", windows))]
     tasks: Option<zterminal_ipc::tasks::Client>,
+    #[cfg(any(target_os = "linux", target_os = "macos", windows))]
+    personal: Option<personal::Adapter>,
 }
 
 #[derive(Debug, serde::Deserialize, schemars::JsonSchema)]
@@ -31,6 +35,12 @@ impl Server {
         description = "List visible hosts and scoped permissions. Read-only discovery; no connection or command is performed."
     )]
     async fn list_hosts(&self, _args: Parameters<NoArguments>) -> CallToolResult {
+        #[cfg(any(target_os = "linux", target_os = "macos", windows))]
+        if let Some(adapter) = &self.personal {
+            return adapter
+                .call(zterminal_protocol::desktop::Operation::List {})
+                .await;
+        }
         #[cfg(any(target_os = "linux", target_os = "macos", windows))]
         if let Some(client) = &self.tasks {
             return tasks::reply(
@@ -51,6 +61,12 @@ impl Server {
         description = "Read the selected zterminal service, paired executor name if remote, and protocol version."
     )]
     async fn status(&self) -> CallToolResult {
+        #[cfg(any(target_os = "linux", target_os = "macos", windows))]
+        if let Some(adapter) = &self.personal {
+            return adapter
+                .call(zterminal_protocol::desktop::Operation::Status {})
+                .await;
+        }
         #[cfg(any(target_os = "linux", target_os = "macos", windows))]
         if let Some(client) = &self.tasks {
             return tasks::reply(
@@ -83,6 +99,8 @@ fn task_client() -> std::io::Result<Option<zterminal_ipc::tasks::Client>> {
 }
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
+    #[cfg(any(target_os = "linux", target_os = "macos", windows))]
+    let personal = personal::Adapter::configured()?;
     let hosts = zterminal_ipc::HostClient::from_launcher()?.into();
     let tool_router = Server::base_router();
     #[cfg(any(target_os = "linux", target_os = "macos", windows))]
@@ -109,11 +127,35 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         tool_router,
         #[cfg(any(target_os = "linux", target_os = "macos", windows))]
         tasks,
+        #[cfg(any(target_os = "linux", target_os = "macos", windows))]
+        personal,
     })
 }
 
 #[tokio::main(flavor = "current_thread")]
 async fn run(server: Server) -> Result<(), Box<dyn std::error::Error>> {
+    #[cfg(any(target_os = "linux", target_os = "macos", windows))]
+    let server = if let Some(adapter) = &server.personal {
+        let mut routes = Server::personal_router();
+        // Never expose a task channel or advertise optional actions which
+        // nobody granted. The native worker checks grants again on every call.
+        let capabilities = adapter.status().await?;
+        if capabilities["exec"] != true {
+            routes.remove_route("zterminal_exec");
+        }
+        if capabilities["upload"] != true {
+            routes.remove_route("zterminal_upload");
+        }
+        if capabilities["download"] != true {
+            routes.remove_route("zterminal_download");
+        }
+        Server {
+            tool_router: Server::base_router() + routes,
+            ..server
+        }
+    } else {
+        server
+    };
     server.serve(stdio()).await?.waiting().await?;
     Ok(())
 }

@@ -5,6 +5,7 @@ import { CopyBlock, FileTools } from "./ExecutorSettings";
 import type { Toolset } from "./executorConfig";
 import { RunbookBuilder } from "./RunbookBuilder";
 import { localShell } from "./owner";
+import { PersonalMcp } from "./PersonalMcp";
 import "./mcpSettings.css";
 
 const captions = {
@@ -33,6 +34,14 @@ function send(action: Action, clients: string[], code: string, files: Toolset) {
 }
 
 export default function McpSettings() {
+  const [advanced, showAdvanced] = useState(false);
+  return advanced ? <>
+    <button className="secondary personal-back" onClick={() => showAdvanced(false)}>返回个人主机接入</button>
+    <AdvancedMcp/>
+  </> : <PersonalMcp advanced={() => showAdvanced(true)}/>;
+}
+
+function AdvancedMcp() {
   const [mode, connect] = useState<"public" | "managed" | "paired">("public");
   const [uid, setUid] = useState("");
   const managed = mode === "managed";
@@ -108,7 +117,7 @@ export default function McpSettings() {
   return <section className="exec-panel mcp-panel" aria-label="MCP 客户端注册">
     <section className="exec-card">
       <div className="exec-row">
-        <h3><Plug/>连接 AI 客户端</h3>
+        <h3><Plug/>高级接入</h3>
         <div className="exec-choices" role="group" aria-label="MCP 连接方式">
           <button disabled={pending} aria-pressed={mode==="public"} onClick={()=>connect("public")}>本机服务</button>
           {localShell()!=="zsh" && <button disabled={pending} aria-pressed={managed} onClick={()=>connect("managed")}>本机受管</button>}
@@ -129,7 +138,7 @@ export default function McpSettings() {
             maxLength={windows ? 180 : 72} disabled={pending} onChange={e=>setInput(e.target.value)}/></label>
           <FileTools value={tools} change={setTools} disabled={pending}/>
         </div>
-      </> : <p>添加本机 MCP 工具入口。查询后台状态需要运行 zterminald。要让助手操作远程主机，请选择{localShell()!=="zsh" && "「本机受管」或"}「已配对执行机」。</p>}
+      </> : <p>此入口只查询独立后台的状态。使用已保存的个人主机请返回个人主机接入。独立授权请选{localShell()!=="zsh" && "「本机受管」或"}「已配对执行机」。</p>}
     </section>
     {valid && !!code && <RunbookBuilder key={code} code={code} files={files}
       registered={visible.filter(registered).length} installed={!!report?.installed} disabled={pending || scanning}/>}

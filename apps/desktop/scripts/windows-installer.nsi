@@ -38,7 +38,7 @@ VIAddVersionKey "ProductVersion" "${VERSION}.${BUILD}"
 !define MUI_UNICON "${APP_ICON}"
 !define MUI_ABORTWARNING
 !define MUI_WELCOMEPAGE_TITLE "安装 zterminal"
-!define MUI_WELCOMEPAGE_TEXT "Windows x64 · Build ${BUILD}$\r$\n$\r$\n包含 PowerShell、SSH、文件传送、数据库、终端 AI 和无头工具。安装不会自动启动认证服务或授权助手。$\r$\n$\r$\n程序将安装在当前用户目录，并添加到开始菜单。更新前请退出桌面、MCP、代理和后台进程。"
+!define MUI_WELCOMEPAGE_TEXT "Windows x64 · Build ${BUILD}$\r$\n$\r$\n内置 PowerShell 终端、SSH、文件传送、数据库、终端 AI 和 MCP。在「设置 → MCP 接入」登记 Codex、Claude Code 等客户端，无需另装 CLI。安装不会自动授权。$\r$\n$\r$\n程序将安装在当前用户目录，并添加到开始菜单。更新前请退出桌面、MCP、代理和后台进程。"
 !insertmacro MUI_PAGE_WELCOME
 !insertmacro MUI_PAGE_INSTFILES
 !define MUI_FINISHPAGE_RUN "$INSTDIR\zterminal-desktop.exe"

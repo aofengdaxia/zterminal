@@ -2,6 +2,7 @@
 //! A paired IDE must run this page as the enrolled assistant, never as its broker.
 mod catalog;
 mod format;
+pub(crate) mod personal;
 #[cfg_attr(windows, path = "storage_windows.rs")]
 mod storage;
 #[cfg(all(test, unix))]
@@ -36,6 +37,7 @@ pub enum Action {
 enum State {
     Missing,
     Available,
+    Upgrade,
     Registered,
     Conflict,
     Invalid,
@@ -221,11 +223,22 @@ fn parse_access(result: &Value, paired: Option<&String>) -> Result<Access> {
 async fn probe_access(entry: &Entry, inspect: bool) -> Result<Option<Access>> {
     let paired = entry.env.get("ZTERMINAL_EXECUTOR");
     let managed = paired.is_some() || entry.local_service();
+    let desktop = entry
+        .env
+        .contains_key(zterminal_protocol::desktop::CLIENT_ENV);
     if inspect && !managed {
         return Err(INVALID);
     }
     let mut cmd = tokio::process::Command::new(entry.command);
     cmd.env_clear();
+    if desktop {
+        #[cfg(unix)]
+        cmd.env("HOME", home()?);
+        #[cfg(target_os = "linux")]
+        if let Some(dir) = std::env::var_os("XDG_DATA_HOME") {
+            cmd.env("XDG_DATA_HOME", dir);
+        }
+    }
     #[cfg(windows)]
     super::windows_child(&mut cmd).map_err(|_| PROBE)?;
     #[cfg(unix)]
@@ -261,7 +274,7 @@ async fn probe_access(entry: &Entry, inspect: bool) -> Result<Option<Access>> {
         let ready = json!({"jsonrpc":"2.0","method":"notifications/initialized"});
         let call = if inspect || entry.local_service() {
             json!({"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"zterminal_inspect","arguments":{}}})
-        } else if paired.is_some() {
+        } else if paired.is_some() || desktop {
             json!({"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"zterminal_status","arguments":{}}})
         } else {
             json!({"jsonrpc":"2.0","id":2,"method":"tools/list","params":{}})
@@ -279,7 +292,14 @@ async fn probe_access(entry: &Entry, inspect: bool) -> Result<Option<Access>> {
         if inspect || entry.local_service() {
             return parse_access(result, paired).map(Some);
         }
-        if let Some(name) = paired {
+        if desktop {
+            if result["isError"] == true
+                || result["structuredContent"]["desktop_mcp"]
+                    != zterminal_protocol::desktop::VERSION
+            {
+                return Err(PROBE);
+            }
+        } else if let Some(name) = paired {
             if result["isError"] == true
                 || result["structuredContent"]["executor"].as_str() != Some(name)
             {

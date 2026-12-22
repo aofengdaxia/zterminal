@@ -2589,6 +2589,7 @@ dependencies = [
  "serde_json",
  "tokio",
  "zterminal-ipc",
+ "zterminal-platform",
  "zterminal-protocol",
 ]
 

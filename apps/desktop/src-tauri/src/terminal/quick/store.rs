@@ -12,6 +12,8 @@ use zterminal_protocol::terminal::Target;
 
 const MAX: u64 = 8 * 1024 * 1024;
 const CONTEXT: &[u8] = b"zterminal/macos/hosts/v1";
+pub(super) const ACCESS_FILE: &str = "assistant.v1";
+const ACCESS_CONTEXT: &[u8] = b"zterminal/desktop/assistant/v1";
 const MODEL_CONTEXT: &[u8] = b"zterminal/macos/model/v1";
 pub(super) const MODEL_FILE: &str = "model.v1";
 pub(super) const HOST_FILE: &str = "hosts.v1";
@@ -83,7 +85,8 @@ impl Book {
         let vault = Vault::open(base)?;
         let catalog = vault.read(HOST_FILE)?;
         let model = vault.read(MODEL_FILE)?;
-        let master = vault.master(catalog.is_none() && model.is_none())?;
+        let master = vault
+            .master(catalog.is_none() && model.is_none() && vault.read(ACCESS_FILE)?.is_none())?;
         let key = aead::LessSafeKey::new(
             aead::UnboundKey::new(&aead::AES_256_GCM, &*master).map_err(|_| CORRUPT)?,
         );
@@ -103,6 +106,17 @@ impl Book {
             key,
             records,
         })
+    }
+
+    pub(super) fn assistant(&self) -> Result<Option<super::personal::Policy>> {
+        self.vault
+            .read(ACCESS_FILE)?
+            .map(|f| decrypt(&self.key, ACCESS_CONTEXT, f))
+            .transpose()
+    }
+
+    pub(super) fn save_assistant(&self, policy: &super::personal::Policy) -> Result<()> {
+        self.seal(ACCESS_FILE, ACCESS_CONTEXT, policy)
     }
 
     fn persist(&self) -> Result<()> {

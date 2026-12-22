@@ -9,6 +9,7 @@ publish = false
 tauri-build = { version = "2", features = [] }
 
 [dependencies]
+dirs = "7"
 tauri = { version = "2", features = [] }
 zterminal-ipc = { path = "../../../crates/ipc" }
 zterminal-protocol = { path = "../../../crates/protocol" }

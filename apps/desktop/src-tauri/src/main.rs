@@ -42,6 +42,7 @@ async fn list_hosts(
 }
 
 fn main() {
+    terminal::quick::personal::run_if_requested();
     executor::run_listener_if_requested();
     let client = zterminal_ipc::HostClient::from_launcher()
         .expect("unable to initialize host discovery channel");
@@ -116,6 +117,7 @@ fn main() {
             owner::binding::bind_service,
             executor::executor_settings,
             executor::registration::mcp_clients,
+            executor::registration::personal::personal_mcp,
             executor::registration::mcp_diagnostics,
             terminal::quick::model::bridge::mac_model,
             terminal::quick::bridge::mac_hosts,

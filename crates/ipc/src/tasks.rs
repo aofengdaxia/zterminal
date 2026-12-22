@@ -32,6 +32,42 @@ use zterminal_protocol::tasks::{CHUNK, MAX_UPLOAD, Reply, Request, Submission};
 const DEADLINE: Duration = Duration::from_secs(20);
 const STREAM_LIMIT: Duration = Duration::from_secs(600);
 
+/// Private, per-account exchange folders for the managed and desktop adapters.
+/// No user-supplied directory is accepted on either MCP channel.
+pub fn exchange_directory(home: &Path, upload: bool) -> io::Result<PathBuf> {
+    if !home.is_absolute() {
+        return Err(io::ErrorKind::InvalidInput.into());
+    }
+    #[cfg(windows)]
+    let folder = |name: &str| -> io::Result<PathBuf> {
+        let dir = disk::checked(home)?.join(name);
+        security::create_private(&dir, false)?;
+        Ok(dir)
+    };
+    #[cfg(unix)]
+    let folder = |name: &str| -> io::Result<PathBuf> {
+        use std::os::unix::fs::{DirBuilderExt, MetadataExt};
+        let uid = rustix::process::geteuid().as_raw();
+        let meta = home.symlink_metadata()?;
+        if !meta.is_dir() || meta.uid() != uid || meta.mode() & 0o022 != 0 {
+            return Err(io::ErrorKind::PermissionDenied.into());
+        }
+        let dir = home.join(name);
+        match std::fs::DirBuilder::new().mode(0o700).create(&dir) {
+            Ok(()) => (),
+            Err(e) if e.kind() == io::ErrorKind::AlreadyExists => (),
+            Err(e) => return Err(e),
+        }
+        let meta = dir.symlink_metadata()?;
+        if !meta.is_dir() || meta.uid() != uid || meta.mode() & 0o077 != 0 {
+            return Err(io::ErrorKind::PermissionDenied.into());
+        }
+        Ok(dir)
+    };
+
+    folder(if upload { "zt-out" } else { "zt-in" })
+}
+
 /// The caller must use this same handle for all reads.
 pub fn local_file(path: &Path) -> io::Result<(File, usize)> {
     #[cfg(windows)]
@@ -220,41 +256,15 @@ impl Client {
         {
             return Err(io::ErrorKind::InvalidInput.into());
         }
-        #[cfg(windows)]
-        let folder = |name: &str| -> io::Result<PathBuf> {
-            let dir = disk::checked(home)?.join(name);
-            security::create_private(&dir, false)?;
-            Ok(dir)
-        };
-        #[cfg(unix)]
-        let folder = |name: &str| -> io::Result<PathBuf> {
-            use std::os::unix::fs::{DirBuilderExt, MetadataExt};
-            let uid = rustix::process::geteuid().as_raw();
-            let meta = home.symlink_metadata()?;
-            if !meta.is_dir() || meta.uid() != uid || meta.mode() & 0o022 != 0 {
-                return Err(io::ErrorKind::PermissionDenied.into());
-            }
-            let dir = home.join(name);
-            match std::fs::DirBuilder::new().mode(0o700).create(&dir) {
-                Ok(()) => (),
-                Err(e) if e.kind() == io::ErrorKind::AlreadyExists => (),
-                Err(e) => return Err(e),
-            }
-            let meta = dir.symlink_metadata()?;
-            if !meta.is_dir() || meta.uid() != uid || meta.mode() & 0o077 != 0 {
-                return Err(io::ErrorKind::PermissionDenied.into());
-            }
-            Ok(dir)
-        };
         if mode != "download" {
-            self.directory = Some(folder("zt-out")?);
+            self.directory = Some(exchange_directory(home, true)?);
             #[cfg(unix)]
             {
                 self.private_upload = true;
             }
         }
         if mode != "upload" {
-            self.downloads = Some(folder("zt-in")?);
+            self.downloads = Some(exchange_directory(home, false)?);
         }
         Ok(())
     }
