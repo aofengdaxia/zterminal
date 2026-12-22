@@ -55,6 +55,18 @@ try {
     Get-Location | Out-Null
     prompt
     Assert-Status 0
+    # Finish with a successful native command. Actions propagates LASTEXITCODE
+    # from this session, including any deliberate failure used by the test.
+    Start-TestLine
+    if ($windows) {
+        & $env:ComSpec /d /c exit /b 0
+        prompt
+    } else {
+        /bin/sh -c 'exit 0'
+        prompt
+    }
+    Assert-Status 0
+    if ($LASTEXITCODE -ne 0) { throw 'The native success status did not reach the caller' }
 } finally {
     [Console]::SetOut($original)
     # The PowerShell host can still hold a reference until process exit.

@@ -25,7 +25,9 @@ def common_binaries(target, name, path):
     lipo = os.environ.get("LIPO", "lipo")
     slices = [target / f"{arch}-apple-darwin/release" / name for arch in ARCHES]
     subprocess.run([lipo, "-create", *slices, "-output", path], check=True)
-    subprocess.run([lipo, "-verify_arch", "arm64", "x86_64", path], check=True)
+    # Both Apple and LLVM lipo accept the input first. LLVM otherwise
+    # treats the filename as part of the variable-length architecture list.
+    subprocess.run([lipo, path, "-verify_arch", "arm64", "x86_64"], check=True)
     path.chmod(0o755)
 
 
