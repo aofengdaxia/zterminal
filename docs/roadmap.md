@@ -57,7 +57,7 @@ Python、Java 部署和 Docker 安装继续作为脚本与手册场景。首个�
 | 1. 验证调用方 | `crates/ipc`、`apps/daemon` | 后台从可信通道取得调用身份，策略层能接收该身份。伪造请求字段、冒用客户端名和未识别调用均不能取得权限 |
 | 2. 定义只读列表 | `crates/protocol`、`crates/core` | 按调用身份筛选稳定主机 ID、别名、环境和获准动作。默认拒绝。测试改名、改绑登录账号、撤权和空列表。结果与审计均不含凭据、凭据引用或签名接口 |
 | 3. 验证无头调用 | `apps/cli`、`apps/mcp`、`tests/status.test.mjs` | `zterminal hosts list --json` 和 `zterminal_list_hosts` 在同一身份下取得一致的结构化结果。区分后台离线、身份被拒和成功但列表为空。关闭客户端后后台仍可用 |
-| 4. 接入桌面 | `apps/desktop/src-tauri`、`src/service.ts`、`src/preview/Workspace.tsx` | 在 Linux 的「齿轮 → 设置 → 助手可访问的主机」中查看当前权限，后台断开时明确显示不可用，清除过期列表。单文件 HTML 继续独立演示，示例主机不会混入真实列表 |
+| 4. 接入桌面 | `apps/desktop/src-tauri`、`src/service.ts`、`src/preview/Workspace.tsx` | 在 Linux 的「齿轮 → 设置 → 受管助手可访问的主机」中查看当前权限，后台断开时明确显示不可用，清除过期列表。单文件 HTML 继续独立演示，示例主机不会混入真实列表 |
 
 ### 本轮验证记录
 

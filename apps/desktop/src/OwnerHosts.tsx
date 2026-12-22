@@ -178,7 +178,7 @@ function HostList({ files, openShell, openFiles, personal, choose }: Props & {
           <button aria-pressed={!personal} onClick={() => choose(false)}>受管主机</button>
         </nav>
         <p className="host-source-note">{personal
-          ? "个人连接 · 凭据加密保存在本机，供终端、文件传送和数据库隧道使用。只有在「设置 → MCP 接入」明确开放后，助手才能使用。"
+          ? "个人连接 · 凭据加密保存在本机。确认 SSH 指纹后，已接入个人模式的 IDE 可自动使用该主机。"
           : "受管连接 · 在「助手授权」中查看允许的操作、到期时间，或撤销权限。"}</p>
       </>}
       {draft && p ? (
@@ -261,7 +261,7 @@ function HostList({ files, openShell, openFiles, personal, choose }: Props & {
           {personal && <p className="host-security" data-open={securityOpen}>
             同一系统账号下的程序可能访问本机凭据文件。需要隔离助手时，请使用独立系统账号和受管授权。
           </p>}
-          {personal && old && <p>保存修改后，原来的 MCP 访问权限会失效。请到「设置 → MCP 接入」重新勾选这台主机。</p>}
+          {personal && old && <p>保存后，IDE 下次列出主机时会读取已确认指纹的新配置，无需重新登记。</p>}
           {!personal && old && <p>验证成功后将断开旧终端、替换原配置并撤销这台主机的助手授权。</p>}
           <div className="host-footer">
             {busy && <p role="status">{busy}</p>}

@@ -51,7 +51,7 @@ def copy(source, dest):
     dest.chmod(0o644)
 
 
-def package_client(args, folder, label):
+def package_client(args, folder, label, build):
     client = folder / "client"
     bin_dir = client / "bin"
     bin_dir.mkdir(parents=True)
@@ -62,7 +62,7 @@ def package_client(args, folder, label):
                      for f in sorted(bin_dir.iterdir()))
     (client / "BIN-SHA256SUMS").write_text(checks, encoding="ascii")
     (client / "docs").mkdir()
-    for name in ["headless-quickstart", "headless-tasks", "paired-executor", "build22", "build25", "build36"]:
+    for name in ["headless-quickstart", "headless-tasks", "paired-executor", "build22", "build25", f"build{build}"]:
         body = (ROOT / f"docs/{name}.md").read_text(encoding="utf-8")
         body = body.replace("[界面测试](../apps/desktop/lab/discovery.test.mjs)",
                             "界面测试（仓库 `apps/desktop/lab/discovery.test.mjs`）")
@@ -159,7 +159,7 @@ def main():
     with tempfile.TemporaryDirectory(dir=args.output) as tmp:
         archives = [package_desktop(args, Path(tmp), label, cfg, build[1])]
         if args.extras:
-            archives.append(package_client(args, Path(tmp), label))
+            archives.append(package_client(args, Path(tmp), label, build[1]))
         for path in archives:
             path.replace(args.output / path.name)
             print(f"{path.name} verified")

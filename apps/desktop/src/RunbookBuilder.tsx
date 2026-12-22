@@ -112,7 +112,7 @@ function Builder({host, files, now, draft, save}: Editor & {host: Target; files:
         text={JSON.stringify(cli ? manual : {mode:"preview",manual}, null, 2)}/>}
       {valid && review && <p>需要逐次审批。预览后，{cli
         ? <>用同一份 JSON 执行 <code>zterminal runbook request --plan-id &lt;plan_id&gt; --json</code></>
-        : <>提交相同的 manual、plan_id 和 <code>mode=request</code></>}。在执行机「主机授权」批准后，重新预览，确认 review 为 approved 再运行。</p>}
+        : <>提交相同的 manual、plan_id 和 <code>mode=request</code></>}。在执行机「受管主机授权」批准后，重新预览，确认 review 为 approved 再运行。</p>}
       {valid && <p>{cli ? <>用标准输入传给 <code>zterminal runbook preview --json</code>。核对后执行 <code>zterminal runbook run --plan-id &lt;plan_id&gt; --json</code>，传入同一份手册。</> :
         <>把参数交给助手调用 <code>zterminal_runbook</code>。核对计划{review ? "并获批后" : "后"}把 mode 改为 run，并补上返回的 plan_id。</>}
         {" "}断线后按原参数重新预览，继续同一次运行时保留编号。重新执行整份手册才需要新编号。</p>}

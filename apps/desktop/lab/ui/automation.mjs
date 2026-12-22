@@ -81,7 +81,7 @@ test("MCP paired mode requires a matching assistant and never falls back after a
 test("paired executor settings test native trust, lifecycle, scoped visibility and MCP configuration", async t=>{
   const page=await pairingPage(t,"Macintosh");
   const button=name=>page.getByRole("button",{name,exact:true});
-  assert.equal(await button("主机授权").count(),0);
+  assert.equal(await button("受管主机授权").count(),0);
   await button("执行机与助手").click();
   await page.getByText("配对 Linux 执行机",{exact:true}).waitFor();
   const platform = page.getByLabel("执行机系统");
@@ -162,7 +162,8 @@ test("paired executor settings test native trust, lifecycle, scoped visibility a
 test("paired executor Linux settings open the existing native authorization flow",async t=>{
   const page=await pairingPage(t,"Linux");
   const button=name=>page.getByRole("button",{name,exact:true});
-  await button("主机授权").click();
+  await button("受管主机授权").click();
+  await page.getByText(/个人主机请到「MCP 接入」登记 IDE，无需在此授权/).waitFor();
   await page.getByRole("button",{name:/订单测试机.*管理授权/}).click();
   await button("新建授权").click();
   await page.getByLabel("助手账号").selectOption("12003");
@@ -175,7 +176,7 @@ test("paired executor Linux settings open the existing native authorization flow
   await button("返回").click();
   await page.getByRole("button",{name:/订单测试机.*管理授权/}).waitFor();
   await button("模型与终端").click();
-  await button("助手可访问的主机").waitFor();
+  await button("受管助手可访问的主机").waitFor();
 });
 
 test("real manuals collect opt-in AI and manual successes, review versions, stage without Enter and stop on failure", async t=>{

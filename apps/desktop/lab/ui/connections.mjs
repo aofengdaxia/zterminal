@@ -130,7 +130,7 @@ test(
     await visit(page);
     await page.getByTitle("工作区菜单").click();
     await page.getByRole("button", { name: "设置", exact: true }).click();
-    await page.getByRole("button", { name: "助手可访问的主机" }).click();
+    await page.getByRole("button", { name: "受管助手可访问的主机" }).click();
     const dialog = page.locator(".access-preferences");
     const visible = (text) => dialog.getByText(text, { exact: true }).waitFor();
     const refresh = () => dialog.getByTitle("刷新授权").click();
@@ -139,9 +139,9 @@ test(
     assert.match(await dialog.innerText(), /config-check/);
     assert.doesNotMatch(await dialog.innerText(), /logs-test|orders\.invalid|deploy|本地环境/);
     assert.equal(await dialog.locator(".host-row").count(), 0);
-    await dialog.getByRole("button", { name: "助手可访问的主机" }).click();
+    await dialog.getByRole("button", { name: "受管助手可访问的主机" }).click();
     assert.doesNotMatch(await dialog.innerText(), /orders-test/);
-    await dialog.getByRole("button", { name: "助手可访问的主机" }).click();
+    await dialog.getByRole("button", { name: "受管助手可访问的主机" }).click();
     await visible("orders-test");
     await lab.grant("uploader", orders.id, [check]);
     await refresh();
@@ -744,6 +744,8 @@ test("Mac SSH and SFTP share named hosts, opaque targets and native credentials"
   await plus();
   await button("编辑").click();
   await dialog.getByLabel("主机名称").fill("杭州测试机");
+  await dialog.getByText(/下次列出主机.*无需重新登记/).waitFor();
+  assert.doesNotMatch(await dialog.innerText(), /重新勾选|MCP 访问权限会失效/);
   assert.ok(await dialog.getByRole("checkbox").isChecked());
   await dialog.getByLabel("服务器地址").fill("192.0.2.45");
   assert.equal(await dialog.getByRole("checkbox").count(), 0);

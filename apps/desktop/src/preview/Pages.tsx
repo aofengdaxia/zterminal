@@ -45,7 +45,7 @@ export function Preferences({
         <button aria-pressed={section==="general"} onClick={()=>switchTo("general")}>模型与终端</button>
         <button aria-pressed={section==="mcp"} onClick={()=>switchTo("mcp")}>MCP 接入</button>
         <button aria-pressed={section==="executor"} onClick={()=>switchTo("executor")}>执行机与助手</button>
-        {ownerSupported() && <button aria-pressed={section==="permissions"} onClick={()=>switchTo("permissions")}>主机授权</button>}
+        {ownerSupported() && <button aria-pressed={section==="permissions"} onClick={()=>switchTo("permissions")}>受管主机授权</button>}
       </nav>}
       {paired && <Suspense fallback={<p role="status">正在打开设置…</p>}>
         {section==="mcp" && <McpSettings/>}
@@ -79,7 +79,7 @@ export function Preferences({
       </div>
       {ownerSupported() && <section className="access-preferences">
         <button className="secondary" aria-expanded={expanded} onClick={() => expand(!expanded)}>
-          <Server />助手可访问的主机
+          <Server />受管助手可访问的主机
         </button>
         {expanded && <AuthorizedHosts />}
       </section>}
@@ -122,15 +122,15 @@ export function Help() {
           <h3>连接远程主机</h3>
           <p>从「＋ → 远程主机」或「＋ → 文件传送」新建主机。填写地址、端口和用户名，名称留空时使用地址。在系统窗口输入密码或选择私钥。使用 SSH 用户证书时，先选择私钥，再选择对应的 OpenSSH 证书。</p>
           <p>个人主机供终端、文件传送和数据库隧道共用。登录信息和模型密钥在应用数据目录中加密保存。请保护整个目录，能读取其中密钥和数据的程序也能解密凭据。</p>
-          {ownerSupported() && <p>要向助手开放主机，请先在「本机自检」核对独立认证服务，选择「受管主机」添加主机、单独授权。受管传输使用系统文件选择器，下载需提供可信 SHA-256，可在「任务记录 → 后台任务」续传或领取。</p>}
+          {ownerSupported() && <p>个人主机只需在「设置 → MCP 接入」登记 IDE 一次。若要为独立助手账号限制操作范围，可在「本机自检」核对独立认证服务，选择「受管主机」添加主机并授权。受管传输使用系统文件选择器，下载需提供可信 SHA-256，可在「任务记录 → 后台任务」续传或领取。</p>}
             <p>初次连接会询问是否信任服务器。指纹是服务器的身份标识，可以向管理员确认。
               以后会自动检查，身份变化时将停止登录。</p>
             <h3>操作手册</h3>
             <p>开启本次历史后，从时钟点「整理为手册」。成功采纳的 AI 建议会按会话预选，也可补选手动命令和已完成任务。手册独立加密保存在本机，清空历史不会删除已保存的手册。</p>
             <p>从「齿轮 → 操作手册」搜索，例如「按上次的方法巡检磁盘」。选择开启历史的同类终端，核对参数和目标后逐步填入，回车才执行。文件和后台任务须另行操作并确认。</p>
             <h3>MCP 接入与执行机</h3>
-            <p>桌面版已内置 MCP，无需另装 CLI。在「设置 → MCP 接入」核对本机 IDE、已验证指纹的个人主机和权限，点击「一键登记」，确认后重载 IDE。关闭 zterminal 窗口后仍可按需连接。登录凭据留在 zterminal。</p>
-            <p>「高级接入」中的 Linux 和 Windows 本机受管模式可由独立助手账号连接本机认证服务。在「设置 → 本机自检」查看账号和启动步骤。维护者在「设置 → 主机授权」逐项设置命令、目录、文件与有效期。</p>
+            <p>桌面版已内置 MCP，无需另装 CLI。在「设置 → MCP 接入」核对本机 IDE，点击「一键登记」，确认后重载 IDE。现有和新增的个人主机确认 SSH 指纹后，IDE 可直接执行命令、上传和下载。关闭 zterminal 窗口后仍可按需连接。登录凭据留在 zterminal。</p>
+            <p>「高级接入」中的 Linux 和 Windows 本机受管模式可由独立助手账号连接本机认证服务。在「设置 → 本机自检」查看账号和启动步骤。维护者在「设置 → 受管主机授权」逐项设置命令、目录、文件与有效期。</p>
             <p>需要跨机操作时，用桌面账号在「设置 → 执行机与助手」配对 Linux 或 Windows 执行机。安装受限公钥、测试连接并启动代理后，复制 MCP 接入码。在独立助手账号的「MCP 接入 → 高级接入」里选择「已配对执行机」并粘贴接入码。执行机维护者需要给接收账号授权。</p>
             <p>无界面时，维护者可运行 <code>zterminald --maintain --help</code> 查看受管主机录入与审批方式。助手运行 <code>zterminal doctor --json</code> 核对可用权限。选择「逐次审批」后，须先提交计划，经维护者核对并批准，再执行原计划。</p>
             <p>关闭桌面不影响已经启动的代理。停止代理后，已受理的任务仍在执行机运行。电脑重启后需要重新启动代理。</p>

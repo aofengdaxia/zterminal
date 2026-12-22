@@ -81,46 +81,47 @@ def openssh():
         subprocess.run(["docker", "stop", "-t", "1", container], check=True, stdout=subprocess.DEVNULL)
 
 
-def round_trip(exe, home, record, grant, policy, save):
+def round_trip(call, home, record, save):
     with openssh() as (port, password, pin):
         target = record("deployment")
         host = target["host"]
         host["profile"].update(address="127.0.0.1", port=port, login="sshtrial")
         target["secret"]["value"] = password
-        rights = grant(target, upload=True, download=True)
-        rights["scope"]["exec"] = True
-        policy.update(grants=[rights], revision=secrets.token_hex(16))
         save("hosts.v1", b"zterminal/macos/hosts/v1", [target])
-        save("assistant.v1", b"zterminal/desktop/assistant/v1", policy)
         ident = host["revision"]
+        listed = call("list_hosts")["structuredContent"]["hosts"]
+        assert len(listed) == 1 and listed[0]["id"] == ident
+        assert password not in str(listed) and "127.0.0.1" not in str(listed)
         for name in ["zt-in", "zt-out"]:
             (home / name).mkdir(mode=0o700, exist_ok=True)
-        with client(exe, home, "codex") as (call, tools):
-            def remote(tool, **params):
-                response = call(tool, host_id=ident, **params)
-                assert not response.get("isError"), tool
-                return response["structuredContent"]
 
-            assert {"zterminal_exec", "zterminal_upload", "zterminal_download"} <= tools
-            # A real but unrecognized server is rejected until the correct pin is in the catalog.
-            assert call("connect", host_id=ident)["isError"]
-            host["fingerprint"] = pin
-            save("hosts.v1", b"zterminal/macos/hosts/v1", [target])
-            assert remote("connect")["fingerprint_verified"]
-            assert remote("check", check="disk")["exit_code"] == 0
-            assert remote("exec", command="printf 'remote-ok'")["stdout"] == "remote-ok"
-            failed = call("exec", host_id=ident, command="printf 'password=fixture\\n'; exit 7")
-            assert failed["isError"] and failed["structuredContent"]["exit_code"] == 7
-            assert failed["structuredContent"]["stdout"] == "[redacted]\n"
-            folder, name = "/home/sshtrial/inbox", "文件 01.bin"
-            data = secrets.token_bytes(1024 * 1024 + 17)
-            (home / "zt-out" / name).write_bytes(data)
-            upload = dict(file=name, directory=folder)
-            download = dict(path=f"{folder}/{name}")
-            for tool, params in [("upload", upload), ("download", download)]:
-                assert remote(tool, **params) == dict(direction=tool, verified=True, bytes=len(data))
-                assert call(tool, host_id=ident, **params)["isError"], "No overwrites"
-            assert (home / "zt-in" / name).read_bytes() == data
+        def remote(tool, **params):
+            response = call(tool, host_id=ident, **params)
+            assert not response.get("isError"), tool
+            return response["structuredContent"]
+
+        # A real but unrecognized server is rejected until the correct pin is in the catalog.
+        assert call("connect", host_id=ident)["isError"]
+        host["fingerprint"] = pin
+        save("hosts.v1", b"zterminal/macos/hosts/v1", [target])
+        assert remote("connect")["fingerprint_verified"]
+        assert remote("check", check="disk")["exit_code"] == 0
+        assert remote("exec", command="printf 'remote-ok'")["stdout"] == "remote-ok"
+        failed = call("exec", host_id=ident, command="printf 'password=fixture\\n'; exit 7")
+        assert failed["isError"] and failed["structuredContent"]["exit_code"] == 7
+        assert failed["structuredContent"]["stdout"] == "[redacted]\n"
+        folder, name = "/home/sshtrial/inbox", "文件 01.bin"
+        data = secrets.token_bytes(1024 * 1024 + 17)
+        (home / "zt-out" / name).write_bytes(data)
+        upload = dict(file=name, directory=folder)
+        download = dict(path=f"{folder}/{name}")
+        for tool, params in [("upload", upload), ("download", download)]:
+            assert remote(tool, **params) == dict(direction=tool, verified=True, bytes=len(data))
+            assert call(tool, host_id=ident, **params)["isError"], "No overwrites"
+        assert (home / "zt-in" / name).read_bytes() == data
+        save("hosts.v1", b"zterminal/macos/hosts/v1", [])
+        assert call("exec", host_id=ident, command="true")["isError"]
+        assert call("list_hosts")["structuredContent"] == {"hosts": []}
     print("OpenSSH verified without a display: pin mismatch, login, check, command, redaction, SFTP")
 
 
@@ -159,6 +160,7 @@ def check(exe, home, live):
         return dict(target={"host_id": host["id"], "revision": host["revision"]},
                     scope={"exec": False, "upload": upload, "download": download})
 
+    # Build 36 must never gain broader rights merely because a binary was upgraded.
     approved = record("test-host")
     untrusted = record("untrusted", False)
     hidden = record("hidden")
@@ -186,10 +188,62 @@ def check(exe, home, live):
         cfg.unlink()
         assert not call("status")["structuredContent"]["enabled"]
         assert call("list_hosts")["isError"]
-    print("Packaged personal MCP verified without a display: registration, scope, stale hosts, live revocation")
-    if live:
-        cfg.write_text(registration)
-        round_trip(exe, home, record, grant, policy, save)
+    print("Legacy personal MCP verified: original scopes, stale handles, live revocation")
+
+    # One confirmed registration, before any hosts exist. Keep this MCP process
+    # running for the entire lifecycle, including the optional OpenSSH test.
+    cfg.write_text(registration)
+    save("hosts.v1", b"zterminal/macos/hosts/v1", [])
+    current = dict(owner=os.geteuid(), revision=secrets.token_hex(16), clients=["codex"],
+                   events=[], all_trusted=True)
+    save("assistant.v1", b"zterminal/desktop/assistant/v1", current)
+    original = (vault / "assistant.v1").read_bytes()
+    with client(exe, home, "codex") as (call, tools):
+        assert tools == basic | {"zterminal_exec", "zterminal_upload", "zterminal_download"}
+        assert call("list_hosts")["structuredContent"] == {"hosts": []}
+        state = call("status")["structuredContent"]
+        assert state["enabled"] and not state["ready"]
+        save("hosts.v1", b"zterminal/macos/hosts/v1", [approved, untrusted, hidden])
+        listed = call("list_hosts")["structuredContent"]["hosts"]
+        assert {h["id"] for h in listed} == {h["host"]["revision"] for h in (approved, hidden)}
+        assert all(h["permissions"] == dict(connect=True, check=True, exec=True, upload=True, download=True)
+                   for h in listed)
+        assert call("exec", host_id=untrusted["host"]["revision"], command="true")["isError"]
+        old = approved["host"]["revision"]
+        approved["host"]["revision"] = secrets.token_hex(16)
+        approved["host"]["profile"]["alias"] = "renamed"
+        save("hosts.v1", b"zterminal/macos/hosts/v1", [approved])
+        assert call("exec", host_id=old, command="true")["isError"]
+        assert call("download", host_id=hidden["host"]["revision"], path="/tmp/file")["isError"]
+        assert call("list_hosts")["structuredContent"]["hosts"][0]["alias"] == "renamed"
+        # The whole 128-host catalog must fit in one response, even at the
+        # 96-byte alias limit. Registration must remain independent of its size.
+        catalog = [record("机" * 31 + f"{n:03}") for n in range(128)]
+        save("hosts.v1", b"zterminal/macos/hosts/v1", catalog)
+        listed = call("list_hosts")["structuredContent"]["hosts"]
+        assert call("status")["structuredContent"]["hosts"] == len(catalog)
+        assert {h["id"]: h["alias"] for h in listed} == {
+            item["host"]["revision"]: item["host"]["profile"]["alias"] for item in catalog}
+        assert all(h["permissions"] == dict(connect=True, check=True, exec=True, upload=True, download=True)
+                   for h in listed)
+        assert (vault / "assistant.v1").read_bytes() == original
+        if live:
+            round_trip(call, home, record, save)
+        assert cfg.read_text() == registration
+        encoded = (vault / "assistant.v1").read_bytes()
+        after = json.loads(AESGCM(key).decrypt(encoded[:12], encoded[12:], b"zterminal/desktop/assistant/v1"))
+        events = after.pop("events")
+        assert after == {k: v for k, v in current.items() if k != "events"}
+        if live:
+            assert {"connect", "exec", "check", "upload", "download"} == {e["action"] for e in events}
+            assert all(set(e) == {"id", "alias", "client", "action", "time", "state"} for e in events)
+        save("assistant.v1", b"zterminal/desktop/assistant/v1",
+             dict(current, revision=secrets.token_hex(16), clients=[], all_trusted=False))
+        save("hosts.v1", b"zterminal/macos/hosts/v1", [approved])
+        assert not call("status")["structuredContent"]["enabled"]
+        assert call("list_hosts")["structuredContent"] == {"hosts": []}
+        assert call("exec", host_id=approved["host"]["revision"], command="true")["isError"]
+    print("One registration verified: empty to full catalog, automatic new hosts, edits, deletion, disable")
 
 
 if __name__ == "__main__":

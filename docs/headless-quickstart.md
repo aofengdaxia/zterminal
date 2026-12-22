@@ -1,6 +1,6 @@
 # 从空环境到第一次受管任务
 
-**只想在本机用 Codex 或 Claude Code 连接已经保存的主机？** 打开桌面版「设置 → MCP 接入」，按[个人接入指南](build36.md)完成登记。无需另装 CLI 或继续下面的独立账号步骤。
+**只想在本机用 Codex 或 Claude Code 连接已经保存的主机？** 打开桌面版「设置 → MCP 接入」，按[个人接入指南](build37.md)登记 IDE 一次。以后添加个人主机并确认 SSH 指纹即可使用。无需另装 CLI 或继续下面的独立账号步骤。
 
 以下步骤适用于 Linux x86_64 与 Windows x64 执行机。可以只用后台程序、维护者自己的终端和 CLI。配置好以后，助手通过 MCP 或 CLI 工作，桌面客户端可以关闭，机器要保持唤醒。把笔记本合盖后若系统进入睡眠，请把执行机放到常在线主机。
 
@@ -91,7 +91,7 @@ zterminal access grant-check --host HOST_ID --if-revision REVISION \
 zterminal.exe access grant-check --host HOST_ID --if-revision REVISION --assistant-sid $env:ZTERMINAL_ASSISTANT_SID --scope disk --program /usr/bin/df --cwd / --arg=-h --arg=/ --ttl 3600 --timeout 30 --json
 ```
 
-也可在桌面「设置 → 主机授权」选择受管主机。程序、参数列表与工作目录都由维护者固定。每个参数单独填写，最多 16 个、合计 1024 字节，不能包含秘密或 Shell 操作符。命令运行在已授权目标的独立 SSH 通道。允许任意脚本解释器、执行可被助手改写的文件或选择不可信工作目录都会扩大权限。应选由维护者控制的固定程序和目录。
+也可在桌面「设置 → 受管主机授权」选择受管主机。程序、参数列表与工作目录都由维护者固定。每个参数单独填写，最多 16 个、合计 1024 字节，不能包含秘密或 Shell 操作符。命令运行在已授权目标的独立 SSH 通道。允许任意脚本解释器、执行可被助手改写的文件或选择不可信工作目录都会扩大权限。应选由维护者控制的固定程序和目录。
 
 ## 4. 在助手账号自检和试跑
 
@@ -155,7 +155,7 @@ ZTERMINAL_TASK_UID = "12001"
 | --- | --- | --- |
 | 助手只读预览 | `zterminal runbook preview --json < manual.json` | `zterminal_runbook`，`mode=preview`，将同一个 JSON 对象传给 `manual` |
 | 如需审批，助手提交请求 | `zterminal runbook request --plan-id PLAN_ID --json < manual.json` | `mode=request`，附 `manual` 和预览返回的 `plan_id` |
-| 维护者核对、决定 | `zterminal access reviews --json`，再在独立控制台执行 `zterminald --maintain review REVIEW_ID --json` | 助手没有授权工具。维护者还可用「主机授权」查看原生核对窗口 |
+| 维护者核对、决定 | `zterminal access reviews --json`，再在独立控制台执行 `zterminald --maintain review REVIEW_ID --json` | 助手没有授权工具。维护者还可用「受管主机授权」查看原生核对窗口 |
 | 助手重新预览后执行 | `zterminal runbook run --plan-id PLAN_ID --wait-seconds 60 --json < manual.json` | `mode=run`，提交原 `manual` 与 `plan_id` |
 | 断线恢复 | 用原 JSON 重新预览，核对步骤、回执和 `next` | 用原 `run_id` 和相同参数重新预览 |
 

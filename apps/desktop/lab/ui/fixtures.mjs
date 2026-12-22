@@ -551,16 +551,12 @@ export async function pairingPage(t, platform) {
         const r=args.request;
         (window.personalRequests??=[]).push(r);
         const report=window.personal??={
-          revision:"", enabled:[], installed:true, events:[],
+          revision:"", enabled:[], installed:true, legacy:false, events:[],
           clients:[
             {id:"codex",name:"Codex",state:"available"},
             {id:"claude",name:"Claude Code",state:"upgrade"},
             {id:"vscode",name:"VS Code",state:"conflict"},
             {id:"gemini",name:"Gemini CLI",state:"missing"},
-          ],
-          hosts:[
-            {host_id:"example",revision:"v1",trusted:true,alias:"测试机",scope:null},
-            {host_id:"other",revision:"v2",trusted:false,alias:"待确认",scope:null},
           ],
         };
         report.installed=!window.noHelper;
@@ -577,15 +573,13 @@ export async function pairingPage(t, platform) {
             report.results.push({id,state:c.state==="registered"?"registered":"added"});
             c.state="registered";
           }
-          for(const h of report.hosts){
-            h.scope=r.grants.find(g=>g.target.host_id===h.host_id)?.scope??null;
-          }
+          report.legacy=false;
         }else if(r.action==="remove"){
           report.enabled=report.enabled.filter(id=>id!==r.client);
           report.clients.find(c=>c.id===r.client).state="available";
           report.results.push({id:r.client,state:"removed"});
         }else if(r.action==="disable")report.enabled=[];
-        if(!report.enabled.length)for(const h of report.hosts)h.scope=null;
+        if(!report.enabled.length)report.legacy=false;
         report.revision+="x";
         return structuredClone(report);
       }

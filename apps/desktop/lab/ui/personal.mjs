@@ -11,79 +11,91 @@ async function open(t, platform) {
   return {page,button,check,latest:()=>page.evaluate(()=>window.personalRequests.at(-1))};
 }
 
-test("personal MCP offers one default registration and only trusted hosts with basic checks",async t=>{
+test("personal MCP registers just the selected IDEs without a host list or permission fields",async t=>{
   const {page,button,check,latest} = await open(t,"Macintosh");
   assert.deepEqual(await latest(),{action:"scan"});
   assert.equal(await check("全选可用客户端").isChecked(),true);
   assert.equal(await check("Claude Code").isChecked(),true);
   assert.equal(await check("VS Code").count(),0);
   assert.equal(await check("Gemini CLI").count(),0);
-  assert.equal(await check("待确认").isDisabled(),true);
-  assert.equal(await check("测试机").isChecked(),true);
-  for(const op of ["远程命令","上传","下载"])assert.equal(await check("测试机 "+op).isChecked(),false);
+  assert.equal(await page.locator(".personal-panel input[type=checkbox]").count(),3);
+  await page.getByText("现有和新增的个人主机自动可用").waitFor();
+  await page.getByText(/执行命令、上传和下载/).waitFor();
   if(process.env.ZT_SCREEN_DIR){
     await page.setViewportSize({width:1100,height:800});
     await page.screenshot({path:process.env.ZT_SCREEN_DIR+"/personal.png"});
   }
   await button("一键登记").click();
   await page.getByText(/已启用 Codex、Claude Code/).waitFor();
-  assert.deepEqual(await latest(),{action:"install",clients:["codex","claude"],revision:"",
-    grants:[{target:{host_id:"example",revision:"v1"},scope:{exec:false,upload:false,download:false}}]});
+  assert.deepEqual(await latest(),{action:"install",clients:["codex","claude"],revision:""});
   assert.equal(await button("已登记").isDisabled(),true);
   await button("移除 Claude Code").click();
   await page.getByText(/已移除 Claude Code/).waitFor();
   assert.equal(await check("Claude Code").isChecked(),false);
-  await check("测试机 远程命令").check();
-  await check("测试机 上传").check();
-  await page.getByText(/完整命令权限/).waitFor();
-  await button("保存并启用").click();
-  await page.getByText(/已启用 Codex。/).waitFor();
-  assert.deepEqual(await latest(),{action:"install",clients:["codex"],revision:"xx",
-    grants:[{target:{host_id:"example",revision:"v1"},scope:{exec:true,upload:true,download:false}}]});
   await button("停止全部访问").click();
   await page.getByText(/已停止所有个人主机访问/).waitFor();
   await button("重新检测").click();
-  assert.equal(await check("测试机").isChecked(),false);
   assert.equal(await check("Codex").isChecked(),false);
-  assert.equal(await check("测试机 远程命令").isDisabled(),true);
+  await check("Codex").check();
+  await button("保存并启用").click();
+  await page.getByText(/已启用 Codex。/).waitFor();
+  assert.deepEqual(await latest(),{action:"install",clients:["codex"],revision:"xxx"});
+  await page.getByText("文件存放位置与访问范围").click();
+  await page.getByText(/不会覆盖同名文件/).waitFor();
   assert.deepEqual(await page.evaluate(()=>window.requests),[]);
 });
 
-test("personal MCP preserves IDE deselections and drops stale grants across scans, cancellation and partial success",async t=>{
+test("personal MCP preserves IDE deselections across scans, cancellation and partial success",async t=>{
   const {page,button,check,latest} = await open(t,"Windows NT 10.0");
   await check("Claude Code").uncheck();
-  await check("测试机 下载").check();
   await page.evaluate(()=>{
-    window.personal.hosts[0].revision="changed";
-    window.personal.hosts[0].alias="sample.invalid";
-    window.personal.hosts[0].assistant_alias="主机-1234abcd";
-    window.personal.hosts.push({host_id:"new",revision:"v3",alias:"后来添加",trusted:true,scope:null});
+    window.personal.clients.push({id:"cursor",name:"Cursor",state:"available"});
     window.blocked=true;
   });
   await button("重新检测").click();
-  await check("后来添加").waitFor();
-  const renamed=page.getByRole("checkbox",{name:/^sample\.invalid\s*助手看到的名称为 主机-1234abcd$/});
-  await renamed.waitFor();
+  await check("Cursor").waitFor();
   assert.equal(await check("Claude Code").isChecked(),false);
-  assert.equal(await renamed.isChecked(),false);
-  assert.equal(await check("后来添加").isChecked(),false);
-  assert.equal(await check("sample.invalid 下载").isChecked(),false);
+  assert.equal(await check("Cursor").isChecked(),false);
   await button("一键登记").click();
   await page.getByText(/已取消，未修改配置/).waitFor();
-  assert.deepEqual(await latest(),{action:"install",revision:"",clients:["codex"],grants:[]});
+  assert.deepEqual(await latest(),{action:"install",revision:"",clients:["codex"]});
   await check("全选可用客户端").check();
   await page.evaluate(()=>{window.blocked=false;window.failed="claude";});
   await button("一键登记").click();
-  await page.getByText(/已启用 Codex。/).waitFor();
+  await page.getByText(/已启用 Codex、Cursor。/).waitFor();
   await page.getByText(/未确认登记 Claude Code/).waitFor();
   assert.equal(await check("Claude Code").isChecked(),false);
   await page.evaluate(()=>window.personal.revision="concurrent");
-  await renamed.check();
+  await check("Cursor").uncheck();
   await button("保存并启用").click();
-  await page.getByText(/主机或授权已变化/).waitFor();
+  await page.getByText(/登记状态已变化/).waitFor();
   await button("重新检测").click();
   await page.waitForFunction(()=>!document.querySelector('.personal-panel [role="alert"]'));
-  assert.equal(await renamed.isChecked(),false);
+  assert.equal(await check("Cursor").isChecked(),true);
+});
+
+test("personal MCP upgrades old scopes once without selecting or re-registering hosts",async t=>{
+  const {page,button,check,latest}=await open(t,"Macintosh");
+  await page.evaluate(()=>{
+    const p=window.personal;
+    p.legacy=true;
+    p.revision="build36";
+    p.enabled=["codex"];
+    p.clients[0].state="registered";
+    window.blocked=true;
+  });
+  await button("重新检测").click();
+  await page.getByText(/仍按旧版权限/).waitFor();
+  assert.equal(await check("Claude Code").isChecked(),false);
+  await button("升级登记").click();
+  await page.getByText(/已取消/).waitFor();
+  assert.ok(await button("升级登记").isEnabled());
+  await page.evaluate(()=>window.blocked=false);
+  await button("升级登记").click();
+  await page.getByText(/已启用 Codex。/).waitFor();
+  assert.deepEqual(await latest(),{action:"install",clients:["codex"],revision:"build36"});
+  assert.equal(await button("已登记").isDisabled(),true);
+  assert.equal(await button("升级登记").count(),0);
 });
 
 test("personal MCP still allows revocation without helper and shows recent operations in a narrow window",async t=>{
@@ -106,6 +118,6 @@ test("personal MCP still allows revocation without helper and shows recent opera
   await page.getByText(/已停止所有个人主机访问/).waitFor();
   await button("高级接入").click();
   await button("返回个人主机接入").click();
-  await check("测试机").waitFor();
-  assert.equal(await check("测试机").isChecked(),false);
+  await check("Codex").waitFor();
+  assert.equal(await check("Codex").isChecked(),false);
 });

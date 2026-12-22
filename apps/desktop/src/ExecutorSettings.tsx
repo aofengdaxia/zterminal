@@ -82,7 +82,7 @@ function UploadReview() {
   }
   return <details>
     <summary>核对跨机上传文件</summary>
-    <p>在本机选取已审核的文件，将字节数和 SHA-256 交给执行机维护者，在「主机授权 → 上传文件 → 核对异机文件摘要」中核对。计算摘要不会上传文件。</p>
+    <p>在本机选取已审核的文件，将字节数和 SHA-256 交给执行机维护者，在「受管主机授权 → 上传文件 → 核对异机文件摘要」中核对。计算摘要不会上传文件。</p>
     <button className="secondary" disabled={busy} onClick={()=>void choose()}>{busy?"正在计算…":"选择文件并计算摘要"}</button>
     {error && <p role="alert">{error}</p>}
     {file && <CopyBlock label={file.bytes+" 字节 · SHA-256"} text={file.sha256}/>}
@@ -156,7 +156,7 @@ function Profile({ pair, run, busy }: { pair: Pair; run: (op: Operation)=>void; 
           <strong>{host.alias}</strong> · {host.environment} <code>{host.id}</code>
           <div className="exec-tags">{host.permissions.map(p=><span key={p.action+p.scope}>{actionNames[p.action]} · {p.scope}</span>)}</div>
         </div>)}
-        <p>授权由执行机的维护者在「设置 → 主机授权」或命令行管理。权限变更后请重新测试。</p>
+        <p>授权由执行机的维护者在「设置 → 受管主机授权」或命令行管理。权限变更后请重新测试。</p>
       </div>}
     </section>
     <Configuration pair={pair}/>
@@ -304,11 +304,12 @@ export function LocalPermissions() {
     });
     return ()=>{active=false;};
   },[revision]);
-  return <section className="exec-panel" aria-label="本机主机授权">
+  return <section className="exec-panel" aria-label="本机受管主机授权">
     {selected?<div className="exec-card"><OwnerAccess hostId={selected} onBack={()=>{select("");refresh(n=>n+1);}}/></div>:
     <div className="exec-card">
-      <div className="exec-row"><h3><ShieldCheck/>选择目标主机</h3>
+      <div className="exec-row"><h3><ShieldCheck/>选择受管主机</h3>
         <button className="secondary" onClick={()=>refresh(n=>n+1)} aria-label="刷新目标主机"><RefreshCw/></button></div>
+      <p>个人主机请到「MCP 接入」登记 IDE，无需在此授权。</p>
       <p>{localShell() === "PowerShell" ? "为本机受管服务绑定的 Windows 助手账号逐项授权。" : "此处管理本机 Linux 认证服务的授权。跨机使用时，请授权给执行机上的 SSH 接收账号。"}</p>
       {error?<p role="alert">{error}</p>:!hosts?<p role="status">正在读取主机…</p>:
         hosts.length?hosts.map(h=><button key={h.id} className="exec-host" onClick={()=>select(h.id)}>

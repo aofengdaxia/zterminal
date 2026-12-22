@@ -156,6 +156,12 @@ impl Book {
     pub fn hosts(&self) -> Vec<Host> {
         self.records.iter().map(|r| r.host.clone()).collect()
     }
+    pub(super) fn host_by_revision(&self, revision: &str) -> Option<&Host> {
+        self.records
+            .iter()
+            .map(|r| &r.host)
+            .find(|h| h.revision == revision)
+    }
     pub fn record(&self, target: &Target) -> Result<&Record> {
         let record = self
             .records

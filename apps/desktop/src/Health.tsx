@@ -6,7 +6,7 @@ import { localShell, ownerSupported } from "./owner";
 const status: Record<string, [string, string]> = {
   ready: ["认证服务正常", "已核对本机身份，可以管理 SSH 主机。"],
   not_found: ["未发现认证服务安装", "在标准安装位置及桌面程序旁未找到 zterminald。若已安装到其他目录，核对桌面启动器的 ZTERMINAL_AUTH_UID。"],
-  unconfigured: ["尚未配置认证账号", "个人主机可直接在「MCP 接入」中开放。仅受管模式需要启动并绑定服务。"],
+  unconfigured: ["尚未配置认证账号", "个人模式只需在「MCP 接入」登记 IDE。仅受管模式需要启动并绑定服务。"],
   stopped: ["未连接到认证服务", "请由独立认证账号启动服务，并检查 UID 和网络命名空间。"],
   identity: ["账号配置或身份不匹配", "用 id -u 核对桌面与认证账号。两者须不同，且均不能为 root。"],
   rejected: ["认证服务提前断开", "请核对服务启动时指定的桌面 UID 及双方版本。"],
@@ -19,7 +19,7 @@ const status: Record<string, [string, string]> = {
 };
 const windowsStatus: Record<string, [string, string]> = {
   not_found: ["未发现认证服务安装", "请安装包含 zterminald.exe 的同版 Windows 程序。"],
-  unconfigured: ["尚未配置认证账号", "个人主机可直接在「MCP 接入」中开放。仅受管模式需要启动服务并绑定服务和助手的 SID。"],
+  unconfigured: ["尚未配置认证账号", "个人模式只需在「MCP 接入」登记 IDE。仅受管模式需要启动服务并绑定服务和助手的 SID。"],
   stopped: ["未连接到认证服务", "请核对服务已启动、服务 SID、助手 SID 和桌面账号。"],
   identity: ["账号配置或身份不匹配", "请在各账号运行 whoami /user 核对三个不同的 SID。"],
   rejected: ["认证服务提前断开", "请核对 --headless 指定的桌面账号、助手 SID 和程序版本。"],

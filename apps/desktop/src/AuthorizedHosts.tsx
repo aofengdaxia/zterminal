@@ -81,7 +81,7 @@ export function AuthorizedHosts() {
           ))
         )}
       </div>
-      <p className="discovery-note">这里只显示当前助手身份可用的权限。要自己登录，请从「＋」选择远程主机。</p>
+      <p className="discovery-note">这里只显示受管助手账号的权限。个人主机在「MCP 接入」登记 IDE 后自动可用，首次连接时需确认 SSH 指纹。</p>
     </section>
   );
 }

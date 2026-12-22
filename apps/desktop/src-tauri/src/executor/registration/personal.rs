@@ -1,9 +1,9 @@
 //! Desktop registration is opt-in. Approval belongs to this OS account
-//! and these host revisions. An IDE name is a label, never an OS identity.
+//! and covers the live personal catalog. An IDE label is never an OS identity.
 use super::{
     Action, CHANGES, Client, Entry, PROBE, State, catalog, confirm, home, mcp, probe, storage,
 };
-use crate::terminal::quick::personal::{self as access, Grant};
+use crate::terminal::quick::personal as access;
 use serde::Deserialize;
 use serde_json::{Value, json};
 use std::{collections::BTreeMap, path::Path};
@@ -17,7 +17,6 @@ pub enum Request {
     Scan {},
     Install {
         clients: Vec<String>,
-        grants: Vec<Grant>,
         revision: String,
     },
     Remove {
@@ -109,11 +108,7 @@ pub async fn personal_mcp(window: WebviewWindow, request: Request) -> Result<Val
     let mut results = Vec::<Value>::new();
     match request {
         Request::Scan {} => (),
-        Request::Install {
-            clients,
-            grants,
-            revision,
-        } => {
+        Request::Install { clients, revision } => {
             if !installed {
                 return Err(PROBE);
             }
@@ -124,9 +119,9 @@ pub async fn personal_mcp(window: WebviewWindow, request: Request) -> Result<Val
                 .map(|c| c.name)
                 .collect::<Vec<_>>()
                 .join("、");
-            let targets = access::preview(&window, &revision, &grants)?;
+            access::check_revision(&window, &revision)?;
             let detail = format!(
-                "客户端　{names}\n\n{targets}\n\n仅以上选择有效，未选中的客户端将停止访问。权限保持到撤销或主机变更。IDE 可能自动批准请求，同一系统账号的其他程序也可能使用这些权限。请仅在受信任的个人电脑使用。"
+                "客户端　{names}\n\n这些 IDE 将能使用所有已确认指纹的个人主机，包括以后新增的主机。可按 SSH 账号的权限执行命令、上传、下载，也可修改或删除远程数据。\n\nIDE 可能自动批准请求，同一系统账号的其他程序也可能使用这些权限。未选中的客户端将停止访问，可随时在设置中停用。"
             );
             confirm(
                 &window,
@@ -143,7 +138,7 @@ pub async fn personal_mcp(window: WebviewWindow, request: Request) -> Result<Val
             // an initialize response. Status never initiates a network login.
             probe(&entry(command, selected[0].id)).await?;
             crate::packaged(&window)?;
-            access::preview(&window, &revision, &grants)?;
+            access::check_revision(&window, &revision)?;
             let fresh = catalog(&base);
             let checked = select(&fresh, &clients)?;
             if !checked
@@ -153,7 +148,7 @@ pub async fn personal_mcp(window: WebviewWindow, request: Request) -> Result<Val
             {
                 return Err("mcp_scan_changed");
             }
-            access::prepare_files(&grants)?;
+            access::prepare_files()?;
             let mut accepted = Vec::new();
             for c in checked {
                 let state = process(&base, c, command, Action::Install);
@@ -166,7 +161,7 @@ pub async fn personal_mcp(window: WebviewWindow, request: Request) -> Result<Val
             }
             // A failed registration must never activate an unconfirmed IDE.
             if !accepted.is_empty() {
-                access::enable(&window, &revision, accepted, grants)?;
+                access::enable(&window, &revision, accepted)?;
             }
         }
         Request::Remove { client, revision } => {
@@ -211,6 +206,7 @@ mod tests {
     fn profile_override_and_untrusted_names_are_rejected() {
         for request in [
             json!({"action":"scan","home":"/tmp"}),
+            json!({"action":"install","clients":["codex"],"revision":"v","grants":[]}),
             json!({"action":"remove","client":"codex","revision":"v","path":"mine"}),
             json!({"action":"install","clients":["codex"],"revision":"v","grants":[{"target":{"host_id":"x","revision":"v"},"scope":{"exec":false,"upload":false,"download":false},"pin":"self-defined"}]}),
         ] {

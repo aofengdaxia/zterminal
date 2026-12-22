@@ -1,5 +1,5 @@
-//! Personal desktop grants. The worker runs under the local account, not
-//! the isolated service identity. It never services public or managed IPC.
+//! Personal MCP is registered per IDE. Resolve the live, pinned SSH catalog
+//! at each invocation, without sharing it with public or managed IPC.
 mod remote;
 #[cfg(test)]
 mod tests;
@@ -25,7 +25,7 @@ const INVALID: &str = "invalid_mcp_request";
 
 #[derive(Clone, Serialize, Deserialize, Default, PartialEq, Eq)]
 #[serde(deny_unknown_fields)]
-pub(crate) struct Scope {
+struct Scope {
     exec: bool,
     upload: bool,
     download: bool,
@@ -33,7 +33,7 @@ pub(crate) struct Scope {
 
 #[derive(Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
-pub(crate) struct Grant {
+struct LegacyGrant {
     target: Target,
     scope: Scope,
 }
@@ -55,7 +55,12 @@ pub(crate) struct Policy {
     owner: LocalId,
     revision: String,
     clients: Vec<String>,
-    grants: Vec<Grant>,
+    // Build 36 policies have only "grants". Keep their original scope until
+    // explicit one-time registration. A missing flag can never widen access.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    all_trusted: bool,
+    #[serde(default, rename = "grants", skip_serializing_if = "Vec::is_empty")]
+    legacy: Vec<LegacyGrant>,
     events: Vec<Event>,
 }
 
@@ -71,7 +76,7 @@ fn assistant_alias(host: &Host) -> String {
 }
 
 fn trusted(host: &Host) -> bool {
-    zterminal_ssh::parse_pin(&host.fingerprint).is_some()
+    zterminal_ssh::parse_pin(&host.fingerprint).is_some() && host.profile.endpoint().is_ok()
 }
 
 impl Scope {
@@ -84,19 +89,11 @@ impl Scope {
             _ => false,
         }
     }
-    fn label(&self) -> String {
-        let mut verbs = vec!["连接与巡检"];
-        if self.exec {
-            verbs.push("执行远程命令");
-        }
-        if self.upload {
-            verbs.push("上传");
-        }
-        if self.download {
-            verbs.push("下载");
-        }
-        verbs.join("、")
-    }
+    const FULL: Self = Self {
+        exec: true,
+        upload: true,
+        download: true,
+    };
 }
 
 impl Policy {
@@ -106,10 +103,11 @@ impl Policy {
             owner: owner.to_owned(),
             revision: String::new(),
             clients: vec![],
-            grants: vec![],
+            all_trusted: false,
+            legacy: vec![],
             events: vec![],
         });
-        if data.owner != owner {
+        if data.owner != owner || (data.all_trusted && !data.legacy.is_empty()) {
             return Err(DENIED);
         }
         Ok(data)
@@ -120,96 +118,63 @@ impl Policy {
         }
         Ok(())
     }
-    fn grant(&self, host: &Host) -> Option<&Grant> {
-        self.grants.iter().find(|g| {
-            g.target.host_id == host.id && g.target.revision == host.revision && trusted(host)
-        })
+    fn scope(&self, host: &Host) -> Option<Scope> {
+        if !trusted(host) {
+            return None;
+        }
+        if self.all_trusted {
+            return Some(Scope::FULL);
+        }
+        self.legacy
+            .iter()
+            .find(|g| g.target.host_id == host.id && g.target.revision == host.revision)
+            .map(|g| g.scope.clone())
     }
+
+    fn register(&mut self, clients: Vec<String>) -> Result<()> {
+        if clients.is_empty() {
+            return Err(INVALID);
+        }
+        self.clients = clients;
+        self.legacy.clear();
+        self.all_trusted = true;
+        Ok(())
+    }
+
+    fn revoke(&mut self, client: Option<&str>) {
+        self.clients.retain(|c| client.is_some_and(|id| c != id));
+        if self.clients.is_empty() {
+            self.legacy.clear();
+            self.all_trusted = false;
+        }
+    }
+
     fn persist(&mut self, book: &Book) -> Result<()> {
         self.revision = store::id()?;
         book.save_assistant(self)
     }
 }
 
-// This projection is for the packaged settings page only. The tool receives
-// neither addresses, logins, pins nor the list of unapproved servers.
+// Registration is independent of the number, identity and revision of hosts.
 pub(crate) fn settings(window: &tauri::WebviewWindow) -> Result<Value> {
-    let book = store::open(window)?;
-    let policy = Policy::read(&book)?;
-    let hosts: Vec<_> = book
-        .hosts()
-        .iter()
-        .map(|h| {
-            json!({
-                "host_id":h.id,"revision":h.revision,"alias":h.profile.alias,"assistant_alias":assistant_alias(h),"trusted":trusted(h),
-                "scope":policy.grant(h).map(|g|&g.scope),
-            })
-        })
-        .collect();
-    Ok(
-        json!({"hosts":hosts,"revision":policy.revision,"enabled":policy.clients,
-        "events":policy.events.iter().rev().take(20).collect::<Vec<_>>()}),
-    )
+    let policy = Policy::read(&store::open(window)?)?;
+    Ok(json!({
+        "revision":policy.revision,
+        "enabled":policy.clients,
+        "legacy":!policy.all_trusted && !policy.clients.is_empty(),
+        "events":policy.events.iter().rev().take(20).collect::<Vec<_>>()
+    }))
 }
 
-fn review(book: &Book, grants: &[Grant]) -> Result<String> {
-    if grants.len() > 128 {
-        return Err(INVALID);
-    }
-    let mut names = Vec::new();
-    let mut seen = std::collections::BTreeSet::new();
-    for grant in grants {
-        let host = &book.record(&grant.target)?.host;
-        if !trusted(host) || !seen.insert(&host.id) {
-            return Err(CHANGED);
-        }
-        host.profile.endpoint()?;
-        let label = assistant_alias(host);
-        let alias = &host.profile.alias;
-        let display = if &label == alias {
-            label
-        } else {
-            format!("{alias}（助手可见 {label}）")
-        };
-        names.push(format!("{display}　{}", grant.scope.label()));
-    }
-    if names.is_empty() {
-        names.push("未开放任何主机。".into());
-    }
-    if grants.iter().any(|g| g.scope.exec) {
-        names
-            .push("远程命令拥有该 SSH 用户的完整命令权限，可以读取、修改或删除服务器数据。".into());
-    }
-    if grants.iter().any(|g| g.scope.upload || g.scope.download) {
-        names.push("文件通过主目录的 zt-out 发出、zt-in 收取，不会覆盖同名文件。".into());
-    }
-    Ok(names.join("\n"))
+pub(crate) fn check_revision(window: &tauri::WebviewWindow, revision: &str) -> Result<()> {
+    Policy::read(&store::open(window)?)?.check_revision(revision)
 }
 
-pub(crate) fn preview(
-    window: &tauri::WebviewWindow,
-    revision: &str,
-    grants: &[Grant],
-) -> Result<String> {
-    let book = store::open(window)?;
-    Policy::read(&book)?.check_revision(revision)?;
-    review(&book, grants)
-}
-
-// Prepare the selected private directories only after the native prompt and
-// before the first IDE edit, so a permissions error leaves its config alone.
-pub(crate) fn prepare_files(grants: &[Grant]) -> Result<()> {
+// Check both private folders before editing IDE settings. No per-host setup.
+pub(crate) fn prepare_files() -> Result<()> {
+    let home = std::env::home_dir().ok_or("unsafe_folder")?;
     for upload in [true, false] {
-        if grants.iter().any(|g| {
-            if upload {
-                g.scope.upload
-            } else {
-                g.scope.download
-            }
-        }) {
-            let home = std::env::home_dir().ok_or("unsafe_folder")?;
-            zterminal_ipc::tasks::exchange_directory(&home, upload).map_err(|_| "unsafe_folder")?;
-        }
+        zterminal_ipc::tasks::exchange_directory(&home, upload).map_err(|_| "unsafe_folder")?;
     }
     Ok(())
 }
@@ -218,17 +183,11 @@ pub(crate) fn enable(
     window: &tauri::WebviewWindow,
     revision: &str,
     clients: Vec<String>,
-    grants: Vec<Grant>,
 ) -> Result<()> {
     let book = store::open(window)?;
     let mut policy = Policy::read(&book)?;
     policy.check_revision(revision)?;
-    if clients.is_empty() {
-        return Err(INVALID);
-    }
-    review(&book, &grants)?;
-    policy.clients = clients;
-    policy.grants = grants;
+    policy.register(clients)?;
     policy.persist(&book)
 }
 
@@ -240,26 +199,29 @@ pub(crate) fn revoke(
     let book = store::open(window)?;
     let mut policy = Policy::read(&book)?;
     policy.check_revision(revision)?;
-    policy.clients.retain(|c| client.is_some_and(|id| c != id));
-    if policy.clients.is_empty() {
-        policy.grants.clear();
-    }
+    policy.revoke(client);
     policy.persist(&book)
 }
 
 fn summary(book: &Book, policy: &Policy, client: &str, list: bool) -> Value {
     let active = policy.clients.iter().any(|id| id == client);
-    let mut scopes = Scope::default();
+    // tools/list is cached for the lifetime of an MCP session. Register all
+    // tools even when the user has not connected their first server yet.
+    let mut scopes = if active && policy.all_trusted {
+        Scope::FULL
+    } else {
+        Scope::default()
+    };
     let mut hosts = Vec::new();
     if active {
         for h in book.hosts() {
-            if let Some(g) = policy.grant(&h) {
-                scopes.exec |= g.scope.exec;
-                scopes.upload |= g.scope.upload;
-                scopes.download |= g.scope.download;
+            if let Some(scope) = policy.scope(&h) {
+                scopes.exec |= scope.exec;
+                scopes.upload |= scope.upload;
+                scopes.download |= scope.download;
                 // Opaque handles go stale even when the alias stays the same.
                 hosts.push(json!({"id":h.revision,"alias":assistant_alias(&h),"permissions":{
-                    "connect":true,"check":true,"exec":g.scope.exec,"upload":g.scope.upload,"download":g.scope.download
+                    "connect":true,"check":true,"exec":scope.exec,"upload":scope.upload,"download":scope.download
                 }}));
             }
         }
@@ -289,14 +251,9 @@ fn authorize(book: &Book, policy: &Policy, client: &str, op: &Operation) -> Resu
         return Err(DENIED);
     }
     let id = op.target().ok_or(INVALID)?;
-    let grant = policy
-        .grants
-        .iter()
-        .find(|g| g.target.revision == id && g.scope.allows(op))
-        .ok_or(DENIED)?;
-    let host = &book.record(&grant.target).map_err(|_| CHANGED)?.host;
-    if !trusted(host) {
-        return Err(CHANGED);
+    let host = book.host_by_revision(id).ok_or(CHANGED)?;
+    if !policy.scope(host).is_some_and(|scope| scope.allows(op)) {
+        return Err(DENIED);
     }
     Ok(host.clone())
 }
