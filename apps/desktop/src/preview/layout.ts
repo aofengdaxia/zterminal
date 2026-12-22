@@ -8,7 +8,7 @@ type View = { kind: ResourceKind | ToolKind } | { kind: "shell"; target: SavedHo
   | { kind: "sftp"; target: SavedHost; side?: { editor: string; ratio: number } }
   | { kind: "editor"; target: SavedHost | null; file: DraftFile; location: string; line?: number; question?: string; jump?: number; dirty?: boolean };
 export type TabKind = View["kind"];
-export type Tab = { id: string; host: string; number: number } & View;
+export type Tab = { id: string; host: string; number: number; databaseLabel?: string } & View;
 export type Axis = "x" | "y";
 export type Edge = "left" | "right" | "top" | "bottom";
 export type Zone = Edge | "center";
@@ -132,9 +132,12 @@ export function toggleFileEditor(ws: Workspace, browser: string): Workspace {
   return { ...ws, tree, active: id };
 }
 
-export function openDocument(ws: Workspace, view: Extract<View, {kind: "editor"}>, beside = false, source = ws.active): Workspace {
+export function openDocument(ws: Workspace, view: Extract<View, {kind: "editor"}>, beside = false, source = ws.active, background = false): Workspace {
   const found = ws.tabs.find(t => t.kind === "editor" && t.file.id === view.file.id);
   const [base, editor] = found ? [ws, found.id] : appendTab(ws, view.file.id, view);
+  // A slow SFTP response must not move the cursor away from newer work,
+  // replace a split, or scroll an editor already open in a different pane.
+  if (background) return base;
   // Never replace an existing editor's draft with freshly fetched text.
   const next = found && (view.line || view.question) ? { ...base, tabs: base.tabs.map(t =>
     t.id === editor && t.kind === "editor"

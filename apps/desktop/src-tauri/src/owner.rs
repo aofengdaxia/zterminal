@@ -1,21 +1,47 @@
-//! Owner administration runs only in the bundled Linux app. The WebView can
+//! Owner administration runs only in the bundled app. The WebView can
 //! request a native prompt, but never supplies a local path or observes secret bytes.
 pub mod access;
+pub mod binding;
 pub mod files;
 use crate::packaged;
+#[cfg(unix)]
 use gtk::{Dialog, DialogFlags, ResponseType, prelude::*};
-use std::{fs::OpenOptions, io::Read, os::unix::fs::OpenOptionsExt, sync::Mutex};
+use std::sync::Mutex;
 use tauri::{State, WebviewWindow};
 use zeroize::Zeroizing;
 use zterminal_ipc::owner::OwnerClient;
 use zterminal_protocol::owner::{MAX_SECRET, Method, OwnerReply, OwnerRequest, SavedHost};
 
 #[derive(Default)]
-pub struct Pending(Mutex<Option<(String, SavedHost)>>);
+pub struct Pending(Mutex<Option<Challenge>>);
+struct Challenge {
+    token: String,
+    host: SavedHost,
+    affected: Vec<String>,
+}
+
+fn rotation_notice(affected: &[String]) -> String {
+    if affected.is_empty() {
+        return String::new();
+    }
+    let names = affected
+        .iter()
+        .take(6)
+        .map(String::as_str)
+        .collect::<Vec<_>>()
+        .join("、");
+    let more = if affected.len() > 6 { "…" } else { "" };
+    format!(
+        "\n\n保存后会撤销 {} 项现有授权并断开相关会话。需要重新授权。\n{}{}",
+        affected.len(),
+        names,
+        more
+    )
+}
 
 pub(crate) fn client(window: &WebviewWindow) -> Result<OwnerClient, &'static str> {
     packaged(window)?;
-    OwnerClient::configured().map_err(|_| "owner_disabled")
+    binding::client(window)
 }
 
 #[tauri::command]
@@ -43,14 +69,28 @@ pub async fn manage_hosts(
         .call(request, &[])
         .await
         .map_err(|_| "owner_unavailable")?;
-    if let OwnerReply::Challenge { host, token } = &reply {
-        *state.0.lock().map_err(|_| "owner_unavailable")? = Some((token.clone(), host.clone()));
+    if let OwnerReply::Challenge {
+        host,
+        token,
+        affected,
+    } = &reply
+    {
+        *state.0.lock().map_err(|_| "owner_unavailable")? = Some(Challenge {
+            token: token.clone(),
+            host: host.clone(),
+            affected: affected.clone(),
+        });
     }
     Ok(reply)
 }
 
 type Secret = Zeroizing<Vec<u8>>;
-fn prompt(parent: &gtk::ApplicationWindow, host: &SavedHost) -> Result<Secret, &'static str> {
+#[cfg(unix)]
+fn prompt(
+    parent: &gtk::ApplicationWindow,
+    host: &SavedHost,
+    affected: &[String],
+) -> Result<Secret, &'static str> {
     let dialog = Dialog::with_buttons(
         Some("信任这台服务器吗？"),
         Some(parent),
@@ -66,8 +106,14 @@ fn prompt(parent: &gtk::ApplicationWindow, host: &SavedHost) -> Result<Secret, &
     area.set_border_width(18);
     let p = &host.profile;
     let details = gtk::Label::new(Some(&format!(
-        "{}  ·  {}\n{}@{}  ·  端口 {}\n请向管理员确认下面的服务器指纹。信任后会记住这台服务器的身份，连接时自动检查。\n{}",
-        p.alias, p.environment, p.login, p.address, p.port, host.fingerprint
+        "{}  ·  {}\n{}@{}  ·  端口 {}\n请向管理员确认下面的服务器指纹。信任后会记住这台服务器的身份，连接时自动检查。\n{}{}",
+        p.alias,
+        p.environment,
+        p.login,
+        p.address,
+        p.port,
+        host.fingerprint,
+        rotation_notice(affected)
     )));
     details.set_selectable(true);
     details.set_xalign(0.);
@@ -100,20 +146,7 @@ fn prompt(parent: &gtk::ApplicationWindow, host: &SavedHost) -> Result<Secret, &
         return Err("cancelled");
     }
     if p.method == Method::Ed25519 {
-        let file = OpenOptions::new()
-            .read(true)
-            .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
-            .open(path.ok_or("invalid_credential")?)
-            .map_err(|_| "invalid_credential")?;
-        if !file
-            .metadata()
-            .is_ok_and(|m| m.is_file() && m.len() <= MAX_SECRET as u64)
-        {
-            return Err("invalid_credential");
-        }
-        secret.reserve_exact(MAX_SECRET + 1);
-        file.take(MAX_SECRET as u64 + 1)
-            .read_to_end(&mut secret)
+        secret = zterminal_ipc::owner::read_owner_key(&path.ok_or("invalid_credential")?)
             .map_err(|_| "invalid_credential")?;
     }
     if secret.is_empty() || secret.len() > MAX_SECRET {
@@ -129,15 +162,18 @@ pub async fn confirm_host(
     token: String,
 ) -> Result<OwnerReply, &'static str> {
     let client = client(&window)?;
-    let (_, host) = state
+    let pending = state
         .0
         .lock()
         .map_err(|_| "owner_unavailable")?
         .take()
-        .filter(|(stored, _)| stored == &token)
+        .filter(|pending| pending.token == token)
         .ok_or("confirmation_expired")?;
-    let fingerprint = host.fingerprint.clone();
-    let secret = native_dialog(window, move |parent| prompt(parent, &host)).await?;
+    let fingerprint = pending.host.fingerprint.clone();
+    let secret = native_dialog(window, move |parent| {
+        prompt(parent, &pending.host, &pending.affected)
+    })
+    .await?;
     let request = OwnerRequest::Confirm {
         token,
         fingerprint,
@@ -149,6 +185,7 @@ pub async fn confirm_host(
         .map_err(|_| "owner_unavailable")
 }
 
+#[cfg(unix)]
 pub(crate) async fn native_dialog<T: Send + 'static>(
     window: WebviewWindow,
     show: impl FnOnce(&gtk::ApplicationWindow) -> Result<T, &'static str> + Send + 'static,
@@ -165,4 +202,64 @@ pub(crate) async fn native_dialog<T: Send + 'static>(
         })
         .map_err(|_| "owner_unavailable")?;
     receiver.recv().await.ok_or("cancelled")?
+}
+
+#[cfg(windows)]
+fn prompt(
+    parent: &WebviewWindow,
+    host: &SavedHost,
+    affected: &[String],
+) -> Result<Secret, &'static str> {
+    use crate::terminal::quick::native;
+    let p = &host.profile;
+    let details = format!(
+        "受管主机  {:?} · {:?}\n{}@{} · 端口 {}\n\n请与服务器控制台或管理员提供的指纹核对。信任后会自动检查服务器身份。\n{}{}",
+        p.alias,
+        p.environment,
+        p.login,
+        p.address,
+        p.port,
+        host.fingerprint,
+        rotation_notice(affected)
+    );
+    let mut bytes = Secret::new(Vec::new());
+    match p.method {
+        Method::Password => {
+            let input = native::prompt(
+                "信任这台服务器吗？",
+                &details,
+                "信任并验证登录",
+                Some("SSH 登录密码"),
+            )?;
+            bytes.extend_from_slice(input.as_bytes());
+        }
+        Method::Ed25519 => {
+            native::prompt("信任这台服务器吗？", &details, "信任并选择私钥", None)?;
+            let path = rfd::FileDialog::new()
+                .set_parent(parent)
+                .set_title("选择未加密的 OpenSSH Ed25519 私钥")
+                .pick_file()
+                .ok_or("cancelled")?;
+            bytes =
+                zterminal_ipc::owner::read_owner_key(&path).map_err(|_| "invalid_credential")?;
+        }
+    }
+    if bytes.is_empty() || bytes.len() > MAX_SECRET {
+        return Err("invalid_credential");
+    }
+    Ok(bytes)
+}
+
+#[cfg(windows)]
+pub(crate) async fn native_dialog<T: Send + 'static>(
+    window: WebviewWindow,
+    show: impl FnOnce(&WebviewWindow) -> Result<T, &'static str> + Send + 'static,
+) -> Result<T, &'static str> {
+    packaged(&window)?;
+    let parent = window.clone();
+    let answer = tauri::async_runtime::spawn_blocking(move || show(&parent))
+        .await
+        .map_err(|_| "owner_unavailable")??;
+    packaged(&window)?;
+    Ok(answer)
 }

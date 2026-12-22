@@ -99,7 +99,14 @@ async fn main() {
         ));
         let id = hosts[0].id.clone();
         assert!(matches!(
-            rpc.call(Delete { id: id.clone() }, &[]).await,
+            rpc.call(
+                Delete {
+                    id: id.clone(),
+                    if_revision: Some(hosts[0].revision.clone())
+                },
+                &[]
+            )
+            .await,
             Ok(Deleted)
         ));
         assert!(matches!(rpc.call(Test{id},&[]).await,Ok(Error{code}) if code=="not_found"));
@@ -141,11 +148,12 @@ async fn main() {
         method,
     };
     let expected = fs::read_to_string("/home/desktop/expected").unwrap();
-    let Challenge { token, host } = rpc
+    let Challenge { token, host, .. } = rpc
         .call(
             Inspect {
                 id: id.clone(),
                 profile,
+                if_revision: hosts.first().map(|h| h.revision.clone()),
             },
             &[],
         )
@@ -180,8 +188,11 @@ async fn main() {
             uid: 12003,
             scope: "owner-check".into(),
             ttl_seconds: 600,
+            review_required: false,
             timeout_seconds: 30,
             rule: zterminal_protocol::tasks::Rule::Check {
+                args: Vec::new(),
+                cwd: None,
                 program: "/usr/local/bin/config-check".into(),
             },
         };

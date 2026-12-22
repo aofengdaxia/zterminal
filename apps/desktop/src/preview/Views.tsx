@@ -35,7 +35,7 @@ import {
   type Draft,
 } from "./model";
 import { Health } from "../Health";
-import { localShell, localTerminalSupported } from "../owner";
+import { localTerminalSupported } from "../owner";
 import { readStatus, type Diagnostic } from "../service";
 const Console = lazy(() => import("../Console"));
 
@@ -521,7 +521,7 @@ export function NewHost({ add, hosts }: { add: (host: Host) => void; hosts: Host
 }
 
 export function Diagnostics() {
-  if (localTerminalSupported() && localShell() !== "PowerShell") return <Health />;
+  if (localTerminalSupported()) return <Health />;
   return <VersionInfo />;
 }
 

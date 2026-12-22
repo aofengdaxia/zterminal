@@ -4,9 +4,9 @@ import { LiveDatabase } from "./database/LiveDatabase";
 import { PaneCloseScope, useCloseGuard } from "./CloseGuard";
 import { findShortcut, newTabShortcut } from "./newTabShortcut";
 import { liveDatabases } from "./database/client";
-import { lazy, Suspense, useEffect, useRef, useState } from "react";
-import { TaskWorkspace } from "./OwnerTasks";
-import { localTerminalSupported, macHostsSupported, ownerSupported, type SavedHost } from "./owner";
+import { lazy, Suspense, useEffect, useLayoutEffect, useRef, useState } from "react";
+import { TaskWorkspace, type TaskSource } from "./OwnerTasks";
+import { localTerminalSupported, macShortcuts, ownerSupported, personalHost, type SavedHost } from "./owner";
 import { RemoteFiles } from "./RemoteFiles";
 import { Play } from "lucide-react";
 import { Terminal } from "./preview/Terminal";
@@ -89,13 +89,22 @@ export function App() {
   const [storage] = useState(getHistoryStorage);
   const [demo, setDemo] = useState(() => startDemo(loadLog(storage), !live));
   const [writeFailed, setWriteFailed] = useState<Record<string, boolean>>({});
-  const [demoTasks, setDemoTasks] = useState(false);
+  const [taskSource, setTaskSource] = useState<TaskSource>(live ? "personal" : "managed");
   const [books, setBooks] = useState(examples);
   const [manualRequest,requestManual] = useState<ManualRequest>({});
   const [dialog, setDialog] = useState<DialogState>();
   const [search, find] = useState<string>();
   const [zoom, setZoom] = useState(false);
-  const [fontSize, resize] = useState(14);
+  const [fontSize, resize] = useState(() => {
+    try {
+      const n = live ? Number(localStorage.getItem("zt.terminal.font-size")) : 14;
+      return [12,13,14,15,16,18].includes(n) ? n : 14;
+    } catch { return 14; }
+  });
+  useEffect(()=>{
+    if (live) try { localStorage.setItem("zt.terminal.font-size",String(fontSize)); }
+    catch { /* Private WebViews can disable local storage. Keep this session usable. */ }
+  },[fontSize,live]);
   const [modelSettings, setModelSettings] = useState<ModelSettings>();
   const [focus, bump] = useState(0);
   const [message, toast] = useState("");
@@ -163,6 +172,8 @@ export function App() {
     close();
   }
   const opening = useRef(false);
+  const currentView = useRef(ws.active);
+  useLayoutEffect(()=>{currentView.current=ws.active;},[ws.active]);
   const [bindings] = useState<Bindings>(() => new Map());
   async function openFound(host: SavedHost | null, files: Candidate[], goal: string) {
     if (opening.current) return;
@@ -172,21 +183,29 @@ export function App() {
     try {
       find(undefined);
       setZoom(false);
+      const source = currentView.current;
+      const opened: {file: DraftFile; location: string}[] = [];
       for (const row of files) {
         toast("正在打开 " + row.name + "…");
         try {
           const file = await request<DraftFile>({op:"found", target:wireTarget(host), ticket:row.ticket});
-          setWorkspace(old => openDocument(old, {kind:"editor", target:host, file,
-            location:row.location, line:1, question:goal.trim() || undefined}));
+          opened.push({file, location: row.location});
         } catch (e) {
           if (e !== "cancelled") failed.push(row.name + " · " + problem(e));
         }
       }
-      toast(failed.join("  "));
-      refocus();
+      // Publish the batch once. Opening the first document must not look
+      // like the user switched tabs while the second ticket was loading.
+      const background = currentView.current !== source;
+      setWorkspace(old => opened.reduce((next, item) => openDocument(next, {
+        kind:"editor", target:host, ...item, line:1, question:goal.trim() || undefined,
+      }, false, source, background || old.active !== source), old));
+      toast(failed.join("  ") || (background ? "文档已在后台标签中打开" : ""));
+      if(!background) refocus();
     } finally { opening.current = false; }
   }
   function showFile(file: DraftFile, target: SavedHost | null, path: string, options?: Parameters<Open>[1]) {
+    const background = currentView.current !== active.id;
     setWorkspace((old) =>
       openDocument(
         old,
@@ -200,8 +219,10 @@ export function App() {
         },
         options?.beside,
         active.id,
+        background || old.active !== active.id,
       ),
     );
+    if (background) { toast(file.name + " 已在后台标签中打开"); return; }
     toast("");
     find(undefined);
     setZoom(false);
@@ -371,12 +392,12 @@ export function App() {
     // Capture only this shortcut before xterm can send it to the PTY.
     function newTab(e: KeyboardEvent) {
       if (supported() && !dialog && !guard.prompt && !e.defaultPrevented && !e.isComposing && !e.altKey &&
-          e.key.toLowerCase() === "o" && (macHostsSupported() ? e.metaKey && !e.shiftKey : e.ctrlKey && e.shiftKey)
+          e.key.toLowerCase() === "o" && (macShortcuts() ? e.metaKey && !e.shiftKey : e.ctrlKey && e.shiftKey)
           && !document.querySelector('.pane.current [role="dialog"]')) {
         e.preventDefault();
         e.stopPropagation();
         if (!e.repeat) {
-          if (macHostsSupported() && active.kind === "shell" && active.target)
+          if (active.kind === "shell" && active.target && personalHost(active.target))
             openFile({op:"address",host:active.target});
           else openFile({op:"pick"});
         }
@@ -457,7 +478,7 @@ export function App() {
         <FileEditorPanel value={side && {
           expanded: side.expanded, name: side.editor.file.name, toggle: () => toggleEditor(id),
         }}>
-          <RemoteFiles host={tab.target} tasks={() => openTool("tasks")} />
+          <RemoteFiles host={tab.target} tasks={() => { setTaskSource(personalHost(tab.target) ? "personal" : "managed"); openTool("tasks"); }} />
         </FileEditorPanel>
       );
     }
@@ -503,9 +524,11 @@ export function App() {
       case "files":
         return <FileBrowser files={demo.files} host={host} transfer={(step) => run(host, id, [step])} />;
       case "database":
-        return liveDatabases() ? <LiveDatabase /> : <DatabaseView host={host} />;
+        return liveDatabases() ? <LiveDatabase title={name => setWorkspace(old => ({
+          ...old, tabs:old.tabs.map(tab=>tab.id===id ? {...tab,databaseLabel:name} : tab),
+        }))}/> : <DatabaseView host={host} />;
       case "books":
-        if(live && (macHostsSupported() || ownerSupported())) return (
+        if(live) return (
           <Suspense fallback={<p role="status">正在打开本机手册…</p>}>
             <ManualLibrary request={manualRequest} tabs={tabs} select={select}/>
           </Suspense>
@@ -524,7 +547,7 @@ export function App() {
         );
       case "tasks":
         return (
-          <TaskWorkspace collect={(host,task)=>openManual({host,task,draft:true})} visible={panes.has(tab.id)} demo={demoTasks} setDemo={setDemoTasks}>
+          <TaskWorkspace collect={(host,task)=>openManual({host,task,draft:true})} visible={panes.has(tab.id)} source={taskSource} setSource={setTaskSource}>
             <Tasks
               tasks={demo.tasks}
               hosts={hosts}
@@ -552,7 +575,7 @@ export function App() {
     <OpenDocument value={openFile}>
     <div className="app" style={{ "--terminal-size": fontSize + "px" } as React.CSSProperties}>
       <TabStrip
-        liveTasks={active.kind === "tasks" && (macHostsSupported() || ownerSupported() && !demoTasks)}
+        liveTasks={active.kind === "tasks" && (live || ownerSupported() && taskSource !== "demo")}
         tabs={tabs}
         active={active}
         visible={visible}
@@ -593,7 +616,11 @@ export function App() {
           className="canvas"
           ref={canvas}
           style={{
-            minWidth: Math.floor(280 / Math.min(...boxes.map((b) => b.width))),
+            minWidth: Math.floor(Math.max(...Array.from(panes,([id,box])=>{
+              const tab=tabs.find(t=>t.id===id);
+              const paired=tab?.kind==="sftp" && fileEditor(ws,id)?.expanded;
+              return (paired ? 226 : tab?.kind==="editor" ? 244 : 280) / box.width;
+            }))),
             minHeight: Math.floor(168 / Math.min(...boxes.map((b) => b.height))),
           }}
         >

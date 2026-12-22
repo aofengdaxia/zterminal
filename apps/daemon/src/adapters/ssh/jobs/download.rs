@@ -1,6 +1,6 @@
 //! Download to a private, encrypted spool. No bytes leave the service before
 //! verification against the owner's exact file size and digest.
-use super::{Connection, Control, Failed, Outcome, Spool};
+use super::{Connection, Control, Failed, Interrupted, Outcome, Spool};
 use ring::digest::{Context, SHA256};
 use russh_sftp::client::SftpSession;
 use tokio::io::AsyncReadExt;
@@ -15,11 +15,22 @@ pub(super) async fn run(
     control: &mut Control,
 ) -> Outcome {
     control.check_stop()?;
-    let mut spool = Spool::download(bytes).map_err(Failed)?;
     let (_sftp, mut remote, size) = open_source(connection, source).await?;
     if size != bytes as u64 {
         return Err(Failed("size_mismatch"));
     }
+    if control.body.is_none() {
+        control.body = Some(Spool::download(bytes).map_err(Failed)?);
+    }
+    let spool = control.body.as_mut().ok_or(Failed("spool_unavailable"))?;
+    let prefix = spool
+        .prefix()
+        .filter(|_| spool.len == bytes)
+        .ok_or(Failed("invalid_chunk"))?;
+    spool
+        .rewind()
+        .await
+        .map_err(|_| Failed("spool_unavailable"))?;
     let mut ctx = Context::new(&SHA256);
     let mut buf = Zeroizing::new(Vec::with_capacity(CHUNK + 16));
     for offset in (0..bytes).step_by(CHUNK) {
@@ -29,15 +40,31 @@ pub(super) async fn run(
         remote
             .read_exact(&mut buf)
             .await
-            .map_err(|_| Failed("download_interrupted"))?;
+            .map_err(|_| Interrupted("download_interrupted"))?;
         ctx.update(&buf);
-        spool.seal(&mut buf).await.map_err(Failed)?;
-        control.report(Phase::Reading, |p| p.transferred_bytes = offset + count);
+        let spool = control.body.as_mut().ok_or(Failed("spool_unavailable"))?;
+        if offset < prefix {
+            let original = spool
+                .next()
+                .await
+                .map_err(|_| Failed("spool_unavailable"))?
+                .ok_or(Failed("invalid_chunk"))?;
+            if original.as_slice() != buf.as_slice() {
+                return Err(Failed("prefix_mismatch"));
+            }
+            control.report(Phase::Comparing, |p| {
+                p.resumed_from = offset + count;
+                p.transferred_bytes = offset + count;
+            });
+        } else {
+            spool.seal(&mut buf).await.map_err(Failed)?;
+            control.report(Phase::Reading, |p| p.transferred_bytes = offset + count);
+        }
     }
     if remote
         .read(&mut [0])
         .await
-        .map_err(|_| Failed("download_interrupted"))?
+        .map_err(|_| Interrupted("download_interrupted"))?
         != 0
     {
         return Err(Failed("size_mismatch"));
@@ -45,8 +72,9 @@ pub(super) async fn run(
     remote
         .close()
         .await
-        .map_err(|_| Failed("download_interrupted"))?;
+        .map_err(|_| Interrupted("download_interrupted"))?;
     control.check_stop()?;
+    let spool = control.body.take().ok_or(Failed("spool_unavailable"))?;
     let spool = spool.finish(ctx).await.map_err(Failed)?;
     if sha256 != spool.sha256 {
         return Err(Failed("digest_mismatch"));

@@ -1,0 +1,17 @@
+[package]
+name = "zterminal-platform"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish = false
+
+[lints]
+workspace = true
+
+[target.'cfg(windows)'.dependencies]
+windows-permissions = "0.2.4"
+winapi-util = "0.1.11"
+winsafe = { version = "0.0.29", features = ["advapi"] }
+
+[dev-dependencies]
+tempfile = "3"

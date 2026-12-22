@@ -37,6 +37,12 @@ pub enum Command {
         #[arg(long)]
         file: Option<String>,
     },
+    /// Explicitly continue a verified-source download after interruption. Rechecks the prefix.
+    ResumeDownload {
+        task_id: String,
+        #[arg(long)]
+        file: Option<String>,
+    },
     /// Save an already verified download by basename without overwriting.
     Fetch {
         task_id: String,
@@ -146,6 +152,13 @@ pub async fn run(command: Command, wait: bool, json: bool) -> Result<ExitCode, S
             save = file;
             client.call(Request::Download { job: job.into() }).await?
         }
+        Command::ResumeDownload { task_id, file } => {
+            if !client.downloads_enabled() {
+                return Err("download_directory_required".into());
+            }
+            save = file;
+            client.call(Request::ResumeDownload { task_id }).await?
+        }
         Command::Fetch { task_id, file } => client.fetch(task_id, &file).await?,
         Command::ReadLogs(job) => client.call(Request::ReadLogs { job: job.into() }).await?,
         Command::Check(job) => client.call(Request::Check { job: job.into() }).await?,
@@ -207,4 +220,87 @@ fn exit(state: State, exit_code: Option<u32>) -> ExitCode {
         State::Failed => ExitCode::from(exit_code.and_then(|n| u8::try_from(n).ok()).unwrap_or(1)),
         State::Running | State::Cancelling | State::Succeeded => ExitCode::SUCCESS,
     }
+}
+
+#[derive(Subcommand)]
+pub enum Runbook {
+    /// Validate the entire sequence or recover progress. No task is submitted.
+    Preview,
+    /// Submit an exact guarded plan to the owner for a decision. Never starts work.
+    Request {
+        #[arg(long)]
+        plan_id: String,
+    },
+    /// Continue from the first unstarted step of this exact approved plan.
+    Run {
+        #[arg(long)]
+        plan_id: String,
+        /// Stop scheduling after this polling budget. Already submitted work continues.
+        #[arg(long,default_value_t=60,value_parser=clap::value_parser!(u64).range(0..=3600))]
+        wait_seconds: u64,
+    },
+}
+
+pub async fn doctor() -> Result<(serde_json::Value, ExitCode), String> {
+    let client = Client::configured().map_err(|_| "invalid_task_client")?;
+    if let Some(client) = client {
+        let value = client.inspect().await?;
+        let ready = value["ready"] == true;
+        Ok((
+            value,
+            if ready {
+                ExitCode::SUCCESS
+            } else {
+                ExitCode::from(5)
+            },
+        ))
+    } else {
+        let status = zterminal_ipc::status()
+            .await
+            .map_err(|_| "service_unavailable")?;
+        Ok((
+            serde_json::json!({"status":status,"ready":false,"hosts":[],"mode":"public_status_only"}),
+            ExitCode::from(5),
+        ))
+    }
+}
+
+pub async fn book(command: Runbook) -> Result<(serde_json::Value, ExitCode), String> {
+    use std::io::Read;
+    let client = Client::configured()
+        .map_err(|_| "invalid_task_client")?
+        .ok_or("task_client_disabled")?;
+    let mut json = Vec::new();
+    io::stdin()
+        .take(65537)
+        .read_to_end(&mut json)
+        .map_err(|_| "invalid_runbook")?;
+    if json.len() > 65536 {
+        return Err("invalid_runbook".into());
+    }
+    let manual = serde_json::from_slice(&json).map_err(|_| "invalid_runbook")?;
+    let (id, wait) = match &command {
+        Runbook::Preview => (None, 0),
+        Runbook::Request { plan_id } => {
+            let plan = client.request_review(&manual, plan_id).await?;
+            return Ok((client.identify(serde_json::json!(plan)), ExitCode::SUCCESS));
+        }
+        Runbook::Run {
+            plan_id,
+            wait_seconds,
+        } => (Some(plan_id.as_str()), *wait_seconds),
+    };
+    let plan = client
+        .runbook(&manual, id, Duration::from_secs(wait))
+        .await?;
+    use zterminal_protocol::runbook::PlanState::{AlreadySatisfied, Task};
+    let code = match (id, plan.state) {
+        (None, _) | (_, Some(AlreadySatisfied | Task(State::Succeeded))) => ExitCode::SUCCESS,
+        (_, Some(Task(State::Unknown))) => ExitCode::from(2),
+        (_, Some(Task(State::Cancelled))) => ExitCode::from(3),
+        (_, Some(Task(State::Interrupted))) => ExitCode::from(4),
+        (_, Some(Task(State::Failed))) => ExitCode::FAILURE,
+        _ => ExitCode::from(6),
+    };
+    Ok((client.identify(serde_json::json!(plan)), code))
 }

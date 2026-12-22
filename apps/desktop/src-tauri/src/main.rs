@@ -1,19 +1,16 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 mod close;
-#[cfg(any(target_os = "linux", target_os = "macos"))]
 mod database;
 mod editor;
-#[cfg(any(target_os = "macos", target_os = "linux"))]
 mod executor;
-#[cfg(any(target_os = "linux", target_os = "macos"))]
 mod file_drop;
-#[cfg(any(target_os = "linux", target_os = "macos"))]
 mod health;
-#[cfg(target_os = "linux")]
+mod local_fs;
+#[cfg(any(target_os = "linux", windows))]
 mod owner;
 mod terminal;
-#[cfg(any(target_os = "linux", target_os = "macos"))]
+#[cfg_attr(windows, path = "vault_windows.rs")]
 mod vault;
 
 fn packaged(window: &tauri::WebviewWindow) -> Result<(), &'static str> {
@@ -45,7 +42,6 @@ async fn list_hosts(
 }
 
 fn main() {
-    #[cfg(any(target_os = "macos", target_os = "linux"))]
     executor::run_listener_if_requested();
     let client = zterminal_ipc::HostClient::from_launcher()
         .expect("unable to initialize host discovery channel");
@@ -59,13 +55,10 @@ fn main() {
             if matches!(payload.event(), tauri::webview::PageLoadEvent::Started) {
                 window.state::<close::CloseGuard>().clear();
             }
-            #[cfg(any(target_os = "linux", target_os = "macos"))]
             window.state::<file_drop::Drops>().clear();
-            #[cfg(any(target_os = "linux", target_os = "macos"))]
             window.state::<database::Sessions>().clear();
             window.state::<editor::Documents>().clear();
             window.state::<terminal::Sessions>().close_all();
-            #[cfg(target_os = "macos")]
             {
                 window.state::<terminal::quick::bridge::Files>().clear();
                 window.state::<terminal::quick::model::Pending>().clear();
@@ -79,7 +72,6 @@ fn main() {
             {
                 api.prevent_close();
             }
-            #[cfg(any(target_os = "linux", target_os = "macos"))]
             if let tauri::WindowEvent::DragDrop(event) = event
                 && window.label() == "main"
             {
@@ -87,51 +79,21 @@ fn main() {
             }
             if matches!(event, tauri::WindowEvent::Destroyed) {
                 window.state::<close::CloseGuard>().clear();
-                #[cfg(any(target_os = "linux", target_os = "macos"))]
                 window.state::<file_drop::Drops>().clear();
-                #[cfg(any(target_os = "linux", target_os = "macos"))]
                 window.state::<database::Sessions>().clear();
                 window.state::<editor::Documents>().clear();
                 window.state::<terminal::Sessions>().close_all();
-                #[cfg(target_os = "macos")]
                 {
                     window.state::<terminal::quick::bridge::Files>().clear();
                     window.state::<terminal::quick::model::Pending>().clear();
                 }
             }
         });
-    #[cfg(target_os = "linux")]
+    #[cfg(any(target_os = "linux", windows))]
     let builder = builder
         .manage(owner::Pending::default())
-        .manage(file_drop::Drops::default())
-        .manage(database::Sessions::default())
-        .manage(owner::access::Reviewed::default())
-        .invoke_handler(tauri::generate_handler![
-            editor::document,
-            close::watch_window_close,
-            close::resolve_window_close,
-            service_status,
-            list_hosts,
-            terminal::open_terminal,
-            terminal::terminal_input,
-            terminal::terminal_read,
-            terminal::history::terminal_history,
-            terminal::manuals::manuals,
-            health::desktop_health,
-            executor::executor_settings,
-            executor::registration::mcp_clients,
-            terminal::close_terminal,
-            owner::files::desktop_transfer,
-            file_drop::watch_drops,
-            database::database_request,
-            owner::manage_hosts,
-            owner::confirm_host,
-            owner::access::read_access,
-            owner::access::review_local_file,
-            owner::access::review_upload_digest,
-            owner::access::confirm_access
-        ]);
-    #[cfg(target_os = "macos")]
+        .manage(owner::binding::Binding::default())
+        .manage(owner::access::Reviewed::default());
     let builder = builder
         .manage(file_drop::Drops::default())
         .manage(database::Sessions::default())
@@ -150,8 +112,11 @@ fn main() {
             terminal::history::terminal_history,
             terminal::manuals::manuals,
             health::desktop_health,
+            #[cfg(any(target_os = "linux", windows))]
+            owner::binding::bind_service,
             executor::executor_settings,
             executor::registration::mcp_clients,
+            executor::registration::mcp_diagnostics,
             terminal::quick::model::bridge::mac_model,
             terminal::quick::bridge::mac_hosts,
             terminal::quick::bridge::mac_open_files,
@@ -162,24 +127,25 @@ fn main() {
             terminal::quick::bridge::mac_upload_sources,
             terminal::quick::bridge::mac_list_files,
             terminal::quick::bridge::mac_file_tasks,
-            terminal::quick::bridge::mac_transfer
+            terminal::quick::bridge::mac_transfer,
+            #[cfg(any(target_os = "linux", windows))]
+            owner::files::desktop_transfer,
+            #[cfg(any(target_os = "linux", windows))]
+            owner::manage_hosts,
+            #[cfg(any(target_os = "linux", windows))]
+            owner::confirm_host,
+            #[cfg(any(target_os = "linux", windows))]
+            owner::access::read_access,
+            #[cfg(any(target_os = "linux", windows))]
+            owner::access::review_local_file,
+            #[cfg(any(target_os = "linux", windows))]
+            owner::access::review_upload_digest,
+            #[cfg(any(target_os = "linux", windows))]
+            owner::access::confirm_access,
         ]);
-    #[cfg(not(any(target_os = "linux", target_os = "macos")))]
-    let builder = builder.invoke_handler(tauri::generate_handler![
-        editor::document,
-        close::watch_window_close,
-        close::resolve_window_close,
-        service_status,
-        list_hosts,
-        terminal::open_terminal,
-        terminal::terminal_input,
-        terminal::terminal_read,
-        terminal::close_terminal
-    ]);
     let app = builder
         .build(tauri::generate_context!())
         .expect("failed to build zterminal desktop");
-    #[cfg(any(target_os = "macos", target_os = "linux"))]
     if !tauri::is_dev() {
         use tauri::Manager;
         // WebKit creates its cache below this root at Ready. A permissive

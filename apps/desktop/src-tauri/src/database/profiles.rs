@@ -65,7 +65,7 @@ impl Profile {
                 .all(|b| b.is_ascii_alphanumeric() || b".-_:".contains(&b))
             || self.host.starts_with('-')
             || (self.custom_ca && !self.tls)
-            || (self.tunnel.is_some() && (self.tls || !cfg!(target_os = "macos")))
+            || (self.tunnel.is_some() && self.tls)
         {
             return Err("请检查名称、地址、端口、数据库、账号及隧道设置。".into());
         }

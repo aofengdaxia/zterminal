@@ -94,12 +94,20 @@ pub enum OwnerRequest {
     },
     List,
     Grants {},
+    Reviews {},
+    Decide {
+        id: String,
+        plan_id: String,
+        approve: bool,
+    },
     Grant {
         uid: u32,
         host_id: String,
         /// Bind an interactive approval to the exact host shown for review.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         if_revision: Option<String>,
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        review_required: bool,
         scope: String,
         ttl_seconds: u64,
         timeout_seconds: u64,
@@ -111,6 +119,8 @@ pub enum OwnerRequest {
     Inspect {
         id: Option<String>,
         profile: Profile,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        if_revision: Option<String>,
     },
     Confirm {
         token: String,
@@ -122,6 +132,8 @@ pub enum OwnerRequest {
     },
     Delete {
         id: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        if_revision: Option<String>,
     },
 }
 
@@ -137,6 +149,10 @@ impl OwnerRequest {
 #[derive(Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
 pub enum OwnerReply {
+    Reviews {
+        reviews: Vec<crate::runbook::Review>,
+    },
+    Decided,
     Directory {
         path: String,
         entries: Vec<DirectoryEntry>,
@@ -172,6 +188,9 @@ pub enum OwnerReply {
     Challenge {
         token: String,
         host: SavedHost,
+        /// Display the permissions that will be invalidated before collecting a credential.
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        affected: Vec<String>,
     },
     Saved {
         id: String,

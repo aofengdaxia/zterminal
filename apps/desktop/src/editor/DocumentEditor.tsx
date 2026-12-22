@@ -29,7 +29,7 @@ import type { Bindings, EditorTab, Version } from "./workflow";
 import { collect, proposals, reviewBatch, type Change, type Reply } from "./linked";
 import { ServicePanel } from "./ServicePanel";
 import { useCloseWarning } from "../CloseGuard";
-import { localShell, macHostsSupported } from "../owner";
+import { localShell, localTerminalSupported, macShortcuts } from "../owner";
 import { modelError } from "../liveModel";
 import { OpenDocument, problem, request, type DraftFile } from "./client";
 import { describe, detect, locateSettings, replacement, type Suggestion } from "./understand";
@@ -91,8 +91,8 @@ export default function DocumentEditor({ tab, bindings, peers, active, visible, 
   }, [peers]);
   const [format] = useState(() => detect(file.name, file.text));
   const visual = format === "Markdown" || format === "HTML";
-  const service = !file.demo && localShell() !== "PowerShell" && ["Nginx", "CONF", "INI"].includes(format);
-  const ai = !file.demo && macHostsSupported();
+  const service = !file.demo && (!!target || localShell() !== "PowerShell") && ["Nginx", "CONF", "INI"].includes(format);
+  const ai = !file.demo && localTerminalSupported();
   const parent = useRef<HTMLDivElement>(null);
   const field = useRef<HTMLInputElement>(null);
   const view = useRef<EditorView | null>(null);
@@ -108,7 +108,7 @@ export default function DocumentEditor({ tab, bindings, peers, active, visible, 
   const [scope, choose] = useState<Scope>(tab.line && tab.line > 1 ? "line" : "all");
   const [notice, notify] = useState("");
   const modified = text !== version.text;
-  const mod = macHostsSupported() ? "⌘" : "Ctrl";
+  const mod = macShortcuts() ? "⌘" : "Ctrl";
   useCloseWarning(
     busy === "正在保存" ? "保存结果尚未确认。" : modified ? "文档有未保存的修改，关闭后会丢失。" : undefined,
   );

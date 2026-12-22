@@ -4,7 +4,13 @@ use tauri::WebviewWindow;
 #[derive(serde::Serialize)]
 pub struct Health {
     owner: &'static str,
+    binding: &'static str,
     missing: Vec<&'static str>,
+}
+
+#[cfg(windows)]
+fn installed() -> bool {
+    std::env::current_exe().is_ok_and(|p| p.with_file_name("zterminald.exe").is_file())
 }
 
 #[cfg(target_os = "linux")]
@@ -29,7 +35,7 @@ fn installed() -> bool {
         })
 }
 
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", windows))]
 fn failure(kind: std::io::ErrorKind) -> &'static str {
     use std::io::ErrorKind::*;
     match kind {
@@ -41,18 +47,17 @@ fn failure(kind: std::io::ErrorKind) -> &'static str {
     }
 }
 
-#[cfg(target_os = "linux")]
-async fn owner_status() -> &'static str {
-    use zterminal_ipc::owner::OwnerClient;
+#[cfg(any(target_os = "linux", windows))]
+async fn owner_status(window: &WebviewWindow, binding: &str) -> &'static str {
     use zterminal_protocol::owner::{OwnerReply, OwnerRequest};
-    if std::env::var_os("ZTERMINAL_AUTH_UID").is_none() {
+    if binding == "none" || binding == "restart" {
         return if installed() {
             "unconfigured"
         } else {
             "not_found"
         };
     }
-    let Ok(client) = OwnerClient::configured() else {
+    let Ok(client) = crate::owner::binding::client(window) else {
         return "identity";
     };
     match tokio::time::timeout(
@@ -78,15 +83,22 @@ async fn owner_status() -> &'static str {
 #[tauri::command]
 pub async fn desktop_health(window: WebviewWindow) -> Result<Health, &'static str> {
     crate::packaged(&window)?;
-    #[cfg(target_os = "linux")]
-    let owner = owner_status().await;
-    #[cfg(target_os = "macos")]
-    let owner = "unpaired";
+    #[cfg(any(target_os = "linux", windows))]
+    let (owner, binding) = {
+        let source = crate::owner::binding::source(&window);
+        (owner_status(&window, source).await, source)
+    };
+    #[cfg(not(any(target_os = "linux", windows)))]
+    let (owner, binding) = ("unpaired", "unsupported");
     let missing = crate::database::missing_tools();
-    Ok(Health { owner, missing })
+    Ok(Health {
+        owner,
+        binding,
+        missing,
+    })
 }
 
-#[cfg(all(test, target_os = "linux"))]
+#[cfg(all(test, any(target_os = "linux", windows)))]
 #[test]
 fn identity_and_service_failures_have_distinct_repairs() {
     use std::io::ErrorKind::*;

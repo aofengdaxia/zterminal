@@ -1103,3 +1103,24 @@
     position: static !important;
   }
 }
+
+.db-live .sql-provenance {
+  display: flex;
+  align-items: center;
+  gap: 5px 14px;
+  flex-wrap: wrap;
+  flex: none;
+  padding: 5px 12px;
+  font: 12px/1.45 var(--mono);
+  color: var(--sub);
+  border-bottom: 1px solid var(--stroke);
+}
+.sql-provenance span {
+  flex: 1 1 240px;
+  min-width: 0;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+  user-select: text;
+}
+.sql-provenance strong { color: #f5c287; font-weight: 500; }

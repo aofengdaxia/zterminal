@@ -53,7 +53,7 @@ struct Resume {
 
 #[derive(Debug, serde::Deserialize, schemars::JsonSchema)]
 #[serde(deny_unknown_fields)]
-struct Cancel {
+struct TaskRef {
     task_id: String,
 }
 
@@ -71,6 +71,26 @@ struct Cursor {
     after: u64,
 }
 
+#[derive(Debug, serde::Deserialize, schemars::JsonSchema)]
+#[serde(rename_all = "snake_case")]
+enum Mode {
+    Preview,
+    Request,
+    Run,
+}
+
+#[derive(Debug, serde::Deserialize, schemars::JsonSchema)]
+#[serde(deny_unknown_fields)]
+struct Run {
+    /// Use preview first or after a disconnect. Request asks the owner to review a guarded plan. Only run advances a plan.
+    mode: Mode,
+    manual: zterminal_ipc::tasks::runbook::Manual,
+    /// Exact plan_id returned by preview. Required for request and run.
+    plan_id: Option<String>,
+    /// Poll budget from 0 to 20 seconds. Defaults to 5.
+    wait_seconds: Option<u64>,
+}
+
 fn error(code: impl Into<String>) -> CallToolResult {
     CallToolResult::error(vec![ContentBlock::text(code.into())])
 }
@@ -80,6 +100,8 @@ pub fn reply(
     result: Result<Reply, String>,
 ) -> CallToolResult {
     let value = match result {
+        Ok(Reply::Access { access }) => serde_json::json!(access),
+        Ok(Reply::Plan { plan }) => serde_json::json!(plan),
         Ok(Reply::Output { page }) => serde_json::json!(page),
         Ok(Reply::File { .. } | Reply::Ready {}) => return error("incompatible_protocol"),
         Ok(Reply::Status { status })
@@ -99,6 +121,55 @@ pub fn reply(
 #[tool_router(router=task_router, vis="pub(crate)")]
 impl Server {
     #[tool(
+        name = "zterminal_inspect",
+        description = "Read-only preflight. Return the selected executor, its clock, visible hosts, approved operations with expiry and time limits, and available file tools. Never contacts a target."
+    )]
+    async fn inspect(&self, _args: Parameters<super::NoArguments>) -> CallToolResult {
+        let Some(client) = &self.tasks else {
+            return error("access_denied");
+        };
+        match client.inspect().await {
+            Ok(value) => CallToolResult::structured(value),
+            Err(code) => error(code),
+        }
+    }
+
+    #[tool(
+        name = "zterminal_runbook",
+        description = "Preview or continue an ordered manual of approved scopes on one host. First preview. If review=required, use mode request with plan_id and wait for owner approval. Preview again. Only run an approved or unguarded plan with its exact plan_id and unchanged manual. Recover by previewing the same run_id. Set preflight=true only for a guard designed for exit 42. The first check then continues on 0 and skips remaining steps on 42 (already_satisfied). Stop on failed, interrupted, cancelled or unknown results. A staged download still requires zterminal_fetch. Commands and remote paths are never accepted."
+    )]
+    async fn runbook(&self, Parameters(input): Parameters<Run>) -> CallToolResult {
+        let Some(client) = &self.tasks else {
+            return error("access_denied");
+        };
+        let id = match (&input.mode, input.plan_id.as_deref()) {
+            (Mode::Preview, None) => None,
+            (Mode::Request, Some(id)) if input.wait_seconds.is_none() => {
+                return reply(
+                    client,
+                    client
+                        .request_review(&input.manual, id)
+                        .await
+                        .map(|plan| Reply::Plan { plan }),
+                );
+            }
+            (Mode::Run, Some(id)) => Some(id),
+            _ => return error("invalid_runbook"),
+        };
+        let wait = input.wait_seconds.unwrap_or(5);
+        if wait > 20 {
+            return error("invalid_runbook");
+        }
+        reply(
+            client,
+            client
+                .runbook(&input.manual, id, std::time::Duration::from_secs(wait))
+                .await
+                .map(|plan| Reply::Plan { plan }),
+        )
+    }
+
+    #[tool(
         name = "zterminal_download",
         description = "Stage an approved remote file. Poll zterminal_task until succeeded, then use zterminal_fetch with a new local basename. Never infer a local save from staging."
     )]
@@ -112,6 +183,24 @@ impl Server {
             request_id: args.request_id,
         };
         reply(client, client.call(Request::Download { job }).await)
+    }
+
+    #[tool(
+        name = "zterminal_resume_download",
+        description = "Explicitly resume the original interrupted download. Rechecks the approved source and any cached prefix. After service restart the same task reads from the beginning. Fetch only after success."
+    )]
+    async fn resume_download(&self, Parameters(args): Parameters<TaskRef>) -> CallToolResult {
+        let Some(client) = &self.tasks else {
+            return error("access_denied");
+        };
+        reply(
+            client,
+            client
+                .call(Request::ResumeDownload {
+                    task_id: args.task_id,
+                })
+                .await,
+        )
     }
 
     #[tool(
@@ -159,7 +248,7 @@ impl Server {
         name = "zterminal_cancel",
         description = "Request cancellation of your task. Poll zterminal_task until terminal state. Cancelling and unknown do not confirm that a remote process stopped."
     )]
-    async fn cancel(&self, Parameters(args): Parameters<Cancel>) -> CallToolResult {
+    async fn cancel(&self, Parameters(args): Parameters<TaskRef>) -> CallToolResult {
         let Some(client) = &self.tasks else {
             return error("access_denied");
         };

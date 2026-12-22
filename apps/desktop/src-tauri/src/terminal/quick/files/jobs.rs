@@ -4,7 +4,7 @@ use super::{
     IO, MAX, Progress, Report, Result, SIZE, UNSAFE, absent, copy, operations, source, store,
     verify,
 };
-use crate::vault::Vault;
+use crate::{local_fs, vault::Vault};
 use ring::{
     aead,
     rand::{SecureRandom, SystemRandom},
@@ -17,7 +17,6 @@ use serde::{Deserialize, Serialize};
 use std::{
     fs,
     io::Read,
-    os::unix::fs::{MetadataExt, OpenOptionsExt},
     path::{Path, PathBuf},
     sync::Mutex,
     time::{SystemTime, UNIX_EPOCH},
@@ -75,9 +74,6 @@ pub struct Job {
     inode: Option<(u64, u64)>,
 }
 
-fn identity(meta: &fs::Metadata) -> (u64, u64) {
-    (meta.dev(), meta.ino())
-}
 fn name(path: &Path) -> Result<&str> {
     let n = path.file_name().and_then(|n| n.to_str()).ok_or(UNSAFE)?;
     operations::check_name(n)?;
@@ -93,7 +89,8 @@ impl Job {
         bytes: Option<u64>,
     ) -> Result<Self> {
         let meta = local.symlink_metadata().map_err(|_| UNSAFE)?;
-        if local.canonicalize().map_err(|_| UNSAFE)? != local || local.to_str().is_none() {
+        if local_fs::checked_path(&local).map_err(|_| UNSAFE)? != local || local.to_str().is_none()
+        {
             return Err(UNSAFE);
         }
         let (remote, name, total) = if upload {
@@ -103,7 +100,7 @@ impl Job {
             let filename = name(&local)?;
             (operations::child(remote, filename)?, filename, meta.len())
         } else {
-            if !meta.is_dir() || meta.mode() & 0o022 != 0 {
+            if !local_fs::directory(&meta) {
                 return Err("unsafe_folder");
             }
             (
@@ -112,6 +109,9 @@ impl Job {
                 bytes.ok_or(SIZE)?,
             )
         };
+        if !upload && (remote.contains('\\') && cfg!(windows) || !local_fs::component(name)) {
+            return Err(UNSAFE);
+        }
         super::validate(&remote, Some(total))?;
         if total > MAX {
             return Err(SIZE);
@@ -119,7 +119,7 @@ impl Job {
         Ok(Self {
             host_id: host.id.clone(),
             revision: host.revision.clone(),
-            identity: identity(&meta),
+            identity: local_fs::identity(&local, &meta)?,
             digest: None,
             staged: false,
             inode: None,
@@ -174,12 +174,12 @@ impl Job {
     }
     fn check_local(&self) -> Result<()> {
         let meta = self.local.symlink_metadata().map_err(|_| STALE)?;
-        if identity(&meta) != self.identity
-            || self.local.canonicalize().map_err(|_| STALE)? != self.local
+        if local_fs::identity(&self.local, &meta)? != self.identity
+            || local_fs::checked_path(&self.local).map_err(|_| STALE)? != self.local
             || if self.info.upload {
                 !meta.is_file() || meta.len() != self.info.total
             } else {
-                !meta.is_dir() || meta.mode() & 0o022 != 0
+                !local_fs::directory(&meta)
             }
         {
             return Err(STALE);
@@ -270,7 +270,6 @@ impl Jobs {
         }
         op(state.as_mut().ok_or(STORAGE)?)
     }
-    #[cfg(target_os = "macos")]
     pub fn suspend(&self, revision: &str) {
         if let Ok(mut state) = self.0.lock()
             && let Some(book) = state.as_mut()
@@ -455,14 +454,7 @@ impl Jobs {
 }
 
 fn local_file(path: &Path, create: bool) -> Result<fs::File> {
-    let file = fs::OpenOptions::new()
-        .read(true)
-        .write(create)
-        .create_new(create)
-        .mode(0o600)
-        .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
-        .open(path)
-        .map_err(|_| STALE)?;
+    let file = local_fs::open(path, create, create).map_err(|_| STALE)?;
     if !file.metadata().is_ok_and(|m| m.is_file()) {
         return Err(UNSAFE);
     }
@@ -523,11 +515,7 @@ async fn append(
 impl Job {
     fn check_stage(&self, file: &fs::File) -> Result<u64> {
         let meta = file.metadata().map_err(|_| STALE)?;
-        if !meta.is_file()
-            || meta.nlink() != 1
-            || meta.mode() & 0o077 != 0
-            || Some(identity(&meta)) != self.inode
-        {
+        if !local_fs::private_file(file) || Some(local_fs::id(file)?) != self.inode {
             return Err(STALE);
         }
         Ok(meta.len())
@@ -606,7 +594,7 @@ impl Job {
             return Err(UNSAFE);
         }
         let file = local_file(&self.local, false)?;
-        if identity(&file.metadata().map_err(|_| IO)?) != self.identity {
+        if local_fs::id(&file)? != self.identity {
             return Err(STALE);
         }
         let mut file = tokio::fs::File::from_std(file);
@@ -683,19 +671,14 @@ impl Job {
         }
         let mut remote = source(sftp, &self.info.remote, total).await?;
         let (mut local, size) = if self.staged {
-            let f = fs::OpenOptions::new()
-                .read(true)
-                .write(true)
-                .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
-                .open(&stage)
-                .map_err(|_| STALE)?;
+            let f = local_fs::open(&stage, true, false).map_err(|_| STALE)?;
             let len = self.check_stage(&f)?;
             let mut f = tokio::fs::File::from_std(f);
             compare_prefix(&mut remote, &mut f, len, total, report).await?;
             (f, len)
         } else {
             let f = local_file(&stage, true)?;
-            self.inode = Some(identity(&f.metadata().map_err(|_| IO)?));
+            self.inode = Some(local_fs::id(&f)?);
             self.staged = true;
             save(self)?;
             (tokio::fs::File::from_std(f), 0)
@@ -722,14 +705,8 @@ impl Job {
             bytes: total,
             total,
         })?;
-        use rustix::fs::{CWD, RenameFlags, renameat_with};
-        renameat_with(CWD, stage, CWD, dest, RenameFlags::NOREPLACE).map_err(|e| {
-            if e == rustix::io::Errno::EXIST {
-                "destination_exists"
-            } else {
-                IO
-            }
-        })
+        drop(local);
+        local_fs::publish(&stage, &dest)
     }
 }
 

@@ -5,7 +5,9 @@ import { maskAddresses, protectOutputAddresses } from "./outputAddresses.ts";
 // Only AI suggestions can carry this link. Never recover an intent from
 // arbitrary shell text or from the last conversation in the tab.
 export type Origin = { revision: string; question: string; command: string; step?: number };
+export type Sample = "selection" | "tail" | "visible" | "silent";
 export type OutputExcerpt = {
+  sample?: Sample;
   title: string; text?: string; note: string; origin?: Origin; command?: string;
   exitCode?: number; localAnswer?: string; restore?: (answer: string) => string;
 };
@@ -29,6 +31,7 @@ export function privateText(text: string) {
 
 function redactAccounts(text: string) {
   return text
+    .replace(/([A-Za-z]:\\Users\\)[^\\\s]+/gi, "$1<用户>")
     .replace(/\/(Users|home)\/[^/\s]+/g, "/$1/<用户>")
     .replace(/\b[\w.+-]+@[\w.-]+\b/g, "<账号>");
 }
@@ -36,11 +39,16 @@ function redactAccounts(text: string) {
 // A command may print a bare secret even if the output itself looks harmless.
 // Also check short credential flags which do not contain the word "password".
 function unsafeSource(command: string) {
+  // Only metadata queries with plain operands can safely name folders
+  // such as ./history or ./set. Keep shell syntax and content readers strict.
+  const listing = /^(?:ls|du|stat|Get-ChildItem|Get-Item)(?: +[-./\w\\\u3400-\u9fff]+)+$/i.test(command);
+  const words = listing ? command.replace(/(?:^| )((?:[\w.-]+\/|\/)+)(?:history|set|token-count\.txt)(?=$| )/gi, " $1item") : command;
   if (privateText(command) ||
-    /(?:^|[\s/|;&(])(?:env|printenv|set|export|history|security|keychain|pass|op|gpg|sshpass)(?=$|[\s|;&)])/i.test(command) ||
-    /\$\{?\w*(?:pass|secret|token|key)|(?:^|[\/\s])\.(?:env|ssh|aws|gnupg|kube)\b|\b(?:secrets?|id_rsa|id_ed25519)\b|\.pem\b/i.test(command) ||
-    /(?:password|passwd|token|api.?key|credential|passphrase|cookie|authorization|private.?key|密钥|密码|口令|令牌|验证码)/i.test(command) ||
-    /(?:^|\s)(?:--(?:user|proxy-user|pass|key|cert|identity-file)[ =]|-u\s*\S+:)/.test(command)) return true;
+    /\b(?:env|cert|variable):|\b(?:get-credential|get-secret|convertfrom-securestring|read-host|cmdkey|doskey|vaultcmd|Get-History|Get-Variable)\b|\\(?:\.ssh|\.aws|\.env)\b/i.test(words) ||
+    /(?:^|[\s/|;&(])(?:env|printenv|set|export|history|security|keychain|pass|op|gpg|sshpass)(?=$|[\s|;&)])/i.test(words) ||
+    /\$\{?\w*(?:pass|secret|token|key)|(?:^|[\/\s])\.(?:env|ssh|aws|gnupg|kube)\b|\b(?:secrets?|id_rsa|id_ed25519)\b|\.pem\b/i.test(words) ||
+    /(?:password|passwd|token|api.?key|credential|passphrase|cookie|authorization|private.?key|密钥|密码|口令|令牌|验证码)/i.test(words) ||
+    /(?:^|\s)(?:--(?:user|proxy-user|pass|key|cert|identity-file)[ =]|-u\s*\S+:)/.test(words)) return true;
   // Short options are tool-specific and case-sensitive, e.g. MySQL -P is a port.
   return /\b(?:mysql\w*|mariadb\w*)\b.*\s-p\S/.test(command)
     || /\bredis-cli\b.*\s-a/.test(command)
@@ -78,10 +86,11 @@ export function excerpt(raw: string, selected: boolean, clipped = false): Output
   if (lines > 80 || encoder.encode(text).length > maxBytes) return { title, note: tooLarge };
   const safe = protectOutputAddresses(redactAccounts(text));
   if (encoder.encode(safe.text).length > maxBytes) return { title, note: tooLarge };
+  const sample: Sample = selected ? "selection" : clipped ? "tail" : "visible";
   const scope = selected ? "所选 " : clipped ? "仅可见的末尾 " : "最近一次输出 · ";
   const note = scope + lines + " 行";
-  if (safe.localAnswer) return { title, ...safe, note: note + " · 本地解读" };
-  return { title, ...safe, note: note + (safe.text === text ? "" : " · 已隐去部分标识") };
+  if (safe.localAnswer) return { title, sample, ...safe, note: note + " · 本地解读" };
+  return { title, sample, ...safe, note: note + (safe.text === text ? "" : " · 已隐去部分标识") };
 }
 
 function visibleRow(term: Terminal, row: number, trim = true) {
@@ -98,7 +107,7 @@ export function trackOutput(term: Terminal, expectsMarkers: () => boolean = () =
   let prefix = "";
   let manual = false;
   let promptSign: string | undefined;
-  const sign = (prompt: string) => prompt.match(/[#$%❯➜]/u)?.[0];
+  const sign = (prompt: string) => prompt.startsWith("PS ") ? "PS>" : prompt.match(/[#$%❯➜]/u)?.[0];
   let start: IMarker | undefined;
   let end: IMarker | undefined;
   let origin: Origin | undefined;
@@ -243,8 +252,9 @@ export function trackOutput(term: Terminal, expectsMarkers: () => boolean = () =
     if (!value.text) return value;
     if (!submitted || submitted.isDisposed) return { title: value.title, note: blocked };
     const echo = echoedCommand();
-    if (echo === undefined || unsafeSource(echo) || (origin && unsafeSource(origin.command)))
-      return { title: value.title, note: blocked };
+    if (echo === undefined) return { title: value.title, note: "无法核对完整的命令回显，未发送。" };
+    if (unsafeSource(echo) || (origin && unsafeSource(origin.command)))
+      return { title: value.title, note: "命令或参数可能涉及凭据，未发送命令和输出。" };
     const context = exitCode === undefined ? value : { ...value, exitCode };
     if (origin) {
       const command = maskAddresses(redactAccounts(origin.command));
@@ -307,7 +317,7 @@ export function trackOutput(term: Terminal, expectsMarkers: () => boolean = () =
     }
     const text = rows.join("\n");
     const result = !text.trim() && !clipped && finishedSilently()
-      ? { title, note: "没有文本输出 · " + (exitCode === undefined ? "退出码未知" : "退出码 " + exitCode),
+      ? { title, sample:"silent" as const, note: "没有文本输出 · " + (exitCode === undefined ? "退出码未知" : "退出码 " + exitCode),
           text: exitCode === undefined ? "没有可见的文本输出，退出码未知。" : "没有可见的文本输出。" }
       : excerpt(text, false, clipped);
     return withContext(result);

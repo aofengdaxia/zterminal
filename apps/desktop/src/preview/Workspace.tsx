@@ -1,3 +1,4 @@
+import { appBuild } from "../build";
 import { isTauri } from "@tauri-apps/api/core";
 import { liveDatabases } from "../database/client";
 import { findShortcut, newTabShortcut } from "../newTabShortcut";
@@ -33,7 +34,7 @@ import {
 } from "lucide-react";
 import icon from "../../icon.svg";
 import { OwnerHosts } from "../OwnerHosts";
-import { ownerSupported, localShell, localTerminalSupported, macHostsSupported, type SavedHost } from "../owner";
+import { ownerSupported, localShell, localTerminalSupported, personalHost, type SavedHost } from "../owner";
 import type { Host } from "./model";
 import type { Tab, ResourceKind, ToolKind, TabKind, Edge } from "./layout";
 import { Distro, Metric } from "./Visuals";
@@ -66,7 +67,8 @@ const icons = {
 const tools: ToolKind[] = ["books", "tasks", "settings", "help"];
 
 export function tabTitle(tab: Tab, host: Host) {
-  if (tab.kind === "editor") return (tab.dirty ? "● " : "") + tab.file.name;
+  if (tab.kind === "editor") return (tab.dirty ? "● " : "") + tab.file.name + " · " + (tab.target?.profile.alias ?? (tab.file.demo ? "示例" : "本机"));
+  if (tab.kind === "database" && tab.databaseLabel) return tab.databaseLabel + (tab.number>1 ? " · "+tab.number : "");
   const name = tab.kind === "sftp" ? "文件 · " + tab.target.profile.alias :
     tab.kind === "shell" ? (tab.target ? tab.target.profile.alias : "本地 " + localShell()) :
     tab.kind === "terminal"
@@ -120,7 +122,7 @@ export function TabStrip({
 }) {
   const [menu, setMenu] = useState(false);
   const menuBox = useRef<HTMLDivElement>(null);
-  const remoteFileHost = active.kind === "shell" && macHostsSupported() ? active.target : null;
+  const remoteFileHost = active.kind === "shell" && personalHost(active.target) ? active.target : null;
   const rail = useRef<HTMLDivElement>(null);
   const selected = useRef<HTMLDivElement>(null);
   const [overflow, setOverflow] = useState(false);
@@ -177,7 +179,7 @@ export function TabStrip({
   const dragRegion = isTauri() && localShell() === "zsh" ? "true" : undefined;
   return (
     <header className="tabs" data-tauri-drag-region={dragRegion}>
-      <img className="app-logo" width="25" height="25" src={icon} alt="zterminal" draggable={false}
+      <img className="app-logo" width="25" height="25" src={icon} alt="zterminal" title={appBuild} draggable={false}
         data-tauri-drag-region={dragRegion} />
       {overflow && (
         <button className="icon-btn shift" title="较早的标签" onClick={() => scroll(-1)}>
@@ -201,7 +203,7 @@ export function TabStrip({
               <button
                 className="tab-name"
                 aria-pressed={t.id === active.id}
-                title={label + " · 拖到窗格边缘分屏"}
+                title={label + (t.kind==="editor" && t.target ? " · "+t.location : "") + " · 拖到窗格边缘分屏"}
                 onClick={() => choose(t.id)}
                 onDoubleClick={hasSplit ? toggleZoom : undefined}
                 onPointerDown={(e) => begin(e, t.id)}
@@ -239,18 +241,18 @@ export function TabStrip({
         <div className="demo-sign live-sign" title="操作会影响真实主机">
           <Signal /><span>{kindNames[active.kind]}</span>
         </div>
-      ) : active.kind==="books" && (ownerSupported() || macHostsSupported()) ? (
+      ) : active.kind==="books" && (ownerSupported() || localTerminalSupported()) ? (
         <div className="demo-sign live-sign" title="手册保存在本机"><BookOpen/><span>本机手册</span></div>
       ) : active.kind === "database" && liveDatabases() ? (
         <div className="demo-sign live-sign" title="连接后将操作真实数据库">
           <Database /><span>真实数据库</span>
         </div>
-      ) : active.kind === "settings" && macHostsSupported() ? (
+      ) : active.kind === "settings" && localTerminalSupported() ? (
         <div className="demo-sign live-sign" title="模型列表和测试将访问配置的服务">
           <Settings /><span>本机设置</span>
         </div>
       ) : liveTasks ? (
-        <div className="demo-sign live-sign" title={macHostsSupported() ? "管理本机的文件传输任务" : "操作会影响真实后台任务"}>
+        <div className="demo-sign live-sign" title="管理文件传输与已授权的后台任务">
           <Signal />
           <span>真实任务</span>
         </div>
@@ -387,10 +389,8 @@ export function NewTab({
       </div>
       {kind === "files" && (supported() || !live) && <button className="secondary doc-open" onClick={()=>openDocument({op:"pick"})}>
         <FilePenLine />{live ? "打开本地文档" : "文档编辑示例"}</button>}
-      {macHostsSupported() || ownerSupported() ? (
+      {localTerminalSupported() || ownerSupported() ? (
         <OwnerHosts files={kind === "files"} openShell={openShell} openFiles={openFiles} />
-      ) : live ? (
-        <p>当前 Windows 版本支持本地终端和文档编辑，尚未接入 SSH 和文件传送。</p>
       ) : (
         <Connections
           key={kind}

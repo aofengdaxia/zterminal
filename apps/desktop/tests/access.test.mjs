@@ -6,6 +6,20 @@ const host = { id: "host", revision: "v1" };
 const check = { ...newDraft(), account: "12003", path: "/usr/local/check", scope: "orders" };
 const file = { ...check, path: "/srv/report 订单.csv", bytes: "1073741824", sha256: "AB".repeat(32) };
 
+test("only the owner can pin literal check arguments and the working directory", () => {
+  const fixed = { ...check, args: "--mode\r\n状态 核对\r\n", cwd: "/srv/站点 A" };
+  assert.deepEqual(buildGrant(host, fixed).rule, {
+    kind: "check", program: check.path, args: ["--mode", "状态 核对"], cwd: fixed.cwd,
+  });
+  for (const args of ["$HOME", "a;b", "a\n\nb", "--token=example", "x".repeat(257), "a\n".repeat(17)])
+    assert.equal(typeof buildGrant(host, { ...fixed, args }), "string");
+  for (const cwd of ["srv/app", "/srv/../app", "/srv/'", "/srv/a;id"])
+    assert.equal(typeof buildGrant(host, { ...fixed, cwd }), "string");
+  assert.deepEqual(buildGrant(host, { ...fixed, ...file, kind: "download" }).rule, {
+    kind: "download", source: file.path, bytes: Number(file.bytes), sha256: file.sha256.toLowerCase(),
+  });
+});
+
 test("the reviewed host revision and account apply to exactly one action", () => {
   const grant = buildGrant(host, check);
   assert.deepEqual(grant, {

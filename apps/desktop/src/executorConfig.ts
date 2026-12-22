@@ -1,6 +1,6 @@
 export type Route = {
   name: string;
-  broker_uid: number;
+  broker_uid: number | string;
   command: string;
   socket: string;
 };
@@ -12,7 +12,7 @@ export type Client = "Codex" | "Claude Code";
 export function mcpConfig(route: Route, client: Client, files: Toolset) {
   const env = {
     ZTERMINAL_EXECUTOR: route.name,
-    ZTERMINAL_BRIDGE_UID: String(route.broker_uid),
+    [typeof route.broker_uid === "string" ? "ZTERMINAL_BRIDGE_SID" : "ZTERMINAL_BRIDGE_UID"]: String(route.broker_uid),
     ZTERMINAL_BRIDGE_SOCKET: route.socket,
     ...(files === "none" ? {} : { ZTERMINAL_MCP_FILES: files }),
   };

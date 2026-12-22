@@ -22,6 +22,10 @@ pub enum Event {
     Finished,
     Recovered,
     PublishStarted,
+    ReviewRequested,
+    ReviewApproved,
+    ReviewRejected,
+    ReviewExpired,
 }
 
 #[derive(Clone, Serialize, Deserialize)]
@@ -33,6 +37,8 @@ pub struct Entry {
     pub host_id: Option<String>,
     pub grant_id: Option<String>,
     pub task_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub review_id: Option<String>,
     pub action: Option<Action>,
     pub state: Option<State>,
     pub exit_code: Option<u32>,

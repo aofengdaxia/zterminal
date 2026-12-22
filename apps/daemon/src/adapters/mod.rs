@@ -10,6 +10,7 @@ pub enum Failure {
     AccessDenied,
     HostKeyUnknown,
     HostKeyChanged,
+    #[cfg(any(test, unix))]
     TargetNotAllowed,
     CredentialLocked,
     CredentialMissing,
@@ -25,6 +26,7 @@ pub enum Failure {
     NotFound,
     DuplicateAlias,
     ConfirmationExpired,
+    #[cfg(unix)]
     KeyringUnavailable,
     MasterKeyMissing,
     StorageUnavailable,

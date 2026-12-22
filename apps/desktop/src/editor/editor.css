@@ -385,6 +385,8 @@
   }
   .doc-tools:has(.doc-collapse) .doc-buttons {
     width: 100%;
+    min-width: 0;
+    flex-wrap: wrap;
     justify-content: space-between;
   }
   .doc-actions .doc-format,
@@ -404,5 +406,15 @@
   }
   .doc-tools {
     overflow-x: auto;
+  }
+}
+
+@container (max-width: 330px) {
+  .doc-tools:has(.doc-collapse) { padding-inline: 6px; gap: 3px; }
+  .doc-tools:has(.doc-collapse) .doc-buttons button {
+    min-width: 0;
+    flex: 1 1 24px;
+    padding: 4px 2px;
+    margin-inline: 0;
   }
 }

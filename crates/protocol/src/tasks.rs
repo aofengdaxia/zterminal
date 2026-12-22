@@ -1,6 +1,9 @@
 //! A separate v1 transport for scoped, non-interactive tasks. Only the owner
 //! RPC accepts rules. Task clients cannot choose a UID, command or remote path.
-use crate::{Action, VisibleHost};
+use crate::{
+    Action, VisibleHost,
+    runbook::{Access, Book, Plan, RunStep},
+};
 use serde::{Deserialize, Serialize};
 
 pub const MAX_UPLOAD: usize = 1024 * 1024 * 1024;
@@ -20,6 +23,11 @@ pub enum Rule {
     },
     Check {
         program: String,
+        // Frozen by the owner, never part of a task submission.
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        args: Vec<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        cwd: Option<String>,
     },
     Upload {
         destination: String,
@@ -46,6 +54,8 @@ pub struct Grant {
     pub uid: u32,
     pub host_id: String,
     pub scope: String,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub review_required: bool,
     pub expires_at: u64,
     pub timeout_seconds: u64,
     pub rule: Rule,
@@ -62,6 +72,17 @@ pub struct Submission {
 #[derive(Serialize, Deserialize)]
 #[serde(tag = "op", rename_all = "snake_case", deny_unknown_fields)]
 pub enum Request {
+    Inspect {},
+    Preview {
+        book: Book,
+    },
+    RequestReview {
+        book: Book,
+        plan_id: String,
+    },
+    RunStep {
+        step: RunStep,
+    },
     ReadLogs {
         job: Submission,
     },
@@ -93,6 +114,9 @@ pub enum Request {
         check_scope: String,
         bytes: usize,
     },
+    ResumeDownload {
+        task_id: String,
+    },
     Resume {
         task_id: String,
         bytes: usize,
@@ -110,6 +134,7 @@ pub enum Request {
 impl Request {
     pub fn body_len(&self) -> Option<usize> {
         match self {
+            Self::RunStep { step } => step.valid().then_some(step.bytes.unwrap_or_default()),
             Self::Upload { bytes, .. } => (*bytes <= 1024 * 1024).then_some(*bytes),
             Self::Stream { bytes, .. }
             | Self::Deliver { bytes, .. }
@@ -267,6 +292,8 @@ impl Task {
 #[derive(Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
 pub enum Reply {
+    Access { access: Access },
+    Plan { plan: Plan },
     Delivery { delivery: Box<Delivery> },
     File { bytes: usize, sha256: String },
     Output { page: OutputPage },

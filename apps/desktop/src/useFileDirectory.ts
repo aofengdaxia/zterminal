@@ -43,17 +43,19 @@ export function useFileDirectory(source: Source, restore?: { current: LastDirect
   const [pages, paginate] = useState<Cursor[]>([]);
   const [history, remember] = useState<Trail>({ back: [], forward: [] });
   const [loading, wait] = useState(true);
+  const [draft, edit] = useState<string>();
   const [failure, fail] = useState<{ message: string; nav: Navigation }>();
   const serial = useRef(0);
   async function read(path: string | null, cursors: Cursor[] = [], move?: Navigation["move"]) {
     const nav = { path, pages: cursors, move };
     const id = ++serial.current;
     wait(true);
-    fail(undefined);
     try {
       const result = await list(source, nav);
       if (id !== serial.current) return;
       const start = path === null && move !== "choose" ? result.path : home;
+      fail(undefined);
+      edit(undefined);
       setHome(start);
       show(result);
       paginate(cursors);
@@ -61,7 +63,8 @@ export function useFileDirectory(source: Source, restore?: { current: LastDirect
       if (restore) restore.current = { home: start, path: result.path };
     } catch (e) {
       if (id !== serial.current || e === "cancelled") return;
-      const target = side === "remote" && path && dir?.path !== path ? "无法打开 " + path + " · " : "";
+      if (path && dir?.path !== path) edit(path);
+      const target = path && dir?.path !== path ? "无法打开 " + path + " · " : "";
       fail({ message: target + message(typeof e === "string" ? e : "directory_unavailable"), nav });
     } finally {
       if (id === serial.current) wait(false);
@@ -93,11 +96,17 @@ export function useFileDirectory(source: Source, restore?: { current: LastDirect
     history,
     loading,
     error: failure?.message,
+    draft,
+    edit: (value: string) => {
+      edit(value);
+      if (failure && value !== failure.nav.path) fail(undefined);
+    },
+    unresolved: !!failure || (draft !== undefined && draft !== dir?.path),
     read,
     go,
     refresh,
     retry,
-    clear: () => fail(undefined),
+    clear: () => { fail(undefined); edit(undefined); },
   };
 }
 

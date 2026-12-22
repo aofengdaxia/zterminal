@@ -9,7 +9,9 @@ import { createInterface } from "node:readline";
 import { fileURLToPath } from "node:url";
 
 const root = fileURLToPath(new URL("../", import.meta.url));
-const debug = resolve(root, process.env.CARGO_TARGET_DIR || "target", "debug");
+const tools = process.env.ZTERMINAL_TEST_BIN_DIR
+  ? resolve(process.env.ZTERMINAL_TEST_BIN_DIR)
+  : resolve(root, process.env.CARGO_TARGET_DIR || "target", "debug");
 export const orders = {
   id: "h-orders",
   alias: "orders-test",
@@ -33,7 +35,7 @@ export function supervisor(bindings) {
   if (process.platform !== "linux") throw new Error("This supervised-channel experiment requires Linux.");
   const dir = mkdtempSync(join(tmpdir(), "zt-lab-"));
   const base = { ZTERMINAL_RUNTIME_DIR: dir, LANG: "C.UTF-8", PATH: "/usr/bin:/bin" };
-  const daemon = spawn(join(debug, "zterminald"), ["--controlled", ...bindings], {
+  const daemon = spawn(join(tools, "zterminald"), ["--controlled", ...bindings], {
     env: { ...base, LISTEN_FDS: String(bindings.length + 1) },
     stdio: ["ignore", "ignore", "pipe", "pipe", ...bindings.map(() => "pipe")],
   });
@@ -77,7 +79,7 @@ export function supervisor(bindings) {
     }
     const binary = desktop
       ? join(root, "apps/desktop/src-tauri/target/debug/zterminal-desktop")
-      : join(debug, client === "mcp" ? "zterminal-mcp" : "zterminal");
+      : join(tools, client === "mcp" ? "zterminal-mcp" : "zterminal");
     const child = spawn(binary, client === "cli" ? ["hosts", "list", "--json"] : [], {
       env,
       stdio: ["pipe", "pipe", "inherit", socket],

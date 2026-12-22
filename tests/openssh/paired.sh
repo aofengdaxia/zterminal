@@ -26,12 +26,13 @@ trap cleanup EXIT
 for role in ssh-target executor sender; do
     machine_image=$image
     if [[ "$role" == sender ]]; then machine_image=$sender_image; fi
-    machines+=("$(docker run --rm -d --network "$net" --network-alias "$role" "$machine_image" sleep 600)")
+    machine=$(docker run --rm -d --tmpfs /zt-tools:rw,exec,nosuid,size=900m --network "$net" --network-alias "$role" "$machine_image" sleep 600)
+    machines+=("$machine")
 done
 target=${machines[0]} executor=${machines[1]} sender=${machines[2]}
 install_binary() {
-    docker cp -L "$1" "$2:/usr/local/bin/$3"
-    docker exec "$2" chmod 755 "/usr/local/bin/$3"
+    # Keep test executables off the container's copy-on-write layer.
+    docker exec -i "$2" sh -ec 'cat > /zt-tools/"$1"; chmod 755 /zt-tools/"$1"; ln -s /zt-tools/"$1" /usr/local/bin/"$1"' sh "$3" <"$1"
 }
 for machine in "$sender" "$executor"; do
     for binary in zterminal zterminal-bridge; do install_binary "$bin/$binary" "$machine" "$binary"; done
@@ -52,11 +53,48 @@ docker exec -u desktop "$executor" cat /home/desktop/identity.pub |
     docker exec -i -u sshtrial "$target" sh -ec 'umask 077; mkdir /home/sshtrial/.ssh; cat > /home/sshtrial/.ssh/authorized_keys'
 docker exec -u desktop "$executor" sh -ec 'printf "sshtrial:"; cat /home/desktop/test-password' |
     docker exec -i "$target" chpasswd
+# Verify exact working directory, argument boundaries and UTF-8 over SSH.
+# The test account never evaluates any submitted command.
+docker exec -i "$target" sh -ec 'cat >/usr/local/bin/fixed-guard; chmod 755 /usr/local/bin/fixed-guard' <<'GUARD'
+#!/bin/sh
+case "$SSH_ORIGINAL_COMMAND" in
+    /usr/local/bin/ready) exit 0 ;;
+    /usr/local/bin/installed) exit 42 ;;
+    /usr/local/bin/incompatible) exit 7 ;;
+    "cd '/home/sshtrial' && exec /usr/local/bin/config-check '--mode' '状态 核对'")
+        export SSH_ORIGINAL_COMMAND=/usr/local/bin/config-check ;;
+    /usr/local/bin/config-check) exit 126 ;;
+    /usr/lib/openssh/sftp-server)
+        if [ -f /home/sshtrial/cut ]; then
+            exec python3 /usr/local/bin/short-read.py
+        fi ;;
+esac
+exec /usr/local/bin/trial-guard
+GUARD
+# Simulate loss of the target SSH connection in the middle of a packet.
+docker exec -i "$target" sh -ec 'cat >/usr/local/bin/short-read.py' <<'PY'
+import subprocess, sys
+server = subprocess.Popen(["/usr/lib/openssh/sftp-server", "-u", "077",
+                           "-d", "/home/sshtrial/inbox"], stdin=sys.stdin.buffer,
+                          stdout=subprocess.PIPE)
+try:
+    left = 1024 * 1024 + 37
+    while left:
+        block = server.stdout.read1(left)
+        if not block:
+            break
+        sys.stdout.buffer.write(block)
+        sys.stdout.buffer.flush()
+        left -= len(block)
+finally:
+    server.kill()
+    server.wait()
+PY
 docker exec "$target" sh -ec '
     ssh-keygen -q -t ed25519 -N "" -f /run/test-host
     /usr/sbin/sshd -f /dev/null -h /run/test-host -p 22222 \
         -o AllowUsers=sshtrial -o DisableForwarding=yes -o PermitTTY=no \
-        -o "Subsystem=sftp /usr/lib/openssh/sftp-server" -o ForceCommand=/usr/local/bin/trial-guard \
+        -o "Subsystem=sftp /usr/lib/openssh/sftp-server" -o ForceCommand=/usr/local/bin/fixed-guard \
         -o PermitRootLogin=no -o UsePAM=no'
 docker exec "$target" ssh-keygen -l -E sha256 -f /run/test-host.pub |
     awk '{print $2}' | docker exec -i -u desktop "$executor" sh -c 'cat >/home/desktop/expected'
@@ -89,27 +127,35 @@ pair assistant assistant 12003 "$pin"
 pair inspector inspector 12005 "$pin"
 pair mismatch assistant 12003 "$wrong_pin"
 docker exec -u assistant "$sender" sh -ec 'test ! -r /home/desktop/.zterminal-bridge/assistant/master.key'
-docker exec -d "$executor" sh -ec '
-    export HOME=/home/authsvc XDG_RUNTIME_DIR=/run/authsvc DBUS_SESSION_BUS_ADDRESS=unix:path=/run/authsvc/bus
-    service() { setpriv --reuid=authsvc --regid=authsvc --init-groups --no-new-privs "$@"; }
-    service dbus-daemon --session --fork --address="$DBUS_SESSION_BUS_ADDRESS"
-    head -c 32 /dev/urandom | base64 | service gnome-keyring-daemon --foreground --unlock --components=secrets >/dev/null &
-    for i in $(seq 1 60); do
-        if service gdbus call --session --dest org.freedesktop.DBus --object-path /org/freedesktop/DBus \
-            --method org.freedesktop.DBus.NameHasOwner org.freedesktop.secrets | grep -q true &&
-            service gdbus call --session --dest org.freedesktop.secrets \
-            --object-path /org/freedesktop/secrets/collection/login \
-            --method org.freedesktop.DBus.Properties.Get org.freedesktop.Secret.Collection Locked \
-            2>/dev/null | grep -q "<false>"; then exec setpriv --reuid=authsvc --regid=authsvc --init-groups \
-                --no-new-privs zterminald --owner-service 12002; fi
-        sleep .1
-    done
-    exit 1'
-for action in ready enroll; do
-    docker exec -e ZTERMINAL_AUTH_UID=12001 -e HOME=/home/desktop -u desktop "$executor" owner_probe "$action"
-done
+# No graphical session, D-Bus session or unlocked keyring on the executor.
+start_service() {
+    docker exec -d -u authsvc -e HOME=/home/authsvc "$executor" zterminald --headless 12002
+}
+start_service
+docker exec -e ZTERMINAL_AUTH_UID=12001 -e HOME=/home/desktop -u desktop "$executor" owner_probe ready
+docker cp tests/openssh/enroll.py "$executor:/usr/local/bin/enroll.py"
+docker exec "$executor" chmod 644 /usr/local/bin/enroll.py
+manage() {
+    docker exec -e ZTERMINAL_AUTH_UID=12001 -e HOME=/home/desktop -u desktop "$executor" python3 /usr/local/bin/enroll.py "$1"
+}
+manage enroll
 run() { docker exec "$1" python3 -u /usr/local/bin/paired.py "$2"; }
 run "$executor" grant
+docker exec -u assistant "$executor" sh -ec 'test ! -r /home/authsvc/.zterminal-headless/12002/master.key'
+docker exec -u authsvc "$executor" sh -ec '
+    cd /home/authsvc/.zterminal-headless/12002
+    test "$(stat -c %a master.key)" = 600
+    test "$(stat -c %a hosts.zt)" = 600
+    ! grep -aq sshtrial hosts.zt
+    for pid in /proc/[0-9]*; do
+        if [ "$(cat "$pid/comm" 2>/dev/null)" = zterminald ]; then
+            kill -TERM "${pid##*/}"
+            for i in $(seq 1 100); do test -d "$pid" || exit 0; sleep .05; done
+        fi
+    done
+    exit 1'
+start_service
+docker exec -e ZTERMINAL_AUTH_UID=12001 -e HOME=/home/desktop -u desktop "$executor" owner_probe ready
 docker exec -d -u desktop -e HOME=/home/desktop "$sender" zterminal-bridge listen --name assistant
 docker exec "$sender" sh -ec 'for i in $(seq 1 80); do test ! -S /tmp/zterminal-bridge-12002/assistant.sock || exit 0; sleep .05; done; exit 1'
 run "$sender" managed
@@ -152,10 +198,29 @@ docker exec "$sender" sh -ec 'for i in $(seq 1 100); do test ! -e /run/old-sessi
 run "$executor" revoke
 docker exec "$sender" touch /run/revoked
 wait "$client"
+run "$executor" guard
+run "$sender" ask
+docker exec -u sshtrial "$target" test ! -e /home/sshtrial/inbox/guarded.conf
+manage review
+docker exec -u sshtrial "$target" test ! -e /home/sshtrial/inbox/guarded.conf
+run "$sender" decided
 docker exec -u sshtrial "$target" sh -ec '
     cd /home/sshtrial
-    test "$(grep -c ^check$ count)" = 2
+    head -c 2097171 /dev/zero >retry.bin
+    touch cut'
+run "$executor" allow-retry
+run "$sender" cut
+docker exec -u sshtrial "$target" mv /home/sshtrial/cut /home/sshtrial/restore
+run "$sender" resume
+docker exec -u sshtrial "$target" sh -ec 'printf X | dd of=/home/sshtrial/retry.bin conv=notrunc status=none'
+run "$sender" changed
+manage remove
+docker exec -u sshtrial "$target" sh -ec '
+    cd /home/sshtrial
+    test "$(grep -c ^check$ count)" = 5
     test "$(grep -c ^slow$ count)" = 1
     test "$(wc -c <"inbox/配置 样例.conf")" = 132013
-    test "$(find inbox -type f | wc -l)" = 2'
+    cmp inbox/reviewed.conf "inbox/配置 样例.conf"
+    cmp inbox/guarded.conf inbox/reviewed.conf
+    test "$(find inbox -type f | wc -l)" = 4'
 echo "Paired executor, independent target and caller isolation passed"

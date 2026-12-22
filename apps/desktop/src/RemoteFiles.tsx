@@ -3,7 +3,7 @@ import { ArrowDownToLine, ArrowUpFromLine, RefreshCw, Search, X } from "lucide-r
 import { Channel, invoke } from "@tauri-apps/api/core";
 import { useCloseWarning } from "./CloseGuard";
 import {
-  macHostsSupported,
+  personalHost,
   manage,
   message,
   phases,
@@ -17,7 +17,7 @@ import {
 import { watchDrops, type DropNotice } from "./fileDrop";
 import { phases as connecting, type Phase } from "./ConnectionStatus";
 import { useFileDirectory, type LastDirectory } from "./useFileDirectory";
-import { FileNavigation, FilePages, fileShortcut } from "./FileNavigation";
+import { DirectoryNotice, FileNavigation, FilePages, fileShortcut } from "./FileNavigation";
 import { LinuxFileList } from "./LinuxFileList";
 import { formatSize as bytes } from "./fileBrowser";
 import { joinPath as fullPath } from "./filePaths";
@@ -32,7 +32,7 @@ export function DesktopActions({ task, refresh }: { task: ManagedTask; refresh: 
   const [saved, savedLocally] = useState(false);
   if (!task.desktop) return null;
   const download = task.action === "download" && task.state === "succeeded";
-  const interrupted = task.action === "upload" && task.state === "interrupted";
+  const interrupted = ["upload", "download"].includes(task.action) && task.state === "interrupted";
   if (!download && !interrupted) return null;
   async function act(op: "save" | "resume" | "discard") {
     wait(true);
@@ -59,9 +59,10 @@ export function DesktopActions({ task, refresh }: { task: ManagedTask; refresh: 
         <>
           {task.progress?.phase !== "cleaning" && (
             <button disabled={busy} onClick={() => void act("resume")}>
-              选择原文件续传
+              {task.action === "download" ? "恢复下载" : "选择原文件续传"}
             </button>
           )}
+          {task.action === "download" && <small>将核对已接收部分。暂存已过期或服务已重启时，将从头读取。</small>}
           <button disabled={busy} onClick={() => void act("discard")}>
             取消并清理
           </button>
@@ -124,7 +125,7 @@ function useMacSession(host: SavedHost) {
 }
 
 export function RemoteFiles({ host, tasks }: { host: SavedHost; tasks: () => void }) {
-  if (macHostsSupported()) return <MacFiles key={host.revision} host={host} tasks={tasks} />;
+  if (personalHost(host)) return <MacFiles key={host.revision} host={host} tasks={tasks} />;
   return <LinuxFiles key={host.revision} host={host} tasks={tasks} />;
 }
 
@@ -232,7 +233,8 @@ function LinuxFiles({ host, tasks }: { host: SavedHost; tasks: () => void }) {
   const p = task?.progress;
   const done = p?.phase === "verifying" ? p.verified_bytes : p?.transferred_bytes;
   const working = busy || (!!job && (!task || active(task)));
-  const disabled = working || loading;
+  const navigating = working || loading;
+  const disabled = navigating || folder.unresolved;
   useCloseWarning(working ? "文件任务尚未结束。关闭不会取消后台任务，请到任务记录核对进度。" : undefined);
   const uploadable = !!dir && current !== "/" && !disabled;
   function upload() {
@@ -277,7 +279,7 @@ function LinuxFiles({ host, tasks }: { host: SavedHost; tasks: () => void }) {
         </button>
       </header>
       <nav aria-label="远程导航">
-        <FileNavigation folder={folder} disabled={disabled} />
+        <FileNavigation folder={folder} disabled={navigating} />
         <label>
           <Search />
           <input
@@ -332,17 +334,7 @@ function LinuxFiles({ host, tasks }: { host: SavedHost; tasks: () => void }) {
         </form>
       )}
       {error && <p role="alert">{error}</p>}
-      {folder.error && (
-        <div className="fm-error" role="alert">
-          <span>{folder.error}</span>
-          <button disabled={disabled} onClick={folder.retry}>
-            重试
-          </button>
-          <button title="关闭提示" onClick={folder.clear}>
-            <X />
-          </button>
-        </div>
-      )}
+      <DirectoryNotice folder={folder} disabled={navigating} />
       <LinuxFileList
         folder={folder}
         rows={rows}

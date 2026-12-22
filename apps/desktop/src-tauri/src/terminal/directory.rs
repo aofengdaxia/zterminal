@@ -39,12 +39,16 @@ impl Directories {
     }
 
     pub(super) fn resolve(&self, index: u64, name: &str) -> Option<PathBuf> {
-        if name.split('/').any(|part| matches!(part, "" | "." | "..")) {
+        if name.contains('\\') || name.split('/').any(|part| matches!(part, "" | "." | "..")) {
             return None;
         }
         let offset = usize::try_from(self.index.checked_sub(index)?).ok()?;
         let start = self.entries.len().checked_sub(offset + 1)?;
-        Some(PathBuf::from(self.entries.get(start)?).join(name))
+        Some(PathBuf::from(format!(
+            "{}/{}",
+            self.entries.get(start)?.trim_end_matches('/'),
+            name
+        )))
     }
 
     pub(super) fn filter(&mut self, bytes: &mut Vec<u8>) {

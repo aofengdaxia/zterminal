@@ -1,18 +1,14 @@
 //! User-opened documents are separate from transfers and headless operations.
 //! The webview receives only a short-lived handle, display name and checked text.
-#[cfg(any(target_os = "macos", all(unix, test)))]
 pub(crate) mod assistant;
 mod backup;
-#[cfg(unix)]
 mod service;
 #[cfg(all(test, target_os = "linux"))]
 pub(crate) use service::openssh_trial;
 #[cfg_attr(windows, path = "windows.rs")]
 mod local;
-#[cfg(any(target_os = "macos", all(unix, test)))]
 mod remote;
 
-#[cfg(target_os = "macos")]
 use crate::terminal::quick::bridge;
 use ring::{
     digest,
@@ -26,7 +22,6 @@ use std::{
     sync::{Arc, Mutex},
 };
 use tauri::{Manager, State, WebviewWindow};
-#[cfg(unix)]
 use zterminal_protocol::terminal::Target;
 
 type Result<T> = std::result::Result<T, &'static str>;
@@ -67,7 +62,7 @@ fn check_path(path: &Path) -> Result<&str> {
     let raw = path.to_str().ok_or(BLOCKED)?;
     let name = path.file_name().and_then(|s| s.to_str()).ok_or(BLOCKED)?;
     let kind = path.extension().and_then(|s| s.to_str()).ok_or(BLOCKED)?;
-    if !path.is_absolute()
+    if !(path.is_absolute() || cfg!(windows) && raw.starts_with('/') && !raw.contains('\\'))
         || raw.len() > 4096
         || raw.chars().any(|c| c.is_control() || odd(c))
         || !EXTENSIONS.contains(&kind.to_ascii_lowercase().as_str())
@@ -79,6 +74,8 @@ fn check_path(path: &Path) -> Result<&str> {
             matches!(
                 part.as_str(),
                 ".ssh"
+                    | ".zterminal-headless"
+                    | ".zterminal-bridge"
                     | ".aws"
                     | ".gnupg"
                     | ".kube"
@@ -262,14 +259,12 @@ impl Snapshot {
 
 enum Source {
     Local(PathBuf),
-    #[cfg(target_os = "macos")]
     Remote(Target, String),
 }
 impl Source {
     fn identity(&self) -> Result<(String, &str)> {
         let (scope, path) = match self {
             Self::Local(p) => ("local".to_owned(), p.as_path()),
-            #[cfg(target_os = "macos")]
             Self::Remote(target, p) => (
                 format!("ssh:{}:{}", target.host_id, target.revision),
                 Path::new(p),
@@ -291,14 +286,12 @@ impl Source {
     fn authorized(&self, _window: &WebviewWindow) -> Result<()> {
         match self {
             Self::Local(_) => Ok(()),
-            #[cfg(target_os = "macos")]
             Self::Remote(target, _) => bridge::database_target_current(_window, target),
         }
     }
     async fn read(&self, _window: &WebviewWindow) -> Result<Snapshot> {
         match self {
             Self::Local(path) => local::read(path),
-            #[cfg(target_os = "macos")]
             Self::Remote(target, path) => {
                 let (_connection, session) = bridge::document_connection(_window, target).await?;
                 let snapshot = remote::read(&session, path).await?;
@@ -313,7 +306,6 @@ struct Document {
     source: Source,
     key: String,
     current: Snapshot,
-    #[cfg(unix)]
     review: Option<service::Review>,
     #[cfg(windows)]
     versions: Vec<backup::Version>,
@@ -347,10 +339,11 @@ impl Document {
                 backup::remember(&mut self.versions, &self.current.raw)?;
                 local::publish(path, &self.current, &data)?
             }
-            #[cfg(target_os = "macos")]
             Source::Remote(target, path) => {
                 let (_connection, session) = bridge::document_connection(_window, target).await?;
                 backup(remote::read(&session, path).await?)?;
+                #[cfg(windows)]
+                backup::remember(&mut self.versions, &self.current.raw)?;
                 remote::publish(&session, path, &self.current, &data, || {
                     check()?;
                     self.source.authorized(_window)
@@ -364,13 +357,9 @@ impl Document {
 
 type Shared = Arc<tokio::sync::Mutex<Document>>;
 #[derive(Default)]
-pub struct Documents(
-    Mutex<HashMap<String, (String, Shared)>>,
-    #[cfg(unix)] service::Registry,
-);
+pub struct Documents(Mutex<HashMap<String, (String, Shared)>>, service::Registry);
 impl Documents {
     pub fn clear(&self) {
-        #[cfg(unix)]
         self.1.clear();
         if let Ok(mut docs) = self.0.lock() {
             docs.clear();
@@ -400,7 +389,6 @@ impl Documents {
             source,
             key,
             current,
-            #[cfg(unix)]
             review: None,
             #[cfg(windows)]
             versions: Vec::new(),
@@ -433,19 +421,16 @@ pub enum Request {
     Path {
         path: String,
     },
-    #[cfg(target_os = "macos")]
     Shell {
         session: u32,
         directory: u64,
         target: Option<Target>,
         path: String,
     },
-    #[cfg(target_os = "macos")]
     Local {
         session: String,
         token: String,
     },
-    #[cfg(target_os = "macos")]
     Remote {
         target: Target,
         path: String,
@@ -460,22 +445,18 @@ pub enum Request {
     Versions {
         id: String,
     },
-    #[cfg(unix)]
     Discover {
         target: Option<Target>,
         service: service::Kind,
     },
-    #[cfg(unix)]
     Found {
         target: Option<Target>,
         ticket: String,
     },
-    #[cfg(unix)]
     Check {
         id: String,
         service: service::Kind,
     },
-    #[cfg(unix)]
     ReloadService {
         id: String,
         ticket: String,
@@ -484,12 +465,10 @@ pub enum Request {
         id: String,
         text: String,
     },
-    #[cfg(target_os = "macos")]
     Linked {
         question: String,
         parts: Vec<Part>,
     },
-    #[cfg(target_os = "macos")]
     Ask {
         id: String,
         question: String,
@@ -501,7 +480,6 @@ pub enum Request {
     },
 }
 
-#[cfg(target_os = "macos")]
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Part {
@@ -509,7 +487,6 @@ pub struct Part {
     excerpt: String,
 }
 
-#[cfg(target_os = "macos")]
 async fn linked(
     window: &WebviewWindow,
     state: &Documents,
@@ -577,9 +554,8 @@ pub async fn document(
     request: Request,
 ) -> Result<Value> {
     crate::packaged(&window)?;
-    let base = window.path().app_data_dir().map_err(|_| IO)?;
+    let base = window.path().app_local_data_dir().map_err(|_| IO)?;
     let path = match request {
-        #[cfg(target_os = "macos")]
         Request::Linked { question, parts } => {
             return linked(&window, &state, &question, &parts).await;
         }
@@ -599,24 +575,23 @@ pub async fn document(
             let file = local::pick(window.clone()).await?;
             file
         }
-        #[cfg(unix)]
         Request::Discover { target, service } => {
             return state.1.discover(&window, target.as_ref(), service).await;
         }
-        #[cfg(unix)]
         Request::Found { target, ticket } => {
             let path = state.1.take(&ticket, target.as_ref())?;
             if let Some(_target) = target {
-                #[cfg(target_os = "macos")]
                 return state.open(&window, Source::Remote(_target, path)).await;
-                #[cfg(target_os = "linux")]
-                return Err(BLOCKED);
             }
-            crate::executor::confirm(&window, "打开定位到的本机配置？", path.clone(), "打开")
-                .await?;
-            PathBuf::from(path)
+            #[cfg(windows)]
+            return Err(BLOCKED);
+            #[cfg(unix)]
+            {
+                crate::executor::confirm(&window, "打开定位到的本机配置？", path.clone(), "打开")
+                    .await?;
+                PathBuf::from(path)
+            }
         }
-        #[cfg(target_os = "macos")]
         Request::Shell {
             session,
             directory,
@@ -638,8 +613,13 @@ pub async fn document(
                 reply["location"] = json!(path);
                 return Ok(reply);
             }
-            confirm_local(&window, &resolved).await?;
-            resolved
+            #[cfg(windows)]
+            return Err(BLOCKED);
+            #[cfg(unix)]
+            {
+                confirm_local(&window, &resolved).await?;
+                resolved
+            }
         }
         #[cfg(unix)]
         Request::Path { path } => {
@@ -657,11 +637,17 @@ pub async fn document(
             confirm_local(&window, &path).await?;
             path
         }
-        #[cfg(target_os = "macos")]
-        Request::Local { session, token } => window
-            .state::<bridge::Files>()
-            .document_path(&session, &token)?,
-        #[cfg(target_os = "macos")]
+        Request::Local { session, token } => {
+            let file = window
+                .state::<bridge::Files>()
+                .document_path(&session, &token)?;
+            // Windows only grants a local document through the native selector.
+            #[cfg(windows)]
+            if crate::local_fs::checked_path(&local::pick(window.clone()).await?)? != file {
+                return Err(BLOCKED);
+            }
+            file
+        }
         Request::Remote { target, path } => {
             if let Some(relative) = path.strip_prefix("~/") {
                 if !zterminal_ssh::files::valid(&path[1..]) || relative.is_empty() {
@@ -694,9 +680,7 @@ pub async fn document(
                 | Request::Previous { id, .. }
                 | Request::Versions { id }
                 | Request::Reload { id } => id,
-                #[cfg(unix)]
                 Request::Check { id, .. } | Request::ReloadService { id, .. } => id,
-                #[cfg(target_os = "macos")]
                 Request::Ask { id, .. } => id,
                 _ => return Err(BLOCKED),
             };
@@ -722,16 +706,13 @@ pub async fn document(
                 Request::Versions { .. } => json!(doc.versions),
                 #[cfg(unix)]
                 Request::Versions { .. } => json!(backup::versions(&base, &doc.key, None)?),
-                #[cfg(unix)]
                 Request::Check { service, .. } => doc.check_service(&window, *service).await?,
-                #[cfg(unix)]
                 Request::ReloadService { ticket, .. } => {
                     doc.reload_service(&window, ticket, check).await?
                 }
                 Request::Reload { .. } => {
                     let latest = doc.source.read(&window).await?;
                     latest.text()?;
-                    #[cfg(unix)]
                     {
                         doc.review = None;
                     }
@@ -739,14 +720,12 @@ pub async fn document(
                     doc.display(id)?
                 }
                 Request::Save { text, .. } => {
-                    #[cfg(unix)]
                     {
                         doc.review = None;
                     }
                     doc.save(&base, text, check, &window).await?;
                     Value::Null
                 }
-                #[cfg(target_os = "macos")]
                 Request::Ask {
                     question,
                     excerpt,
@@ -809,6 +788,8 @@ mod tests {
             "/x/credentials.sh",
             "a.md",
             "/x/.aws/config.ini",
+            "/x/.zterminal-headless/001/target.json",
+            "/x/.zterminal-bridge/host/profile.json",
         ] {
             assert!(check_path(Path::new(bad)).is_err());
         }

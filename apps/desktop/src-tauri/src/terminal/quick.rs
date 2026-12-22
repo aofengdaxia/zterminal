@@ -1,17 +1,15 @@
-//! macOS shared host catalog. Only public profile data crosses IPC. The
+//! Shared personal host catalog. Only public profile data crosses IPC. The
 //! credentials, trust decisions and SSH transport stay on the native side.
-#[cfg(target_os = "macos")]
 pub mod bridge;
 mod compat;
 mod files;
 pub mod model;
-#[cfg(target_os = "macos")]
 pub(crate) mod native;
 mod store;
-#[cfg(all(test, target_os = "linux"))]
+#[cfg(all(test, any(target_os = "linux", windows)))]
 mod tests;
 use crate::vault;
-#[cfg(all(test, target_os = "linux"))]
+#[cfg(all(test, any(target_os = "linux", windows)))]
 pub(crate) use tests::database_tunnel_for_test;
 
 use russh::{
@@ -54,7 +52,6 @@ pub struct Profile {
     environment: String,
 }
 
-#[cfg(target_os = "macos")]
 pub(super) fn history_scope(window: &tauri::WebviewWindow, target: &Target) -> Result<String> {
     let book = store::open(window)?;
     let host = &book.record(target)?.host;

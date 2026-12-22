@@ -29,9 +29,10 @@ def identity(uid):
     return dict(user=uid, group=user.pw_gid, extra_groups=[], env=env, cwd=user.pw_dir)
 
 
-def cli(uid, *args, code=0, error=None, timeout=65):
+def cli(uid, *args, code=0, error=None, timeout=65, manual=None):
     cmd = ["zterminal", *map(str, args), "--json"]
-    result = subprocess.run(cmd, **identity(uid), capture_output=True, timeout=timeout)
+    result = subprocess.run(cmd, **identity(uid), capture_output=True, timeout=timeout,
+                            input=json.dumps(manual).encode() if manual else None)
     assert result.returncode == (1 if error else code), (args[0:2], result.returncode, result.stderr[:160])
     if error:
         assert not result.stdout and json.loads(result.stderr)["error"] == error
@@ -45,8 +46,13 @@ def access(*args, **kwargs):
 
 
 class Mcp:
-    def __init__(self, uid):
-        self.process = subprocess.Popen(["zterminal-mcp"], **identity(uid),
+    def __init__(self, uid, *, inbox=False):
+        options = identity(uid)
+        if inbox:
+            options["env"].pop("ZTERMINAL_UPLOAD_DIR", None)
+            options["env"].pop("ZTERMINAL_DOWNLOAD_DIR", None)
+            options["env"]["ZTERMINAL_MCP_FILES"] = "both"
+        self.process = subprocess.Popen(["zterminal-mcp"], **options,
                                         stdin=subprocess.PIPE, stdout=subprocess.PIPE)
         self.seq = 0
         self.request("initialize", dict(protocolVersion="2025-06-18", capabilities={},
@@ -125,9 +131,51 @@ def logs(host, inspector, uploader):
     print("Restricted SFTP log tail, forged arguments, filtering, UID, symlink, audit and revocation passed")
 
 
+def manual_for(host, run_id):
+    return dict(host_id=host, version=2, run_id=run_id,
+                steps=[dict(action="run_check", scope="config-check")] * 2)
+
+
+def manuals(host, expected):
+    manual = manual_for(host, "manual-" + expected)
+    inspector = Mcp(INSPECTOR, inbox=True)
+    assert {"zterminal_inspect", "zterminal_runbook", "zterminal_upload", "zterminal_download"} <= inspector.tools()
+    report = inspector.call("inspect")
+    assert report["ready"] and report["upload_enabled"] and report["download_enabled"]
+    assert all(p["expires_at"] > report["observed_at"] and p["timeout_seconds"] > 0
+               for p in report["hosts"][0]["permissions"])
+    assert not any(s in json.dumps(report) for s in ("sshtrial", "ssh-target", "/home/", "program"))
+    assert cli(INSPECTOR, "doctor")["hosts"] == report["hosts"]
+    preview = inspector.call("runbook", mode="preview", manual=manual)
+    assert preview["next"] == 1 and all(s["receipt"] is None for s in preview["steps"])
+    assert cli(INSPECTOR, "runbook", "preview", manual=manual) == preview
+    inspector.call("runbook", mode="run", manual=manual, error="invalid_runbook")
+    inspector.call("runbook", mode="run", manual=dict(manual, version=3),
+                   plan_id=preview["plan_id"], error="plan_changed")
+    inspector.call("runbook", mode="preview", manual=dict(manual, steps=[dict(action="run_check",
+                   scope="config-check", command="id")]), error=True)
+    cli(UPLOADER, "runbook", "preview", manual=manual, error="access_denied")
+    first = inspector.call("runbook", mode="run", manual=manual, plan_id=preview["plan_id"], wait_seconds=0)
+    inspector.close()
+    assert first["steps"][0]["receipt"] and not first["steps"][1]["receipt"]
+    done = cli(INSPECTOR, "runbook", "run", "--plan-id", preview["plan_id"],
+               code=1 if expected == "failed" else 0, manual=manual)
+    assert done["state"] == expected and done["next"] is None
+    assert done["steps"][0]["receipt"]["task_id"] == first["steps"][0]["receipt"]["task_id"]
+    if expected == "failed":
+        assert done["steps"][0]["receipt"]["exit_code"] == 7 and done["steps"][1]["receipt"] is None
+    else:
+        assert all(s["receipt"]["exit_code"] == 0 for s in done["steps"])
+    inspector = Mcp(INSPECTOR)
+    assert inspector.call("runbook", mode="run", manual=manual, plan_id=done["plan_id"]) == done
+    inspector.close()
+    print("CLI and MCP inspection, plan binding, disconnect, no replays and stop status:", expected)
+
+
 def submit():
     host = access("list")["hosts"][0]["id"]
     assert cli(INSPECTOR, "hosts", "list") == {"hosts": []}
+    assert cli(INSPECTOR, "doctor", code=5)["ready"] is False
     cli(UPLOADER, "access", "list", error="owner_unavailable")
     cli(OWNER, "tasks", "get", "x", error="task_client_disabled")
     check(host, "config-check", "not-yet", error="access_denied")
@@ -161,6 +209,7 @@ def submit():
         assert visible["hosts"][0]["permissions"][0]["action"] == action
         assert not any(s in json.dumps(visible) for s in ("sshtrial", "ssh-target", "/home/", "program"))
     logs(host, inspector, uploader)
+    manuals(host, "failed")
     job = dict(host_id=host, scope="config-check", request_id="before")
     uploader.call("run_check", error="access_denied", **job)
     inspector.call("run_check", error=True, command="id", **job)
@@ -215,6 +264,7 @@ def submit():
     assert inspector.call("task", request_id="after") == success
     assert success["state"] == "succeeded" and success["result"]["exit_code"] == 0
     assert success["result"]["stdout"] == "config-check\nvalid\n"
+    manuals(host, "succeeded")
     approve("output", "output-check")
     check(host, "output", "after", error="request_conflict")
     output = check(host, "output", "bounded", "--wait")["result"]
@@ -298,6 +348,8 @@ def submit():
 
 def recover():
     host = access("list")["hosts"][0]["id"]
+    for state in ["failed", "succeeded"]:
+        assert cli(INSPECTOR, "runbook", "preview", manual=manual_for(host, "manual-" + state))["state"] == state
     assert cli(INSPECTOR, "tasks", "lookup", "after")["result"]["exit_code"] == 0
     live = cli(INSPECTOR, "tasks", "lookup", "watch")
     restored = cli(INSPECTOR, "tasks", "output", live["id"], "--after", 3)

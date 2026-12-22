@@ -159,13 +159,13 @@ pub async fn execute(
                 Failure::AccessDenied => "authorization_expired",
                 _ => "login_failed",
             };
-            if matches!(grant.rule, Rule::Upload { .. })
-                && (control.resume
-                    || control.body.is_none()
-                    || matches!(
-                        reason,
-                        Failure::ConnectionFailed | Failure::Timeout | Failure::HandshakeFailed
-                    ))
+            let transient = matches!(
+                reason,
+                Failure::ConnectionFailed | Failure::Timeout | Failure::HandshakeFailed
+            );
+            if matches!(grant.rule, Rule::Download { .. }) && transient
+                || matches!(grant.rule, Rule::Upload { .. })
+                    && (control.resume || control.body.is_none() || transient)
             {
                 Interrupted(code)
             } else {
@@ -187,10 +187,12 @@ pub async fn execute(
                 result = logs::run(&connection,source,*max_lines) => result,
             }
         }
-        Rule::Check { program } => {
+        Rule::Check { .. } => {
+            let program = zterminal_core::tasks::approved_command(&grant.rule)
+                .ok_or(Failed("invalid_grant"))?;
             check(
                 &connection,
-                program,
+                &program,
                 control.stop.clone(),
                 control.lines.clone(),
             )

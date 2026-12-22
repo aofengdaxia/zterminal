@@ -35,12 +35,7 @@ struct Pending {
 
 impl Pending {
     fn new(paths: &[PathBuf]) -> Option<Self> {
-        let limit = if cfg!(target_os = "macos") {
-            MAX_UPLOADS
-        } else {
-            1
-        };
-        Self::with_limit(paths, limit)
+        Self::with_limit(paths, MAX_UPLOADS)
     }
     fn with_limit(paths: &[PathBuf], limit: usize) -> Option<Self> {
         if paths.is_empty() || paths.len() > limit || paths.iter().any(|p| !p.is_absolute()) {
@@ -135,7 +130,10 @@ mod tests {
 
     #[test]
     fn grouped_drops_are_bounded_single_use_and_not_silently_reduced_to_one() {
-        let paths = vec![PathBuf::from("/fixture/a"), PathBuf::from("/fixture/b")];
+        let paths = vec![
+            std::env::temp_dir().join("fixture-a"),
+            std::env::temp_dir().join("fixture-b"),
+        ];
         assert!(Pending::with_limit(&[], MAX_UPLOADS).is_none());
         assert!(Pending::with_limit(&paths, 1).is_none());
         assert!(
@@ -162,9 +160,8 @@ mod tests {
 
     #[test]
     fn paths_never_cross_the_renderer_boundary_or_survive_token_reuse() {
-        let path = std::path::Path::new("/fixture/local.txt").to_path_buf();
-        #[cfg(not(target_os = "macos"))]
-        assert!(Pending::new(&[path.clone(), path.clone()]).is_none());
+        let path = std::env::temp_dir().join("fixture-local.txt");
+        assert!(Pending::new(&[path.clone(), path.clone()]).is_some());
         assert!(Pending::new(&[PathBuf::from("relative")]).is_none());
         let drops = Drops::default();
         let item = Pending::new(std::slice::from_ref(&path)).unwrap();

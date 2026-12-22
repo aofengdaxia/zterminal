@@ -125,6 +125,7 @@ async fn local_document_inference() {
             Some("上传失败的原因是什么？"),
             Some("curl -i -T demo.txt https://example.invalid/upload"),
             Some(0),
+            Some(Sample::Visible),
         )
         .await
         .unwrap();
@@ -146,7 +147,14 @@ async fn local_manual_result_inference() {
         ("wc -c < demo.txt", "字节", "byte"),
     ] {
         let summary = account
-            .explain(Explanation::Output, "37", None, Some(command), Some(0))
+            .explain(
+                Explanation::Output,
+                "37",
+                None,
+                Some(command),
+                Some(0),
+                Some(Sample::Visible),
+            )
             .await
             .unwrap();
         assert!(summary.contains("37") && (summary.contains(unit) || summary.contains(english)));
@@ -388,7 +396,10 @@ async fn explanations_are_separate_single_turn_requests_without_tools() {
             ),
         };
         assert_eq!(
-            entry.explain(target, text, None, None, None).await.unwrap(),
+            entry
+                .explain(target, text, None, None, None, None)
+                .await
+                .unwrap(),
             "解释"
         );
         let (_, body) = server.await.unwrap();
@@ -433,7 +444,7 @@ async fn explanation_rejects_secrets_controls_and_large_payloads_before_network(
     ] {
         assert_eq!(
             entry
-                .explain(Explanation::Output, invalid, None, None, None)
+                .explain(Explanation::Output, invalid, None, None, None, None)
                 .await
                 .err(),
             Some("explanation_blocked")
@@ -441,7 +452,7 @@ async fn explanation_rejects_secrets_controls_and_large_payloads_before_network(
     }
     assert_eq!(
         entry
-            .explain(Explanation::Command, "df\nls", None, None, None)
+            .explain(Explanation::Command, "df\nls", None, None, None, None)
             .await
             .err(),
         Some("explanation_blocked")
@@ -503,6 +514,7 @@ async fn answer_uses_the_specific_question_and_suggestion_without_prior_turns() 
                 Some(question),
                 output.then_some(command),
                 output.then_some(0),
+                output.then_some(Sample::Selection),
             )
             .await
             .unwrap();
@@ -545,7 +557,7 @@ async fn answer_uses_the_specific_question_and_suggestion_without_prior_turns() 
             (Some(&"x".repeat(1025)), None),
         ] {
             assert_eq!(
-                entry.explain(target, "data", q, c, None).await.err(),
+                entry.explain(target, "data", q, c, None, None).await.err(),
                 Some("explanation_blocked")
             );
         }
@@ -582,7 +594,14 @@ async fn manual_output_includes_the_filtered_command_but_no_question_or_history(
         let command = "df -h / | tail -n 1";
         let output = "Avail 49Gi";
         let answer = entry
-            .explain(Explanation::Output, output, None, Some(command), Some(0))
+            .explain(
+                Explanation::Output,
+                output,
+                None,
+                Some(command),
+                Some(0),
+                Some(Sample::Tail),
+            )
             .await
             .unwrap();
         assert_eq!(answer, "剩余 49 GiB");
@@ -596,8 +615,39 @@ async fn manual_output_includes_the_filtered_command_but_no_question_or_history(
         let data: Value = serde_json::from_str(messages[0]["content"].as_str().unwrap()).unwrap();
         assert_eq!(
             data,
-            json!({"output":output,"command":command,"exit_code":0})
+            json!({"output":output,"command":command,"exit_code":0,"sample":{"kind":"tail","lines":output.lines().count(),"truncated":true}})
         );
         assert!(body.get("tools").is_none());
+    }
+}
+
+#[test]
+fn power_shell_accounts_and_credentials_stay_local_but_metadata_paths_are_allowed() {
+    for cmd in [
+        r"Get-ChildItem C:\Users\alice\private",
+        "Get-ChildItem Env:",
+        "echo $env:ACCESS",
+        "Get-History",
+        "Get-Variable",
+        "Read-Host",
+        "cmdkey /list",
+        "Get-Credential",
+        "cat ./token-count.txt",
+        "ls ./secret/token-count.txt",
+        "ls ./history && history",
+        "ls ./set | printenv",
+        "cat /home/anon/file",
+        "echo private key",
+    ] {
+        assert!(protected_command(cmd), "{cmd}");
+    }
+    for cmd in [
+        "ls -l ./set",
+        "du -sh ./history",
+        "ls docs/token-count.txt",
+        r"Get-ChildItem C:\Users\<用户>\work",
+        "Get-Process",
+    ] {
+        assert!(!protected_command(cmd), "{cmd}");
     }
 }

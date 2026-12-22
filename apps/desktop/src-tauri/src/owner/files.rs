@@ -1,10 +1,11 @@
 //! The renderer may name a remote entry, never a local file. Review the
-//! authoritative peer, both paths and digest in GTK before allowing a transfer.
+//! authoritative peer, both paths and digest in the native window before allowing a transfer.
 use super::{
     access::{confirm, read},
     client, native_dialog,
 };
 use crate::file_drop;
+#[cfg(unix)]
 use gtk::{FileChooserAction, FileChooserDialog, ResponseType, prelude::*};
 use std::path::{Path, PathBuf};
 use tauri::WebviewWindow;
@@ -47,6 +48,38 @@ pub(crate) async fn pick(
     choose_file(window, save, false).await
 }
 
+#[cfg(windows)]
+async fn choose_file(
+    window: WebviewWindow,
+    save: Option<String>,
+    _editor: bool,
+) -> Result<PathBuf, &'static str> {
+    native_dialog(window, move |parent| {
+        let dialog = rfd::FileDialog::new().set_parent(parent);
+        if let Some(filename) = save {
+            // POSIX filenames are not necessarily safe Windows filenames.
+            let name = if zterminal_platform::windows_component(&filename) {
+                filename.as_str()
+            } else {
+                "download"
+            };
+            dialog
+                .set_title("保存到私有目录（不覆盖已有文件）")
+                .set_file_name(name)
+                .save_file()
+                .ok_or("cancelled")
+        } else {
+            let path = dialog
+                .set_title("选择已审核的本地文件")
+                .pick_file()
+                .ok_or("cancelled")?;
+            crate::local_fs::checked_path(&path)
+        }
+    })
+    .await
+}
+
+#[cfg(unix)]
 pub(crate) async fn choose_file(
     window: WebviewWindow,
     save: Option<String>,
@@ -107,7 +140,7 @@ async fn digest(path: &Path) -> Result<(usize, String), &'static str> {
         .map_err(|_| "invalid_local_file")
 }
 
-async fn host(service: OwnerClient, id: &str) -> Result<SavedHost, String> {
+async fn host(service: &OwnerClient, id: &str) -> Result<SavedHost, String> {
     let OwnerReply::Hosts { hosts } = read(service, OwnerRequest::List).await? else {
         return Err("owner_unavailable".into());
     };
@@ -152,7 +185,7 @@ async fn review(
 
 async fn prepare(
     window: WebviewWindow,
-    service: OwnerClient,
+    service: &OwnerClient,
     target: Target,
     rule: Rule,
     local: Option<&Path>,
@@ -185,7 +218,7 @@ async fn prepare(
     })
 }
 
-async fn existing(service: OwnerClient, id: &str) -> Result<(SavedHost, Grant), String> {
+async fn existing(service: &OwnerClient, id: &str) -> Result<(SavedHost, Grant), String> {
     let OwnerReply::Granted { grant } =
         read(service, OwnerRequest::TransferRule { task_id: id.into() }).await?
     else {
@@ -207,7 +240,7 @@ pub async fn desktop_transfer(
             directory,
             drop_token,
         } => {
-            let peer = host(service, &target.host_id).await?;
+            let peer = host(&service, &target.host_id).await?;
             if peer.revision != target.revision {
                 return Err("authorization_changed".into());
             }
@@ -220,7 +253,7 @@ pub async fn desktop_transfer(
             let destination = format!("{directory}/{name}");
             let job = prepare(
                 window,
-                service,
+                &service,
                 target,
                 Rule::Upload {
                     destination,
@@ -240,7 +273,7 @@ pub async fn desktop_transfer(
         } => {
             let job = prepare(
                 window,
-                service,
+                &service,
                 target,
                 Rule::Download {
                     source,
@@ -253,22 +286,30 @@ pub async fn desktop_transfer(
             service.file_tasks().call(Request::Download { job }).await?
         }
         Transfer::Resume { task_id } => {
-            let (peer, grant) = existing(service, &task_id).await?;
-            let Rule::Upload { bytes, sha256, .. } = &grant.rule else {
-                return Err("access_denied".into());
-            };
-            let path = pick(window.clone(), None).await?;
-            let (folder, name) = parts(&path)?;
-            let (size, hash) = digest(&path).await?;
-            if size != *bytes || hash != *sha256 {
-                return Err("file_not_approved".into());
+            let (peer, grant) = existing(&service, &task_id).await?;
+            if matches!(grant.rule, Rule::Download { .. }) {
+                review(window, &peer, &grant.rule, None, "核对并恢复下载").await?;
+                service
+                    .file_tasks()
+                    .call(Request::ResumeDownload { task_id })
+                    .await?
+            } else {
+                let Rule::Upload { bytes, sha256, .. } = &grant.rule else {
+                    return Err("access_denied".into());
+                };
+                let path = pick(window.clone(), None).await?;
+                let (folder, name) = parts(&path)?;
+                let (size, hash) = digest(&path).await?;
+                if size != *bytes || hash != *sha256 {
+                    return Err("file_not_approved".into());
+                }
+                review(window, &peer, &grant.rule, Some(&path), "确认续传").await?;
+                service.files(folder).resume(task_id, name).await?
             }
-            review(window, &peer, &grant.rule, Some(&path), "确认续传").await?;
-            service.files(folder).resume(task_id, name).await?
         }
         Transfer::Discard { task_id } => {
-            let (peer, grant) = existing(service, &task_id).await?;
-            if !matches!(grant.rule, Rule::Upload { .. }) {
+            let (peer, grant) = existing(&service, &task_id).await?;
+            if !matches!(grant.rule, Rule::Upload { .. } | Rule::Download { .. }) {
                 return Err("access_denied".into());
             }
             review(window, &peer, &grant.rule, None, "取消并清理临时文件").await?;
@@ -278,7 +319,7 @@ pub async fn desktop_transfer(
                 .await?
         }
         Transfer::Save { task_id } => {
-            let (peer, grant) = existing(service, &task_id).await?;
+            let (peer, grant) = existing(&service, &task_id).await?;
             let Rule::Download { source, .. } = &grant.rule else {
                 return Err("access_denied".into());
             };

@@ -5,6 +5,7 @@ import { emptyPrompt, questionDraft } from "../src/echoPrompt.ts";
 import { describeCommand, summarize, platform } from "../src/terminalContext.ts";
 import { statusSpans } from "../src/outputColors.ts";
 import { shellTokens } from "../src/preview/shellSyntax.ts";
+
 import { excerpt, privateText, trackOutput, questionForExplanation, suggestionOrigin } from "../src/explainOutput.ts";
 import { candidate } from "../src/bashPrompt.ts";
 import { shellForAgent } from "../src/owner.ts";
@@ -492,4 +493,28 @@ test("SSH summaries never borrow other echoes, selections, secret output or a ca
   assert.equal(result.exitCode, undefined);
   assert.equal(output.takeSummary(), undefined);
   output.dispose();
+});
+
+test("ordinary metadata paths are allowed and sensitive command sources remain blocked",()=>{
+  for(const command of ["du -sh ./history","ls -l ./set","ls docs/token-count.txt",
+    "ls ./set | history", "cat docs/token-count.txt","Get-ChildItem Env:", "Get-History", "Get-Credential",
+    "echo $env:PRIVATE","Read-Host", "Get-Variable"]) {
+    const {rows,output,parsed}=resultFixture();
+    rows[1]+=command;
+    output.begin();
+    rows.push("plain","$ ");
+    parsed();
+    assert.equal(output.read().text,["du -sh ./history","ls -l ./set","ls docs/token-count.txt"].includes(command)?"plain":undefined,command);
+    output.dispose();
+  }
+});
+
+test("PowerShell prompt colors paths, scoped variables and pipelines without changing typed text", () => {
+  const line = "Get-ChildItem -Path C:\\部署\\bin | Where-Object { $_.Length -ge 5MB } ; $env:TMP # files";
+  const tokens = shellTokens(line,true);
+  for (const [kind,word] of [["command","Get-ChildItem"],["command","Where-Object"],["path","C:\\部署\\bin"],
+    ["option","-Path"],["variable","$env:TMP"],["operator","-ge"],["unit","5MB"],["comment","# files"]])
+    assert.ok(tokens.some((t)=>t.kind===kind && t.text===word),word);
+  for (let i=0;i<=line.length;i++)
+    assert.equal(shellTokens(line.slice(0,i),true).map(t=>t.text).join(""),line.slice(0,i));
 });

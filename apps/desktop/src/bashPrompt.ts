@@ -10,9 +10,9 @@ const colors: Partial<Record<ShellToken["kind"], string>> = {
 
 type Prompt = { marker: IMarker; col: number; index: number; decorations: IDisposable[] };
 export function decorateLine(term: Terminal, p: Pick<Prompt, "marker" | "decorations">,
-  line: { text: string; positions: number[] }) {
+  line: { text: string; positions: number[]; prompt?: string }) {
   let at = 0;
-  for (const { kind, text } of shellTokens(line.text)) {
+  for (const { kind, text } of shellTokens(line.text, line.prompt?.startsWith("PS "))) {
     const x = line.positions[at];
     at += text.length;
     const width = line.positions[at] - x;
@@ -23,8 +23,8 @@ export function decorateLine(term: Terminal, p: Pick<Prompt, "marker" | "decorat
   }
 }
 
-type Submitted = { command: string; cwd: string; index: number };
-export type Completed = Submitted & { code: number; source?: "manual" | "assistant" | "book" };
+type Submitted = { command: string; cwd: string; index: number; source?: "manual" | "assistant" | "book" };
+export type Completed = Submitted & { code: number };
 
 function decodePath(hex: string) {
   if (!/^(?:[a-f0-9]{2}){1,512}$/.test(hex)) return "";
@@ -51,6 +51,7 @@ export function candidate(text: string) {
 export function attachPrompt(term: Terminal, tag: string, complete: (entry: Completed) => void,
   detected: () => void, recording: () => boolean, activity?: (running: boolean) => void, directory?: (path: string) => void) {
   let prompt: Prompt | undefined;
+  let expected: string | undefined;
   let submitted: Submitted | undefined;
   let cwd = "";
   let initialized = false;
@@ -59,6 +60,7 @@ export function attachPrompt(term: Terminal, tag: string, complete: (entry: Comp
   const row = () => buffer().baseY + buffer().cursorY;
   const regular = () => buffer().type === "normal";
   function reset() {
+    expected = undefined;
     prompt?.marker.dispose();
     prompt = undefined;
   }
@@ -74,6 +76,7 @@ export function attachPrompt(term: Terminal, tag: string, complete: (entry: Comp
     let text = "";
     for (let x = p.col; x < term.cols; x++) {
       const cell = line.getCell(x);
+      if (cell?.isInvisible()) return;
       if (!cell || cell.getWidth() === 0) continue;
       const chars = cell.getChars() || " ";
       text += chars;
@@ -120,7 +123,9 @@ export function attachPrompt(term: Terminal, tag: string, complete: (entry: Comp
       }
       const line = paint(prompt, true);
       const command = recording() && line && candidate(line);
-      if (command && cwd.startsWith("/")) submitted = { command, cwd, index: n };
+      if (command && cwd.startsWith("/")) submitted = { command, cwd, index: n,
+        ...(command === expected && command === line ? { source: "assistant" as const } : {}) };
+      expected = undefined;
       retained.push(prompt.marker);
       if (retained.length > 60) retained.shift()?.dispose();
       prompt = undefined;
@@ -135,6 +140,11 @@ export function attachPrompt(term: Terminal, tag: string, complete: (entry: Comp
     retained.splice(0).forEach((marker) => marker.dispose());
   });
   return {
+    // Only an unchanged, visible echo in this very prompt can be classified
+    // as an accepted assistant suggestion. Never record the suggestion itself.
+    submitted(suggestion?: string) {
+      expected = prompt && recording() ? suggestion : undefined;
+    },
     fill(text: string) {
       if (!prompt || !term.modes.bracketedPasteMode || term.options.disableStdin
         || buffer().cursorX !== prompt.col || read(prompt, false)?.text !== ""

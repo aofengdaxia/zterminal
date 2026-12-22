@@ -10,7 +10,7 @@ type Request =
   | { op: "credential"; config: Config }
   | { op: "discard"; token: string }
   | { op: "list" | "test" | "save"; config: Config; token?: string; diagnostics?: boolean }
-  | { op: "explain"; target: "command" | "output"; text: string; revision?: string; question?: string; command?: string; exit_code?: number }
+  | { op: "explain"; target: "command" | "output"; sample?: import("./explainOutput").Sample; text: string; revision?: string; question?: string; command?: string; exit_code?: number }
   | { op: "ask"; question: string; history: Turn[]; quote?: Conclusion; revision?: string; context?: string; automatic?: boolean };
 
 type Reply =

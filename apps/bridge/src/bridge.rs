@@ -1,25 +1,28 @@
 #[cfg(feature = "cli")]
 use crate::pair::Config;
-use crate::pair::{Pair, owned_dir};
+use crate::pair::Pair;
+#[cfg(unix)]
+use crate::pair::owned_dir;
 #[cfg(feature = "cli")]
 use clap::{Parser, Subcommand};
 use russh::{client::AuthResult, keys::PrivateKeyWithHashAlg};
+#[cfg(unix)]
 use std::{
     fs::{self, OpenOptions},
     os::unix::fs::{FileTypeExt, MetadataExt, OpenOptionsExt, PermissionsExt},
     path::PathBuf,
-    sync::Arc,
-    time::Duration,
 };
-use tokio::{
-    net::{UnixListener, UnixStream},
-    task::JoinSet,
-    time::timeout,
-};
+use std::{sync::Arc, time::Duration};
+#[cfg(unix)]
+use tokio::net::{UnixListener, UnixStream as Stream};
+use tokio::{task::JoinSet, time::timeout};
 use zterminal_ipc::executor;
+#[cfg(windows)]
+use zterminal_ipc::pipe::{self, Stream};
 use zterminal_protocol::executor::SSH_COMMAND;
 
 pub type Result<T> = std::result::Result<T, &'static str>;
+#[cfg(unix)]
 pub fn uid() -> u32 {
     rustix::process::geteuid().as_raw()
 }
@@ -29,7 +32,7 @@ const SESSION: Duration = Duration::from_secs(630);
 #[derive(Parser)]
 #[command(
     version,
-    about = "Restricted SSH transport for a paired Linux executor"
+    about = "Restricted SSH transport for a paired Linux or Windows executor"
 )]
 struct Cli {
     #[command(subcommand)]
@@ -39,6 +42,8 @@ struct Cli {
 #[cfg(feature = "cli")]
 #[derive(Subcommand)]
 enum Command {
+    /// Show this local OS account identifier for pairing; never a credential.
+    Identity,
     /// Create a fresh private pair and print only the restricted authorized_keys entry.
     Pair(Config),
     /// Reprint the public enrollment line without changing the pair.
@@ -51,6 +56,7 @@ enum Command {
         #[arg(long)]
         name: String,
         /// Override the socket for independent CLI-only deployments.
+        #[cfg(unix)]
         #[arg(long)]
         socket: Option<PathBuf>,
     },
@@ -64,37 +70,43 @@ enum Command {
         #[arg(long)]
         name: String,
     },
-    #[cfg(target_os = "linux")]
+    #[cfg(any(target_os = "linux", windows))]
     #[command(hide = true)]
     Receive {
         #[arg(long)]
         name: String,
+        #[cfg(unix)]
         #[arg(long)]
         service_uid: u32,
+        #[cfg(windows)]
+        #[arg(long = "service-sid")]
+        service_uid: String,
     },
 }
 
 #[cfg(feature = "cli")]
 pub async fn run() -> Result<()> {
     let cli = Cli::parse();
-    if uid() == 0 {
-        return Err("dedicated_non_root_account_required");
-    }
-    let home = || {
-        std::env::var_os("HOME")
-            .map(PathBuf::from)
-            .ok_or("private_storage_required")
-    };
+    let id = crate::principal()?;
+    let home = || std::env::home_dir().ok_or("private_storage_required");
     match cli.command {
-        Command::Pair(c) => println!("{}", Pair::create(&home()?, c)?.authorized_key()?),
+        Command::Identity => println!("{id}"),
+        Command::Pair(c) => {
+            #[cfg(windows)]
+            let c = Config {
+                assistant_uid: zterminal_platform::security::account_sid(&c.assistant_uid)
+                    .map_err(|_| "invalid_local_account")?,
+                ..c
+            };
+            println!("{}", Pair::create(&home()?, c)?.authorized_key()?);
+        }
         Command::Public { name } => println!("{}", Pair::open(&home()?, &name)?.authorized_key()?),
+        #[cfg(unix)]
         Command::Listen {
             name,
             socket: Some(socket),
         } => listen(Arc::new(Pair::open(&home()?, &name)?), socket, false).await?,
-        Command::Listen { name, socket: None } => {
-            crate::managed::serve(Pair::open(&home()?, &name)?).await?
-        }
+        Command::Listen { name, .. } => crate::managed::serve(Pair::open(&home()?, &name)?).await?,
         Command::Check { name } => {
             let pair = Pair::open(&home()?, &name)?;
             let hosts = pair.permissions().await?;
@@ -104,7 +116,7 @@ pub async fn run() -> Result<()> {
             );
         }
         Command::Pause { name } => crate::managed::stop(&Pair::open(&home()?, &name)?).await?,
-        #[cfg(target_os = "linux")]
+        #[cfg(any(target_os = "linux", windows))]
         Command::Receive { name, service_uid } => {
             if std::env::var("SSH_ORIGINAL_COMMAND").as_deref() != Ok(SSH_COMMAND)
                 || std::env::var_os("SSH_TTY").is_some()
@@ -124,6 +136,7 @@ pub async fn run() -> Result<()> {
     Ok(())
 }
 
+#[cfg(unix)]
 pub(crate) async fn listen(pair: Arc<Pair>, path: PathBuf, managed: bool) -> Result<()> {
     const BIND: &str = "bridge_socket_unavailable";
     let dir = path.parent().ok_or(BIND)?;
@@ -170,7 +183,38 @@ pub(crate) async fn listen(pair: Arc<Pair>, path: PathBuf, managed: bool) -> Res
     }
 }
 
-async fn handle(mut socket: UnixStream, pair: Arc<Pair>) {
+#[cfg(windows)]
+pub(crate) async fn listen(pair: Arc<Pair>) -> Result<()> {
+    const BIND: &str = "bridge_socket_unavailable";
+    let broker = crate::principal()?;
+    let control = pipe::listen(&pair.config.name, None).map_err(|_| BIND)?;
+    let tasks =
+        pipe::listen(&pair.config.name, Some(&pair.config.assistant_uid)).map_err(|_| BIND)?;
+    let verify = Duration::from_secs(2);
+    let mut jobs = JoinSet::new();
+    loop {
+        tokio::select! {
+            Some(_)=jobs.join_next(),if !jobs.is_empty()=>{},
+            incoming=control.accept()=>{
+                let mut socket=incoming.map_err(|_|BIND)?;
+                if matches!(timeout(verify,pipe::authenticate(&mut socket,&broker)).await,Ok(Ok(())))
+                    && crate::managed::control(socket,&pair).await {return Ok(());}
+            }
+            incoming=tasks.accept()=>{
+                let mut socket=incoming.map_err(|_|BIND)?;
+                if jobs.len()>=8 {continue;}
+                let pair=pair.clone();
+                jobs.spawn(async move{
+                    if matches!(timeout(verify,pipe::authenticate(&mut socket,&pair.config.assistant_uid)).await,Ok(Ok(()))) {
+                        let _=timeout(SESSION,handle(socket,pair)).await;
+                    }
+                });
+            }
+        }
+    }
+}
+
+async fn handle(mut socket: Stream, pair: Arc<Pair>) {
     let c = &pair.config;
     let Ok(call) = executor::read_call(&mut socket, &c.name).await else {
         return executor::reject(&mut socket, "executor_mismatch").await;

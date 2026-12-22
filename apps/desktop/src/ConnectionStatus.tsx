@@ -1,6 +1,6 @@
 import { useEffect, useState } from "react";
 import { CircleAlert, CircleSlash, Copy, LoaderCircle, RefreshCw, X } from "lucide-react";
-import { macHostsSupported, message } from "./owner";
+import { message } from "./owner";
 
 export const phases = {
   preparing: "正在准备 SSH 连接",
@@ -54,9 +54,10 @@ const retryable = new Set([
   "algorithm_mismatch", "ssh_protocol", "invalid_host_key", "invalid_banner",
 ]);
 
-export function ConnectionStatus({ notice, name, attempt, cancel, retry }: {
+export function ConnectionStatus({ notice, name, attempt, cancel, retry, personal }: {
   notice: ConnectionNotice;
   name: string;
+  personal: boolean;
   cancel: () => void;
   attempt: { compatible: boolean; previous?: string };
   retry: (compatible: boolean, previous?: string) => void;
@@ -66,7 +67,7 @@ export function ConnectionStatus({ notice, name, attempt, cancel, retry }: {
   const [seconds, elapsed] = useState(0);
   const [copyLabel, setCopyLabel] = useState("复制诊断");
   const compatible = attempt.compatible;
-  const offer = macHostsSupported() && code && !compatible && retryable.has(code);
+  const offer = personal && code && !compatible && retryable.has(code);
   // Only allowlisted local codes. No server text, endpoint or user data in the clipboard.
   const detail = code && Object.hasOwn(titles, code) ? code : "unknown";
   const current = [compatible ? "libssh2" : "russh", phase, detail].join(" / ");
@@ -99,7 +100,7 @@ export function ConnectionStatus({ notice, name, attempt, cancel, retry }: {
           <>
             <p>{message(code)}</p>
             <small>出错阶段 · {phases[phase].replace(/^正在/, "")}</small>
-            {macHostsSupported() && <code className="ssh-diagnostic">{diagnostic}</code>}
+            {personal && <code className="ssh-diagnostic">{diagnostic}</code>}
           </>
         )}
         {!code && phase === "confirming" && <p>请在系统窗口确认连接目标。</p>}
@@ -110,7 +111,7 @@ export function ConnectionStatus({ notice, name, attempt, cancel, retry }: {
             <button className={offer ? "secondary" : "primary"} onClick={() => retry(compatible)}
               title="新建会话，不重放命令"><RefreshCw />重新连接</button>
             {compatible && <button className="secondary" onClick={() => retry(false)}>默认连接</button>}
-            {macHostsSupported() && !cancelled &&
+            {personal && !cancelled &&
               <button className="secondary" title="仅复制连接方式、阶段和错误代码" onClick={copy}>
                 <Copy />{copyLabel}
               </button>}

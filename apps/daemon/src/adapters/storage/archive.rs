@@ -1,6 +1,6 @@
 //! An immutable segment is synced before its reference is committed to the
 //! encrypted catalog. An interrupted save cannot expose a half-written archive.
-use super::{Failure, Master, Snapshot, Storage, cipher, private, random, replace};
+use super::{Failure, Master, Snapshot, Storage, cipher, random, read_bytes, replace};
 use crate::adapters::epoch_seconds;
 use ring::aead::{Aad, Nonce};
 use serde::{Deserialize, Serialize};
@@ -78,11 +78,7 @@ impl Storage {
 
     fn read_segment(&self, segment: &Segment, key: &Master) -> Result<Vec<Entry>, Failure> {
         let path = self.segment_path(segment);
-        let meta = fs::symlink_metadata(&path).map_err(|_| Failure::StorageCorrupt)?;
-        if !meta.is_file() || !private(&meta) || meta.len() > MAX_FILE {
-            return Err(Failure::StorageCorrupt);
-        }
-        let mut bytes = Zeroizing::new(fs::read(path).map_err(|_| Failure::StorageUnavailable)?);
+        let mut bytes = read_bytes(&path, MAX_FILE)?;
         let plain = cipher(key)?
             .open_in_place(
                 Nonce::assume_unique_for_key(segment.nonce),
@@ -184,7 +180,8 @@ mod tests {
     fn quiet_journal_is_archived_before_pruning_then_expires() {
         let dir = tempfile::tempdir().unwrap();
         let storage = Storage {
-            path: dir.path().join("hosts.zt"),
+            standalone: None,
+            path: super::super::fixture_path(dir.path()),
             owner: "test".into(),
         };
         let mut key = Master::default();
@@ -220,7 +217,8 @@ mod tests {
     fn rotation_pagination_retention_and_tamper_detection() {
         let dir = tempfile::tempdir().unwrap();
         let storage = Storage {
-            path: dir.path().join("hosts.zt"),
+            standalone: None,
+            path: super::super::fixture_path(dir.path()),
             owner: "test".into(),
         };
         let mut key = Master::default();

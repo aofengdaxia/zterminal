@@ -1,19 +1,43 @@
 use std::{future::Future, io};
 use zterminal_protocol::{Request, Response};
 
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", windows))]
 mod adapters;
 #[cfg(target_os = "linux")]
 mod controlled;
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", windows))]
+mod maintain;
+#[cfg(any(target_os = "linux", windows))]
 mod owner;
 
-fn main() -> io::Result<()> {
+fn main() -> io::Result<std::process::ExitCode> {
+    #[cfg(any(target_os = "linux", windows))]
+    if std::env::args().nth(1).as_deref() == Some("--maintain") {
+        return Ok(maintain::open(std::env::args().skip(2)));
+    }
+    service().map(|()| std::process::ExitCode::SUCCESS)
+}
+
+fn service() -> io::Result<()> {
     let mut args = std::env::args().skip(1);
     match args.next().as_deref() {
         None => run(std::future::pending()),
+        Some("--help" | "-h") => {
+            println!("zterminald    Start the status-only service.");
+            #[cfg(target_os = "linux")]
+            println!(
+                "zterminald --headless OWNER_UID\nzterminald --owner-service OWNER_UID    Legacy Secret Service mode."
+            );
+            #[cfg(windows)]
+            println!("zterminald --headless OWNER_SID --assistant-sid ASSISTANT_SID");
+            #[cfg(any(target_os = "linux", windows))]
+            println!(
+                "zterminald --maintain --help    Native owner console, run separately as the owner."
+            );
+            Ok(())
+        }
         #[cfg(target_os = "linux")]
-        Some("--owner-service") => {
+        Some(mode @ ("--headless" | "--owner-service")) => {
             let uid = args
                 .next()
                 .and_then(|s| s.parse().ok())
@@ -21,7 +45,25 @@ fn main() -> io::Result<()> {
             if args.next().is_some() {
                 return Err(io::ErrorKind::InvalidInput.into());
             }
-            owner::run(uid)
+            owner::run(
+                zterminal_ipc::service::Service::new(uid)?,
+                mode == "--headless",
+            )
+        }
+        #[cfg(windows)]
+        Some("--headless") => {
+            let desktop = args.next().ok_or(io::ErrorKind::InvalidInput)?;
+            if args.next().as_deref() != Some("--assistant-sid") {
+                return Err(io::ErrorKind::InvalidInput.into());
+            }
+            let assistant = args.next().ok_or(io::ErrorKind::InvalidInput)?;
+            if args.next().is_some() {
+                return Err(io::ErrorKind::InvalidInput.into());
+            }
+            owner::run(
+                zterminal_ipc::service::Service::new(desktop, assistant)?,
+                true,
+            )
         }
         #[cfg(target_os = "linux")]
         Some("--controlled") => run(controlled::Launch::load(args.collect(), None)?.run()),

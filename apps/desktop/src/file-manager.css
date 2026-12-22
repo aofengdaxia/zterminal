@@ -944,3 +944,6 @@
     grid-template-columns: minmax(0, 1fr);
   }
 }
+
+.fm-error { flex-wrap: wrap; }
+.fm-error button { max-width: 100%; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }

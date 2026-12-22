@@ -117,6 +117,19 @@ async fn verified(profile: &Profile, password: &Credentials) -> (Profile, Creden
 #[tokio::test]
 #[ignore = "requires disposable MySQL 8 and PostgreSQL 17 databases"]
 async fn real_databases() {
+    exercise_database(true).await
+}
+
+// Probe the embedded drivers in a fresh Windows installation without
+// PostgreSQL or MySQL client packages. Keep the full restore test separate.
+#[cfg(windows)]
+#[tokio::test]
+#[ignore = "requires the disposable databases from tests/desktop-databases.sh"]
+async fn real_database_drivers() {
+    exercise_database(false).await
+}
+
+async fn exercise_database(backup: bool) {
     let engine = match std::env::var("ZT_DB_ENGINE").as_deref() {
         Ok("pg") => Engine::Postgres,
         Ok("my") => Engine::Mysql,
@@ -143,7 +156,7 @@ async fn real_databases() {
                 .iter()
                 .any(|r| r.table == table)
         );
-        #[cfg(target_os = "linux")]
+        #[cfg(any(target_os = "linux", windows))]
         {
             let (local, task) =
                 crate::terminal::quick::database_tunnel_for_test(profile.port).await;
@@ -368,7 +381,11 @@ async fn real_databases() {
                 .await
                 .is_err()
         );
-        table_actions(&mut db, &table, &secure, &credentials).await;
+        table_actions(&mut db, &table, &secure, &credentials, backup).await;
+        if !backup {
+            db.execute("DROP TABLE zt_rows").await.unwrap();
+            return;
+        }
         let dump = tempfile::NamedTempFile::new().unwrap();
         files::transfer(&secure, &credentials, false, dump.reopen().unwrap())
             .await
@@ -398,7 +415,13 @@ async fn real_databases() {
     }
 }
 
-async fn table_actions(db: &mut Db, table: &Table, secure: &Profile, auth: &Credentials) {
+async fn table_actions(
+    db: &mut Db,
+    table: &Table,
+    secure: &Profile,
+    auth: &Credentials,
+    backup: bool,
+) {
     use structure::Change;
     let clone = Table {
         schema: table.schema.clone(),
@@ -541,16 +564,18 @@ async fn table_actions(db: &mut Db, table: &Table, secure: &Profile, auth: &Cred
     assert_eq!(after[0][1].as_deref(), Some("both"));
     assert_eq!(after[1][1].as_deref(), Some("both"));
     assert_eq!(after[2][1].as_deref(), Some("new"));
-    let dump = tempfile::NamedTempFile::new().unwrap();
-    files::transfer_scope(secure, auth, false, Some(&clone), dump.reopen().unwrap())
-        .await
-        .unwrap();
-    db.execute("DROP TABLE zt_copy").await.unwrap();
-    // The unrelated zt_rows still exists. Restoring a full dump here would conflict.
-    files::transfer(secure, auth, true, dump.reopen().unwrap())
-        .await
-        .unwrap();
-    assert_eq!(db.rows(select, 10).await.unwrap().rows, after);
+    if backup {
+        let dump = tempfile::NamedTempFile::new().unwrap();
+        files::transfer_scope(secure, auth, false, Some(&clone), dump.reopen().unwrap())
+            .await
+            .unwrap();
+        db.execute("DROP TABLE zt_copy").await.unwrap();
+        // The unrelated zt_rows still exists. Restoring a full dump here would conflict.
+        files::transfer(secure, auth, true, dump.reopen().unwrap())
+            .await
+            .unwrap();
+        assert_eq!(db.rows(select, 10).await.unwrap().rows, after);
+    }
     let rename = Change::RenameTable {
         name: "zt_renamed".into(),
     };

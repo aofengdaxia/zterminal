@@ -294,3 +294,6 @@
   }
   .ai-output-note .ai-continue button { padding-block: 0; line-height: 1.35; }
 }
+
+.ai-output-note .ai-comment > * { grid-column: 2; }
+.ai-output-note .ai-sample { font-size: .86em; color: var(--comment); opacity: .87; }

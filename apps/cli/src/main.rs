@@ -1,8 +1,8 @@
 use clap::{Parser, Subcommand};
 use std::process::ExitCode;
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", windows))]
 mod access;
-#[cfg(any(target_os = "linux", target_os = "macos"))]
+#[cfg(any(target_os = "linux", target_os = "macos", windows))]
 mod tasks;
 
 #[derive(Parser)]
@@ -14,7 +14,7 @@ struct Cli {
 
 #[derive(Subcommand)]
 enum Command {
-    #[cfg(target_os = "linux")]
+    #[cfg(any(target_os = "linux", windows))]
     /// Administer time-limited permissions as the host owner.
     Access {
         #[command(subcommand)]
@@ -22,7 +22,21 @@ enum Command {
         #[arg(long, global = true)]
         json: bool,
     },
-    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    #[cfg(any(target_os = "linux", target_os = "macos", windows))]
+    /// Read-only preflight. List granted operations and expiry, never remote paths or keys.
+    Doctor {
+        #[arg(long)]
+        json: bool,
+    },
+    #[cfg(any(target_os = "linux", target_os = "macos", windows))]
+    /// Read a versioned manual from stdin. Preview first, run only with its plan ID.
+    Runbook {
+        #[command(subcommand)]
+        command: tasks::Runbook,
+        #[arg(long, global = true)]
+        json: bool,
+    },
+    #[cfg(any(target_os = "linux", target_os = "macos", windows))]
     /// Submit and query approved operations locally or on the paired executor.
     Tasks {
         #[command(subcommand)]
@@ -63,7 +77,7 @@ fn main() -> ExitCode {
     }
 }
 
-#[cfg(any(target_os = "linux", target_os = "macos"))]
+#[cfg(any(target_os = "linux", target_os = "macos", windows))]
 fn print_result(result: Result<(serde_json::Value, ExitCode), String>, json: bool) -> ExitCode {
     match result {
         Ok((value, code)) => {
@@ -84,14 +98,20 @@ fn print_result(result: Result<(serde_json::Value, ExitCode), String>, json: boo
 #[tokio::main(flavor = "current_thread")]
 async fn run(client: zterminal_ipc::HostClient) -> ExitCode {
     let json = match Cli::parse().command {
-        #[cfg(target_os = "linux")]
+        #[cfg(any(target_os = "linux", windows))]
         Command::Access { command, json } => {
             return print_result(
                 access::run(command).await.map(|v| (v, ExitCode::SUCCESS)),
                 json,
             );
         }
-        #[cfg(any(target_os = "linux", target_os = "macos"))]
+        #[cfg(any(target_os = "linux", target_os = "macos", windows))]
+        Command::Doctor { json } => return print_result(tasks::doctor().await, json),
+        #[cfg(any(target_os = "linux", target_os = "macos", windows))]
+        Command::Runbook { command, json } => {
+            return print_result(tasks::book(command).await, json);
+        }
+        #[cfg(any(target_os = "linux", target_os = "macos", windows))]
         Command::Tasks {
             command,
             wait,
@@ -104,7 +124,7 @@ async fn run(client: zterminal_ipc::HostClient) -> ExitCode {
         Command::Hosts {
             command: HostCommand::List { json },
         } => {
-            #[cfg(any(target_os = "linux", target_os = "macos"))]
+            #[cfg(any(target_os = "linux", target_os = "macos", windows))]
             if zterminal_ipc::tasks::Client::selected() {
                 use zterminal_protocol::tasks::{Reply, Request};
                 let result = async {
@@ -158,7 +178,7 @@ async fn run(client: zterminal_ipc::HostClient) -> ExitCode {
         }
         Command::Status { json } => json,
     };
-    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    #[cfg(any(target_os = "linux", target_os = "macos", windows))]
     if zterminal_ipc::tasks::Client::selected() {
         use zterminal_protocol::tasks::{Reply, Request};
         let result = async {

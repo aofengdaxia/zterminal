@@ -1,6 +1,6 @@
 import { invoke, isTauri } from "@tauri-apps/api/core";
 
-export const ownerSupported = () => isTauri() && navigator.userAgent.includes("Linux");
+export const ownerSupported = () => isTauri() && (navigator.userAgent.includes("Linux") || (localTerminalSupported() && localShell() === "PowerShell"));
 
 export type LocalShell = "Bash" | "zsh" | "PowerShell";
 export function shellForAgent(agent: string): LocalShell | undefined {
@@ -13,7 +13,14 @@ export const localTerminalSupported = () => isTauri() && !!localShell() && !loca
   (localShell() === "PowerShell"
     ? location.protocol === "http:" && location.hostname === "tauri.localhost"
     : location.protocol === "tauri:" && location.hostname === "localhost");
-export const macHostsSupported = () => localTerminalSupported() && localShell() === "zsh";
+export const macShortcuts = () => localTerminalSupported() && localShell() === "zsh";
+// Linux and Windows keep a separate service catalogue. Personal hosts live
+// in the desktop vault and never acquire access to the daemon IPC by fallback.
+export const personalHost = (host?: SavedHost | null) => localTerminalSupported() &&
+  (!ownerSupported() || !host || host.id.startsWith("personal-"));
+export const accountLabel = (id: number) => localShell() === "PowerShell"
+  ? id === 1 ? "维护者" : id === 2 ? "助手" : "未识别账号"
+  : "UID " + id;
 export const terminalSupported = () => ownerSupported() && localTerminalSupported();
 
 export type Profile = {
@@ -33,6 +40,7 @@ export type AuditEntry = {
   uid: number;
   host_id: string | null;
   grant_id: string | null;
+  review_id?: string;
   task_id: string | null;
   action: "run_check" | "read_logs" | "upload" | "download" | null;
   state: string | null;
@@ -85,10 +93,11 @@ export type TaskOutput = {
 export type FileIdentity = { bytes: number; sha256: string };
 export type Rule =
   | { kind: "read_logs"; source: string; max_lines: number }
-  | { kind: "check"; program: string }
+  | { kind: "check"; program: string; args?: string[]; cwd?: string }
   | ({ kind: "upload"; destination: string } & FileIdentity)
   | ({ kind: "download"; source: string } & FileIdentity);
 type Permission = {
+  review_required?: boolean;
   uid: number;
   host_id: string;
   scope: string;
@@ -96,9 +105,13 @@ type Permission = {
   rule: Rule;
 };
 export type Grant = Permission & { id: string; expires_at: number };
-export type Access = { host: SavedHost; grants: Grant[]; accounts: Record<string, string> };
+type Review = {
+  id:string; plan_id:string; uid:number; expires_at:number;
+  book:{ run_id:string; version:number; steps:{action:keyof typeof actionNames; scope:string}[] };
+};
+export type Access = { host: SavedHost; grants: Grant[]; reviews?:Review[]; accounts: Record<string, string> };
 export type NewGrant = Permission & { op: "grant"; if_revision: string; ttl_seconds: number };
-export type AccessChange = NewGrant | { op: "revoke"; grant_id: string };
+export type AccessChange = NewGrant | { op:"decide"; id:string; plan_id:string; approve:boolean } | { op: "revoke"; grant_id: string };
 export type HostTarget = { host_id: string; revision: string };
 export type DirectoryEntry = { name: string; kind: "file" | "directory" | "link" | "other"; bytes: number | null; modified: number | null };
 export type Cursor = { file: boolean; name: string };
@@ -125,8 +138,8 @@ type Action =
   | { op: "task_output"; task_id: string; after: number }
   | { op: "audit"; query: { archive: boolean; before: number; limit: number; uid?: number; host_id?: string; task_id?: string } }
   | { op: "list" }
-  | { op: "inspect"; id: string | null; profile: Profile }
-  | { op: "delete" | "test"; id: string }
+  | { op: "inspect"; id: string | null; profile: Profile; if_revision?:string }
+  | { op: "delete" | "test"; id: string; if_revision?:string }
   | { op: "confirm"; token: string };
 type Reply =
   | Directory
@@ -134,6 +147,7 @@ type Reply =
   | { kind: "reviewed"; file: FileIdentity }
   | { kind: "granted"; grant: Grant }
   | { kind: "revoked" }
+  | { kind: "decided" }
   | { kind: "tasks"; tasks: ManagedTask[]; aliases: Record<string, string> }
   | { kind: "task_output"; page: TaskOutput }
   | { kind: "stop_requested" }
@@ -145,15 +159,15 @@ type Reply =
   | { kind: "verified" | "deleted" }
   | { kind: "error"; code: string };
 
-type MacRequest =
+type PersonalRequest =
   | { op: "list" }
   | { op: "save"; profile: Profile; previous: HostTarget | null; keep_secret: boolean }
   | { op: "delete"; target: HostTarget };
 
-export async function macHosts(request: MacRequest): Promise<Reply> {
-  if (!macHostsSupported()) return { kind: "error", code: "owner_disabled" };
+export async function personalHosts(request: PersonalRequest): Promise<Reply> {
+  if (!localTerminalSupported()) return { kind: "error", code: "owner_disabled" };
   try {
-    return await invoke<Reply>("mac_hosts", { request });
+    return await invoke<Reply>("mac_hosts", { request }) ?? { kind: "error", code: "storage_unavailable" };
   } catch (reason) {
     return { kind: "error", code: typeof reason === "string" ? reason : "storage_unavailable" };
   }
@@ -162,7 +176,7 @@ export async function macHosts(request: MacRequest): Promise<Reply> {
 const errors: Record<string, string> = {
   local_key_missing: "本地加密密钥缺失。原文件已保留，请从同一份备份恢复完整的凭据目录。",
   local_key_invalid: "无法读取本地加密密钥。原文件已保留，请从同一份备份恢复完整的凭据目录。",
-  storage_permissions: "本地凭据目录或文件权限不安全。请确认归属当前账号，目录权限为 0700，文件为 0600，且没有链接。",
+  storage_permissions: localShell() === "PowerShell" ? "请确认应用数据目录属于当前 Windows 用户，只有该用户、系统和管理员有访问权，且没有链接或联接点。" : "本地凭据目录或文件权限不安全。请确认归属当前账号，目录权限为 0700，文件为 0600，且没有链接。",
   invalid_certificate: "请选择与私钥匹配的 OpenSSH 用户证书，文件名通常以 -cert.pub 结尾。",
   file_unavailable: "文件读写失败，请检查权限和连接后刷新目录。",
   choose_local_folder: "地址不在主目录内。请点「选择目录」打开其他位置。",
@@ -186,6 +200,9 @@ const errors: Record<string, string> = {
   publication_unknown: "无法确认传输是否完成，请先刷新目录检查文件。",
   drop_expired: "拖入的文件已失效，请重新拖入。",
   upload_count: "每次请选择 1 至 96 个普通文件。",
+  tree_limit: "文件夹最多 96 项（含目录）、12 层，单文件不超过 1 GiB。请拆分后传送。",
+  tree_exists: "目标中已有同名项目，未合并或覆盖。请更换目标目录或先重命名。",
+  tree_unsafe: "文件夹中有受保护的文件、链接、不可用的名称或无法读取的项目。请检查后重试。",
   duplicate_upload_name: "所选文件中有重名项，请分开上传，或先调整文件名。",
   directory_unavailable: "目录无法访问。请检查权限和路径，不能通过软链接进入。",
   destination_exists: "目标已存在。请使用新文件名，不会覆盖原文件。",
@@ -213,14 +230,14 @@ const errors: Record<string, string> = {
   pty_rejected: "服务器拒绝分配交互终端，请检查账号的 PTY 权限。",
   shell_rejected: "服务器拒绝启动 Shell。",
   invalid_assistant: "请使用独立的助手账号。不能选择 root、维护者或认证服务账号。",
-  invalid_grant: "授权信息无效。请检查助手 UID、操作范围、路径和时限。",
+  invalid_grant: "授权信息无效。请检查助手账号、操作范围、路径和时限。",
   grant_exists: "该账号已有同名、同类型的授权。请先撤销原授权或更换标识。",
   grant_missing: "授权已过期或已撤销，请刷新授权列表。",
   authorization_changed: "主机配置已更新。请重新选择主机。",
   invalid_local_file: "无法读取文件。请选择不超过 1 GiB 的普通文件，不支持软链接。",
   invalid_file_digest: "请核对字节数（不超过 1 GiB）和 64 位十六进制 SHA-256。",
   review_required: "文件摘要未通过核对，请重新选择本地副本或核对异机文件摘要。",
-  owner_disabled: "请使用已配置独立认证服务的 Linux 桌面安装版。",
+  owner_disabled: "未配置独立认证服务。请在「本机自检」查看步骤。只想自己连接时可切换到「个人主机」。",
   owner_unavailable: "无法联系认证服务。请检查服务状态和桌面账号权限。",
   invalid_profile: "主机信息无效，请检查名称、地址、端口及登录账号。",
   duplicate_alias: "该名称已被使用，请换一个主机名称。",

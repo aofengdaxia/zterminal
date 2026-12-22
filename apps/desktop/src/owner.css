@@ -209,3 +209,13 @@ dialog:has(.owner-panel) {
   .host-form fieldset :is(input, select) { height: 32px; margin-top: 2px; padding-block: 4px; }
   .host-form .credential-hint, .host-form .owner-check { margin: 8px 0; }
 }
+
+.owner-panel .host-source {
+  border-radius: 8px;
+  padding: 4px;
+  border: 1px solid var(--stroke);
+}
+.owner-panel .host-source button { flex: 1; }
+.owner-panel .host-source-note { color: var(--muted); margin: 8px 0 12px; }
+
+.grant-editor .grant-args { width:100%; display:block; margin-top:5px; resize:vertical; border:1px solid var(--stroke); border-radius:6px; padding:8px; color:var(--text); background:var(--page); font:13px/1.5 var(--mono); }

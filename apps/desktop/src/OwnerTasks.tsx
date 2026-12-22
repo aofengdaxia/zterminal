@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState, type ReactNode } from "react";
 import { ArrowDownToLine, ArrowUpFromLine, ListChecks, ScrollText, RefreshCw, Search, SquareTerminal } from "lucide-react";
 import { MacTasks } from "./MacTasks";
-import { macHostsSupported, actionNames, phases, manage, message, ownerSupported, stateNames, type LogLine, type ManagedTask } from "./owner";
+import { accountLabel, localTerminalSupported, actionNames, phases, manage, message, ownerSupported, stateNames, type LogLine, type ManagedTask } from "./owner";
 import { DesktopActions } from "./RemoteFiles";
 import "./owner-tasks.css";
 
@@ -12,22 +12,25 @@ const formatDate = (date: number) => new Date(date * 1000).toLocaleString("zh-CN
 const bytes = (n: number) => n < 1024 ? n + " B" : n < 1048576 ? (n / 1024).toFixed(1) + " KiB" : (n / 1048576).toFixed(1) + " MiB";
 
 type Collect=(host:string,id:string)=>void;
-export function TaskWorkspace({ visible, children, demo, setDemo, collect }: {
+export type TaskSource = "personal" | "managed" | "demo";
+export function TaskWorkspace({ visible, children, source, setSource, collect }: {
   collect:Collect;
   visible: boolean;
   children: ReactNode;
-  demo: boolean;
-  setDemo: (demo: boolean) => void;
+  source: TaskSource;
+  setSource: (source: TaskSource) => void;
 }) {
-  if (macHostsSupported()) return <MacTasks visible={visible} collect={collect}/>;
+  const live = localTerminalSupported();
+  if (live && !ownerSupported()) return <MacTasks visible={visible} collect={collect}/>;
   if (!ownerSupported()) return children;
   return (
     <section className="task-workspace">
       <nav className="task-source" aria-label="任务来源">
-        <button aria-pressed={!demo} onClick={() => setDemo(false)}>后台任务</button>
-        <button aria-pressed={demo} onClick={() => setDemo(true)}>演示记录</button>
+        {live && <button aria-pressed={source==="personal"} onClick={() => setSource("personal")}>个人传输</button>}
+        <button aria-pressed={source==="managed"} onClick={() => setSource("managed")}>后台任务</button>
+        {!live && <button aria-pressed={source==="demo"} onClick={() => setSource("demo")}>演示记录</button>}
       </nav>
-      {demo ? children : visible && <LiveTasks collect={collect}/>}
+      {source==="personal" ? <MacTasks visible={visible} collect={collect}/> : source==="demo" ? children : visible && <LiveTasks collect={collect}/>}
     </section>
   );
 }
@@ -75,7 +78,7 @@ function LiveTasks({collect}:{collect:Collect}) {
         <h2><ListChecks />任务记录</h2>
         <div className="job-search">
           <Search />
-          <input aria-label="搜索后台任务" placeholder="主机、操作、UID 或任务 ID" value={query} onChange={(e) => search(e.target.value)} />
+          <input aria-label="搜索后台任务" placeholder="主机、操作、账号或任务 ID" value={query} onChange={(e) => search(e.target.value)} />
         </div>
         <button title="刷新后台任务" onClick={() => refresh((r) => r + 1)}><RefreshCw /></button>
       </header>
@@ -96,7 +99,7 @@ function LiveTasks({collect}:{collect:Collect}) {
                   <Icon />
                   <b>{row.desktop ? "桌面" + actionNames[row.action] + " · " + row.id.slice(0, 6) : row.scope}</b>
                   <span data-state={row.state}>{stateNames[row.state]}</span>
-                  <small>{hosts[row.host_id] || row.host_id} · UID {row.uid}</small>
+                  <small>{hosts[row.host_id] || row.host_id} · {accountLabel(row.uid)}</small>
                   <time>{new Date(row.created_at * 1000).toLocaleTimeString("zh-CN", { hour12: false })}</time>
                 </button>
               );
@@ -130,7 +133,7 @@ function TaskDetails({ task, alias, refresh, collect }: { collect:Collect; task:
         <span data-state={task.state}>{stateNames[task.state]}</span>
       </header>
       <dl>
-        <dt>主机</dt><dd>{alias || task.host_id} · UID {task.uid}</dd>
+        <dt>主机</dt><dd>{alias || task.host_id} · {accountLabel(task.uid)}</dd>
         <dt>任务 ID</dt><dd><code>{task.id}</code></dd>
         <dt>提交时间</dt><dd>{formatDate(task.created_at)}</dd>
         {task.elapsed_ms != null && <><dt>执行耗时</dt><dd>{task.elapsed_ms.toLocaleString()} ms</dd></>}

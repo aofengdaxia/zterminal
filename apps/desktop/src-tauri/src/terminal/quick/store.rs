@@ -186,7 +186,14 @@ impl Book {
             if self.records.len() >= 128 {
                 return Err("capacity_reached");
             }
-            id()?
+            // Linux's existing service hosts use 32 hex characters. Give
+            // personal hosts a disjoint namespace. Never fall back from a
+            // missing/revoked service identity to the personal catalog.
+            #[cfg(any(target_os = "linux", windows))]
+            let id = format!("personal-{}", id()?);
+            #[cfg(not(any(target_os = "linux", windows)))]
+            let id = id()?;
+            id
         };
         for entry in &self.records {
             if entry.host.profile.endpoint()? == endpoint && !entry.host.fingerprint.is_empty() {
@@ -236,14 +243,12 @@ impl Book {
     }
 }
 
-#[cfg(target_os = "macos")]
 pub(super) fn base(window: &tauri::WebviewWindow) -> Result<std::path::PathBuf> {
     use tauri::Manager;
     crate::packaged(window)?;
-    window.path().app_data_dir().map_err(|_| IO)
+    window.path().app_local_data_dir().map_err(|_| IO)
 }
 
-#[cfg(target_os = "macos")]
 pub fn open(window: &tauri::WebviewWindow) -> Result<Book> {
     Book::load(&base(window)?)
 }

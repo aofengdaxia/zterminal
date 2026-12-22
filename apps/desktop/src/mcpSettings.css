@@ -60,3 +60,16 @@
   .mcp-client { flex-wrap: wrap; }
   .mcp-client > span { text-align: left; }
 }
+
+.runbook-scopes .exec-row, .runbook-steps li {
+  padding-block: 9px;
+  border-top: 1px solid var(--stroke);
+}
+.runbook-scopes .exec-row > div { flex: 1 1 190px; }
+.runbook-scopes .secondary { font-size: 12px; gap: 5px; }
+.runbook-steps { margin: 0; padding-inline-start: 24px; }
+.runbook-steps li::marker { color: var(--sub); font: 12px var(--mono); }
+.runbook-steps .exec-row > div, .runbook-revision { display: flex; gap: 4px; align-items: center; }
+.runbook-steps button { color: var(--sub); padding: 6px; }
+.runbook-steps button:enabled:hover { color: var(--accent); }
+.exec-panel .runbook-revision input { width: 95px; margin: 0 0 0 6px; }

@@ -1,6 +1,7 @@
 //! Each job owns a fresh authenticated connection. Owner login tests open no channels.
 use super::{Failure, vault::Credential};
 use russh::{client::AuthResult, keys::PrivateKeyWithHashAlg};
+#[cfg(any(unix, test))]
 use std::net::IpAddr;
 use zterminal_core::TrustedHost;
 use zterminal_ssh::Connection;
@@ -35,6 +36,7 @@ pub async fn inspect(address: &str, port: u16) -> Result<String, Failure> {
     Ok(zterminal_ssh::inspect(address, port).await?)
 }
 
+#[cfg(any(unix, test))]
 fn loopback(address: &str) -> Result<IpAddr, Failure> {
     address
         .parse::<IpAddr>()
@@ -43,6 +45,7 @@ fn loopback(address: &str) -> Result<IpAddr, Failure> {
         .ok_or(Failure::TargetNotAllowed)
 }
 
+#[cfg(unix)]
 pub async fn verify(
     target: &TrustedHost,
     release: impl FnOnce() -> Result<Credential, Failure>,

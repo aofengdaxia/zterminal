@@ -16,6 +16,26 @@ const SUPPORT: &str = "Library/Application Support";
 #[cfg(target_os = "linux")]
 const SUPPORT: &str = ".config";
 
+#[cfg(windows)]
+const SUPPORT: &str = "AppData/Roaming";
+
+#[cfg(windows)]
+fn executable(home: &Path, command: &str) -> bool {
+    [
+        ".local/bin",
+        "AppData/Roaming/npm",
+        ".cargo/bin",
+        "AppData/Local/Microsoft/WindowsApps",
+    ]
+    .iter()
+    .any(|dir| {
+        ["exe", "cmd"]
+            .iter()
+            .any(|ext| home.join(dir).join(format!("{command}.{ext}")).is_file())
+    })
+}
+
+#[cfg(unix)]
 fn executable(home: &Path, command: &str) -> bool {
     use std::os::unix::fs::PermissionsExt;
     [
@@ -39,6 +59,19 @@ fn executable(home: &Path, command: &str) -> bool {
 fn application(home: &Path, app: &str) -> bool {
     if home.join(SUPPORT).join(app).is_dir() {
         return true;
+    }
+    #[cfg(windows)]
+    {
+        let label = if app == "Code" {
+            "Microsoft VS Code"
+        } else {
+            app
+        };
+        if home.join("AppData/Local/Programs").join(label).is_dir()
+            || std::env::var_os("ProgramFiles").is_some_and(|p| Path::new(&p).join(label).is_dir())
+        {
+            return true;
+        }
     }
     cfg!(target_os = "macos")
         && ["/Applications", "Applications"]
@@ -156,7 +189,7 @@ pub(super) fn catalog(home: &Path) -> Vec<Client> {
         Json,
         executable(home, "gemini"),
     );
-    if cfg!(target_os = "macos") {
+    if cfg!(any(target_os = "macos", windows)) {
         add(
             "desktop",
             "Claude Desktop",

@@ -19,7 +19,7 @@ use zterminal_protocol::terminal::Target;
 
 type Result<T> = std::result::Result<T, &'static str>;
 const STORAGE: &str = "manual_storage";
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", windows))]
 const UNAVAILABLE: &str = "manual_target";
 const CATALOG: &str = "catalog.v1";
 const MAX_STORE: usize = 2 * 1024 * 1024;
@@ -166,8 +166,8 @@ fn catalog<T>(
     Ok(result)
 }
 
-#[cfg(target_os = "linux")]
-async fn resolve(
+#[cfg(any(target_os = "linux", windows))]
+async fn managed(
     w: &WebviewWindow,
     target: &Target,
     include: bool,
@@ -215,12 +215,15 @@ async fn resolve(
     Ok((scope, receipts))
 }
 
-#[cfg(target_os = "macos")]
 async fn resolve(
     w: &WebviewWindow,
     target: &Target,
     include: bool,
 ) -> Result<(String, Vec<Receipt>)> {
+    #[cfg(any(target_os = "linux", windows))]
+    if super::managed_target(target) {
+        return managed(w, target, include).await;
+    }
     let scope = super::quick::history_scope(w, target)?;
     let receipts = if include {
         super::quick::bridge::receipts(w, target)?

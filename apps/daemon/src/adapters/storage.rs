@@ -1,6 +1,8 @@
-//! One atomic, authenticated snapshot per desktop UID. Only the service account
-//! can access the directory or its Secret Service session. No file-based key fallback.
+//! One atomic, authenticated snapshot per service identity. Legacy Linux
+//! Secret Service and explicit standalone storage never fall back to each other.
 mod archive;
+#[cfg_attr(windows, path = "storage/windows.rs")]
+mod headless;
 use super::{
     Failure,
     vault::{Master, Vault},
@@ -9,15 +11,21 @@ use ring::{
     aead::{Aad, CHACHA20_POLY1305, LessSafeKey, Nonce, UnboundKey},
     rand::{SecureRandom, SystemRandom},
 };
+#[cfg(unix)]
 use secret_service::{EncryptionType, SecretService};
 use serde::{Deserialize, Serialize};
 use std::{
-    collections::{BTreeMap, HashMap},
-    env,
-    fs::{self, File},
+    collections::BTreeMap,
+    fs,
     io::Write,
-    os::unix::fs::{DirBuilderExt, MetadataExt},
     path::{Path, PathBuf},
+};
+#[cfg(unix)]
+use std::{
+    collections::HashMap,
+    env,
+    fs::File,
+    os::unix::fs::{DirBuilderExt, MetadataExt},
 };
 use zeroize::Zeroizing;
 use zterminal_protocol::owner::SavedHost;
@@ -37,6 +45,10 @@ pub struct Catalog {
 }
 
 pub struct Storage {
+    #[cfg(unix)]
+    standalone: Option<File>,
+    #[cfg(windows)]
+    standalone: Option<headless::Guard>,
     path: PathBuf,
     owner: String,
 }
@@ -45,6 +57,7 @@ pub struct Snapshot {
     key: Option<Master>,
 }
 
+#[cfg(unix)]
 fn private(meta: &fs::Metadata) -> bool {
     meta.uid() == rustix::process::geteuid().as_raw() && meta.mode() & 0o077 == 0
 }
@@ -55,6 +68,7 @@ fn random(bytes: &mut [u8]) -> Result<(), Failure> {
         .map_err(|_| Failure::StorageUnavailable)
 }
 
+#[cfg(unix)]
 async fn master(owner: &str, create: bool) -> Result<Master, Failure> {
     let unavailable = |_| Failure::KeyringUnavailable;
     let service = SecretService::connect(EncryptionType::Dh)
@@ -113,6 +127,7 @@ fn cipher(key: &Master) -> Result<LessSafeKey, Failure> {
 }
 
 impl Storage {
+    #[cfg(unix)]
     pub fn for_user(uid: u32) -> std::io::Result<Self> {
         let dir = env::var_os("XDG_DATA_HOME")
             .map(PathBuf::from)
@@ -129,6 +144,7 @@ impl Storage {
             return Err(std::io::ErrorKind::PermissionDenied.into());
         }
         Ok(Self {
+            standalone: None,
             path: dir.join(format!("hosts-{uid}.zt")),
             owner: uid.to_string(),
         })
@@ -140,10 +156,19 @@ impl Storage {
 
     pub async fn load(&self, create: bool) -> Result<Snapshot, Failure> {
         let exists = match fs::symlink_metadata(&self.path) {
-            Ok(meta) if meta.is_file() && private(&meta) && meta.len() <= LIMIT as u64 => true,
+            Ok(meta) if meta.is_file() && meta.len() <= LIMIT as u64 => {
+                #[cfg(unix)]
+                if !private(&meta) {
+                    return Err(Failure::StorageUnavailable);
+                }
+                true
+            }
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => false,
             _ => return Err(Failure::StorageUnavailable),
         };
+        if self.standalone.is_some() && !exists {
+            return Err(Failure::StorageUnavailable);
+        }
         if !exists && !create {
             return Ok(Snapshot {
                 data: Catalog::default(),
@@ -152,7 +177,18 @@ impl Storage {
         }
         // Re-fetch per operation. A locked, missing or ambiguous key must never
         // cause an existing catalog to be recreated.
-        let key = master(&self.owner, !exists).await?;
+        let key = if self.standalone.is_some() {
+            self.standalone_key()?
+        } else {
+            #[cfg(unix)]
+            {
+                master(&self.owner, !exists).await?
+            }
+            #[cfg(windows)]
+            {
+                return Err(Failure::StorageUnavailable);
+            }
+        };
         let mut data = if exists {
             self.read(&key)?
         } else {
@@ -166,8 +202,7 @@ impl Storage {
     }
 
     fn read(&self, key: &Master) -> Result<Catalog, Failure> {
-        let mut data =
-            Zeroizing::new(fs::read(&self.path).map_err(|_| Failure::StorageUnavailable)?);
+        let mut data = read_bytes(&self.path, LIMIT as u64)?;
         if data.len() < 32 || !data.starts_with(HEADER) {
             return Err(Failure::StorageCorrupt);
         }
@@ -180,6 +215,9 @@ impl Storage {
     }
 
     fn commit(&self, snapshot: &Snapshot) -> Result<(), Failure> {
+        if self.standalone.is_some() && snapshot.key.as_ref() != Some(&self.standalone_key()?) {
+            return Err(Failure::MasterKeyMissing);
+        }
         let mut bytes = Zeroizing::new(
             serde_json::to_vec(&snapshot.data).map_err(|_| Failure::StorageUnavailable)?,
         );
@@ -197,14 +235,69 @@ impl Storage {
     }
 }
 
+fn read_bytes(path: &Path, limit: u64) -> Result<Zeroizing<Vec<u8>>, Failure> {
+    use std::io::Read;
+    #[cfg(windows)]
+    let file = headless::private_file(path).map_err(|_| Failure::StorageCorrupt)?;
+    #[cfg(unix)]
+    let file = {
+        use std::os::unix::fs::OpenOptionsExt;
+        let file = File::options()
+            .read(true)
+            .custom_flags(
+                (rustix::fs::OFlags::NOFOLLOW | rustix::fs::OFlags::NONBLOCK).bits() as i32,
+            )
+            .open(path)
+            .map_err(|_| Failure::StorageCorrupt)?;
+        if !private(&file.metadata().map_err(|_| Failure::StorageCorrupt)?) {
+            return Err(Failure::StorageCorrupt);
+        }
+        file
+    };
+    let meta = file.metadata().map_err(|_| Failure::StorageCorrupt)?;
+    if !meta.is_file() || meta.len() > limit {
+        return Err(Failure::StorageCorrupt);
+    }
+    let mut bytes = Zeroizing::new(Vec::new());
+    file.take(limit + 1)
+        .read_to_end(&mut bytes)
+        .map_err(|_| Failure::StorageUnavailable)?;
+    if bytes.len() as u64 != meta.len() {
+        return Err(Failure::StorageCorrupt);
+    }
+    Ok(bytes)
+}
+
 fn replace(dir: &Path, path: &Path, parts: &[&[u8]]) -> std::io::Result<()> {
+    #[cfg(windows)]
+    let _parent = zterminal_platform::security::private_dir(dir)?;
     let mut file = tempfile::NamedTempFile::new_in(dir)?;
+    #[cfg(windows)]
+    zterminal_platform::security::verify_private(file.as_file())?;
     for part in parts {
         file.write_all(part)?
     }
     file.as_file().sync_all()?;
     file.persist(path)?;
-    File::open(dir)?.sync_all()
+    #[cfg(unix)]
+    {
+        File::open(dir)?.sync_all()
+    }
+    #[cfg(windows)]
+    {
+        headless::private_file(path).map(|_| ())
+    }
+}
+
+#[cfg(test)]
+fn fixture_path(dir: &Path) -> PathBuf {
+    #[cfg(windows)]
+    let dir = {
+        let sub = dir.join("catalog");
+        zterminal_platform::security::create_private(&sub, true).unwrap();
+        sub
+    };
+    dir.join("hosts.zt")
 }
 #[cfg(test)]
 mod tests {
@@ -214,7 +307,8 @@ mod tests {
     fn snapshot_requires_matching_owner_and_key_and_rejects_tampering() {
         let dir = tempfile::tempdir().unwrap();
         let mut storage = Storage {
-            path: dir.path().join("hosts.zt"),
+            standalone: None,
+            path: super::fixture_path(dir.path()),
             owner: "12002".into(),
         };
         let mut key = Master::default();

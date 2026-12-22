@@ -1,6 +1,7 @@
 //! Only the local, packaged owner window can request these operations. The
 //! native dialog reviews immutable values, not a confirmation bit from JS.
 use super::{client, native_dialog};
+#[cfg(unix)]
 use gtk::{Dialog, DialogFlags, ResponseType, prelude::*};
 use std::{collections::BTreeMap, sync::Mutex};
 use tauri::{State, WebviewWindow};
@@ -14,6 +15,7 @@ use zterminal_protocol::{
 pub struct Access {
     host: SavedHost,
     grants: Vec<Grant>,
+    reviews: Vec<zterminal_protocol::runbook::Review>,
     accounts: BTreeMap<u32, String>,
 }
 
@@ -27,7 +29,7 @@ pub struct FileIdentity {
 pub struct Reviewed(Mutex<Option<FileIdentity>>);
 
 pub(super) async fn read(
-    service: OwnerClient,
+    service: &OwnerClient,
     request: OwnerRequest,
 ) -> Result<OwnerReply, String> {
     match service
@@ -42,6 +44,7 @@ pub(super) async fn read(
 
 // Suggest local user accounts only. NSS/directory accounts may be entered by
 // numeric UID. Names are hints, never evidence of a client's identity.
+#[cfg(any(unix, test))]
 fn local_accounts(passwd: &str, eligible: impl Fn(u32) -> bool) -> BTreeMap<u32, String> {
     passwd
         .lines()
@@ -58,7 +61,7 @@ fn local_accounts(passwd: &str, eligible: impl Fn(u32) -> bool) -> BTreeMap<u32,
         .collect()
 }
 
-async fn load(service: OwnerClient, host_id: &str) -> Result<Access, String> {
+async fn load(service: &OwnerClient, host_id: &str) -> Result<Access, String> {
     let OwnerReply::Hosts { hosts } = read(service, OwnerRequest::List).await? else {
         return Err("owner_unavailable".into());
     };
@@ -70,20 +73,37 @@ async fn load(service: OwnerClient, host_id: &str) -> Result<Access, String> {
         return Err("owner_unavailable".into());
     };
     grants.retain(|g| g.host_id == host_id);
+    let reviews = if grants.iter().any(|g| g.review_required) {
+        let OwnerReply::Reviews { mut reviews } = read(service, OwnerRequest::Reviews {}).await?
+        else {
+            return Err("owner_unavailable".into());
+        };
+        reviews.retain(|r| r.book.host_id == host_id);
+        reviews
+    } else {
+        Vec::new()
+    };
+    #[cfg(unix)]
     let accounts = local_accounts(
         &std::fs::read_to_string("/etc/passwd").unwrap_or_default(),
         |uid| service.is_assistant_uid(uid),
     );
+    #[cfg(windows)]
+    let accounts = BTreeMap::from([(
+        zterminal_ipc::service::ASSISTANT,
+        service.assistant_sid().to_owned(),
+    )]);
     Ok(Access {
         host,
         grants,
+        reviews,
         accounts,
     })
 }
 
 #[tauri::command]
 pub async fn read_access(window: WebviewWindow, host_id: String) -> Result<Access, String> {
-    load(client(&window)?, &host_id).await
+    load(&client(&window)?, &host_id).await
 }
 
 #[tauri::command]
@@ -124,6 +144,22 @@ fn digest(bytes: &str, sha256: &str) -> Result<FileIdentity, &'static str> {
 
 // Only a human at the maintenance desktop may supply the expected digest.
 // The webview receives a display copy and never supplies the trusted values.
+#[cfg(windows)]
+fn enter_digest(_: &WebviewWindow) -> Result<FileIdentity, &'static str> {
+    let input = crate::terminal::quick::native::visible_input(
+        "核对跨机上传文件",
+        "请从可信设备上已审核的文件获取字节数和 SHA-256。请勿照抄助手消息中的摘要。下一步仍需核对目标并授权。",
+        "使用摘要",
+        "依次填写字节数与 SHA-256，中间用空格分隔",
+    )?;
+    let mut fields = input.split_whitespace();
+    match (fields.next(), fields.next(), fields.next()) {
+        (Some(size), Some(hash), None) => digest(size, hash),
+        _ => Err("invalid_file_digest"),
+    }
+}
+
+#[cfg(unix)]
 fn enter_digest(parent: &gtk::ApplicationWindow) -> Result<FileIdentity, &'static str> {
     let dialog = Dialog::with_buttons(
         Some("核对跨机上传文件"),
@@ -201,6 +237,7 @@ fn review_details(
             scope,
             ttl_seconds,
             timeout_seconds,
+            review_required,
             rule,
         } => {
             if *host_id != h.id || if_revision.as_ref() != Some(&h.revision) {
@@ -216,7 +253,11 @@ fn review_details(
                 scope,
                 rule,
                 format!("有效期 {ttl_seconds} 秒，单次超时 {timeout_seconds} 秒"),
-                "该 UID 下的所有进程均可在有效期内多次调用。请确认使用独立的助手账号。",
+                if *review_required {
+                    "每次运行手册需要维护者单独批准。不能直接提交此操作。"
+                } else {
+                    "该账号下的所有进程均可在有效期内多次调用。请确认使用独立的助手账号。"
+                },
             )
         }
         OwnerRequest::Revoke { grant_id } => {
@@ -240,7 +281,13 @@ fn review_details(
         Rule::ReadLogs { source, max_lines } => format!(
             "读取末尾最多 {max_lines} 行  {source:?}\n每次最多返回 8 KiB。授权期内可反复读取，请确认日志已脱敏且目录可信。"
         ),
-        Rule::Check { program } => format!("执行固定检查  {program:?}\n请确认脚本输出可交给助手。"),
+        Rule::Check { program, args, cwd } => {
+            zterminal_core::tasks::approved_command(rule).ok_or("invalid_grant")?;
+            let directory = cwd.as_deref().unwrap_or("默认登录目录");
+            format!(
+                "执行固定检查  {program:?}\n工作目录  {directory:?}\n固定参数  {args:?}\n请确认命令可重复执行，输出可以交给助手。"
+            )
+        }
         Rule::Upload {
             destination,
             bytes,
@@ -257,12 +304,28 @@ fn review_details(
         .accounts
         .get(&uid)
         .map_or("手动指定的账号", String::as_str);
+    let identity = if cfg!(windows) {
+        format!("Windows SID {name}")
+    } else {
+        format!("{name:?}  (UID {uid})")
+    };
     Ok(format!(
-        "{:?} · {:?}\n{}@{} · 端口 {}\n{}\n\n助手  {name:?}  (UID {uid})\n操作标识  {scope:?}\n{action}\n{duration}\n\n{notice}",
+        "{:?} · {:?}\n{}@{} · 端口 {}\n{}\n\n助手  {identity}\n操作标识  {scope:?}\n{action}\n{duration}\n\n{notice}",
         p.alias, p.environment, p.login, p.address, p.port, h.fingerprint
     ))
 }
 
+#[cfg(windows)]
+pub(crate) fn confirm(
+    _: &WebviewWindow,
+    details: &str,
+    title: &str,
+    button: &str,
+) -> Result<(), &'static str> {
+    crate::terminal::quick::native::prompt(title, details, button, None).map(|_| ())
+}
+
+#[cfg(unix)]
 pub(crate) fn confirm(
     parent: &gtk::ApplicationWindow,
     details: &str,
@@ -315,10 +378,33 @@ pub async fn confirm_access(
         OwnerRequest::Grant { uid, .. } if !service.is_assistant_uid(*uid) => {
             return Err("invalid_assistant".into());
         }
+        OwnerRequest::Decide {
+            id,
+            plan_id,
+            approve,
+        } => {
+            let access = load(&service, &host_id).await?;
+            let row = access
+                .reviews
+                .iter()
+                .find(|r| r.id == *id && r.plan_id == *plan_id)
+                .ok_or("confirmation_expired")?;
+            let details = service.review_details(&access.host, &access.grants, row)?;
+            let action = if *approve {
+                "仅批准本次计划"
+            } else {
+                "拒绝本次计划"
+            };
+            native_dialog(window, move |parent| {
+                confirm(parent, &details, "核对手册和执行账号", action)
+            })
+            .await?;
+            return read(&service, request).await;
+        }
         OwnerRequest::Grant { .. } | OwnerRequest::Revoke { .. } => (),
         _ => return Err("access_denied".into()),
     }
-    let access = load(service, &host_id).await?;
+    let access = load(&service, &host_id).await?;
     let details = review_details(
         &access,
         &request,
@@ -338,7 +424,7 @@ pub async fn confirm_access(
         )
     })
     .await?;
-    read(service, request).await
+    read(&service, request).await
 }
 #[cfg(test)]
 mod tests {
@@ -385,7 +471,8 @@ mod tests {
                 },
             },
             grants: vec![],
-            accounts: BTreeMap::new(),
+            reviews: vec![],
+            accounts: BTreeMap::from([(12005, "S-1-5-21-1-2-3-12005".into())]),
         };
         let file = FileIdentity {
             bytes: 57,
@@ -397,6 +484,7 @@ mod tests {
             scope: "send".into(),
             if_revision: revision,
             ttl_seconds: 600,
+            review_required: false,
             timeout_seconds: 120,
             rule: Rule::Upload {
                 destination: "/srv/fixture".into(),
@@ -438,7 +526,8 @@ mod tests {
             review_details(
                 &access,
                 &OwnerRequest::Delete {
-                    id: "orders".into()
+                    id: "orders".into(),
+                    if_revision: None
                 },
                 None
             ),

@@ -6007,6 +6007,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "windows-permissions"
+version = "0.2.4"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "9e2ccdc3c6bf4d4a094e031b63fadd08d8e42abd259940eb8aa5fdc09d4bf9be"
+dependencies = [
+ "bitflags 1.3.2",
+ "winapi",
+]
+
+[[package]]
 name = "windows-result"
 version = "0.4.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -6524,6 +6534,7 @@ dependencies = [
  "tokio",
  "zeroize",
  "zterminal-ipc",
+ "zterminal-platform",
  "zterminal-protocol",
  "zterminal-ssh",
 ]
@@ -6533,6 +6544,7 @@ name = "zterminal-core"
 version = "0.1.0"
 dependencies = [
  "serde",
+ "sha2 0.11.3",
  "zterminal-protocol",
 ]
 
@@ -6573,6 +6585,7 @@ dependencies = [
  "zterminal-bridge",
  "zterminal-core",
  "zterminal-ipc",
+ "zterminal-platform",
  "zterminal-protocol",
  "zterminal-shell",
  "zterminal-ssh",
@@ -6591,8 +6604,19 @@ dependencies = [
  "sha2 0.11.3",
  "tempfile",
  "tokio",
+ "widestring",
  "zeroize",
+ "zterminal-platform",
  "zterminal-protocol",
+]
+
+[[package]]
+name = "zterminal-platform"
+version = "0.1.0"
+dependencies = [
+ "winapi-util",
+ "windows-permissions",
+ "winsafe",
 ]
 
 [[package]]

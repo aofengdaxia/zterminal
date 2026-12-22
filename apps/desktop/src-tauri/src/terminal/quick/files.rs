@@ -1,4 +1,4 @@
-//! Verified single-file SFTP for the macOS desktop. File handles and
+//! Verified single-file SFTP for the desktop. File handles and
 //! contents never leave Rust. Use a trusted directory on each side.
 pub mod jobs;
 pub mod local;
@@ -9,7 +9,7 @@ use russh_sftp::{
     client::{SftpSession, error::Error},
     protocol::StatusCode,
 };
-use std::{fs, os::unix::fs::PermissionsExt, path::Path};
+use std::{fs, path::Path};
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
 use zeroize::Zeroizing;
 use zterminal_ssh::files::{component, valid};
@@ -127,9 +127,13 @@ pub async fn download(
     report: &Report<'_>,
 ) -> Result<()> {
     validate(path, Some(total))?;
-    let name = path.rsplit('/').next().ok_or(UNSAFE)?;
+    let name = path
+        .rsplit('/')
+        .next()
+        .filter(|n| crate::local_fs::component(n))
+        .ok_or(UNSAFE)?;
     let dest = dir.join(name);
-    if !fs::symlink_metadata(dir).is_ok_and(|m| m.is_dir() && m.permissions().mode() & 0o022 == 0) {
+    if !fs::symlink_metadata(dir).is_ok_and(|m| crate::local_fs::directory(&m)) {
         return Err("unsafe_folder");
     }
     if dest.symlink_metadata().is_ok() {

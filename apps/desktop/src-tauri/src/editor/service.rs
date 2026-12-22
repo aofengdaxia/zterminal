@@ -2,7 +2,6 @@
 //! Commands come only from this module. No shell text, path or process ID
 //! from a user, file, model or prompt is interpolated into a command.
 use super::{Document, Result, Source, check_path, random};
-#[cfg(target_os = "macos")]
 use crate::terminal::quick::bridge;
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -16,7 +15,6 @@ use std::{
 use tauri::WebviewWindow;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use zterminal_protocol::terminal::Target;
-#[cfg(any(target_os = "macos", test))]
 use zterminal_ssh::Connection;
 
 const SCRIPT: &str = include_str!("service.sh");
@@ -54,17 +52,16 @@ impl Kind {
 }
 enum Runner {
     Local,
-    #[cfg(any(target_os = "macos", test))]
     Remote(Box<Connection>),
 }
 impl Runner {
     async fn connect(_window: &WebviewWindow, target: Option<&Target>) -> Result<Self> {
         if let Some(_target) = target {
-            #[cfg(target_os = "macos")]
             return Ok(Self::Remote(Box::new(
                 bridge::service_connection(_window, _target).await?,
             )));
-            #[cfg(not(target_os = "macos"))]
+        }
+        if cfg!(windows) {
             return Err("owner_disabled");
         }
         Ok(Self::Local)
@@ -128,7 +125,6 @@ impl Runner {
                         .code()
                         .ok_or(failure)? as u32
                 }
-                #[cfg(any(target_os = "macos", test))]
                 Self::Remote(connection) => {
                     use russh::ChannelMsg;
                     let mut channel = connection
@@ -262,7 +258,6 @@ fn token() -> Result<String> {
     Ok(format!("{:032x}", u128::from_le_bytes(random()?)))
 }
 
-#[cfg(any(test, target_os = "macos"))]
 pub(super) fn same_host(left: Option<&Target>, right: Option<&Target>) -> bool {
     matches!((left, right), (None, None))
         || matches!((left,right),(Some(a),Some(b)) if a.host_id==b.host_id && a.revision==b.revision)
@@ -272,10 +267,7 @@ fn identity(target: Option<&Target>) -> Option<(String, String)> {
 }
 fn label(_window: &WebviewWindow, target: Option<&Target>) -> Result<String> {
     if let Some(_t) = target {
-        #[cfg(target_os = "macos")]
         return bridge::service_label(_window, _t);
-        #[cfg(target_os = "linux")]
-        return Err("owner_disabled");
     }
     Ok("本机".to_owned())
 }
@@ -300,7 +292,7 @@ impl Registry {
         kind: Kind,
     ) -> Result<Value> {
         let name = label(w, target)?;
-        crate::executor::confirm(w,"定位服务配置？",format!("{name}\n{}\n将检查系统默认配置和进程，仅在可信主机上进行。不会重载服务或发送给模型。",kind.test()),"检查并定位").await?;
+        crate::terminal::quick::native::confirm_action(w,"定位服务配置？",format!("{name}\n{}\n将检查系统默认配置和进程，仅在可信主机上进行。不会重载服务或发送给模型。",kind.test()),"检查并定位").await?;
         let report = Runner::connect(w, target).await?.inspect(kind).await?;
         crate::packaged(w)?;
         label(w, target)?;
@@ -353,7 +345,6 @@ impl Source {
     pub(super) fn endpoint(&self) -> (Option<&Target>, &Path) {
         match self {
             Self::Local(path) => (None, path),
-            #[cfg(target_os = "macos")]
             Self::Remote(target, path) => (Some(target), Path::new(path)),
         }
     }
@@ -405,7 +396,7 @@ impl Document {
         let kind = review.kind;
         review.check(ticket, &review.report)?;
         let endpoint = label(w, target)?;
-        crate::executor::confirm(w,"重载服务并检查工作进程？",format!("{endpoint}\n{}\n{}\n会重新检查配置和服务身份。重载影响此服务的所有配置，失败不会自动重试。",path.display(),kind.command()),"确认重载").await?;
+        crate::terminal::quick::native::confirm_action(w,"重载服务并检查工作进程？",format!("{endpoint}\n{}\n{}\n会重新检查配置和服务身份。重载影响此服务的所有配置，失败不会自动重试。",path.display(),kind.command()),"确认重载").await?;
         live()?;
         let runner = Runner::connect(w, target).await?;
         let fresh = runner.inspect(kind).await?;

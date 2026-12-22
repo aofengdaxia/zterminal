@@ -71,3 +71,5 @@
   .exec-panel .grant-kinds { grid-template-columns: 1fr 1fr; }
   .exec-panel .exec-actions { justify-content: flex-start; }
 }
+
+.exec-card :is(p, small, code) { overflow-wrap: anywhere; }

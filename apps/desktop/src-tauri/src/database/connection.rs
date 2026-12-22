@@ -20,7 +20,6 @@ pub(super) enum Stage {
     Certificate,
     Password,
     Confirm,
-    #[cfg(target_os = "macos")]
     Tunnel,
     Login,
     Catalog,

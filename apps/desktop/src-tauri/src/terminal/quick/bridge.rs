@@ -5,7 +5,7 @@ use super::{
 use crate::{file_drop::Drops, packaged};
 use files::{
     jobs::{Job, Jobs, Summary},
-    local::{Browser, Listing, uploads::Prepared},
+    local::{Browser, Listing, tree::Piece, uploads::Prepared},
     operations::{self, Action, Preview},
 };
 use serde::{Deserialize, Serialize};
@@ -111,6 +111,25 @@ async fn connect(
         },
     )
     .await
+}
+
+#[cfg(target_os = "linux")]
+pub(crate) async fn confirm_linux_terminal(window: &WebviewWindow, target: &Target) -> Result<()> {
+    let host = store::open(window)?.record(target)?.host.clone();
+    // First use has its own native fingerprint prompt, even if the server
+    // is subsequently unreachable. Known targets retain Linux's login gate.
+    if !host.fingerprint.is_empty() {
+        native::alert(
+            window,
+            "打开 SSH 终端？",
+            host.profile.description(),
+            "打开终端",
+            None,
+        )
+        .await?;
+        store::open(window)?.record(target)?;
+    }
+    Ok(())
 }
 
 pub async fn forward(
@@ -312,6 +331,14 @@ pub async fn mac_local_files(
 #[derive(Deserialize)]
 #[serde(tag = "op", rename_all = "snake_case", deny_unknown_fields)]
 pub enum UploadSources {
+    TreeUpload {
+        directory: String,
+        token: String,
+    },
+    TreeDownload {
+        source: String,
+        folder: String,
+    },
     Prepare {
         directory: String,
         drop_token: Option<String>,
@@ -332,6 +359,57 @@ pub async fn mac_upload_sources(
     packaged(&window)?;
     let session = state.get(&id)?;
     let (directory, drop_token) = match request {
+        UploadSources::TreeUpload { directory, token } => {
+            store::open(&window)?.record(&session.target)?;
+            let local = session.clone();
+            let manifest = tauri::async_runtime::spawn_blocking(move || {
+                local
+                    .local
+                    .lock()
+                    .map_err(|_| "session_closed")?
+                    .scan_upload(&token, directory)
+            })
+            .await
+            .map_err(|_| "tree_unsafe")??;
+            let connection = session.connection.try_lock().map_err(|_| "login_busy")?;
+            let client = sftp(&connection).await?;
+            timeout(
+                Duration::from_secs(30),
+                manifest.check_remote_destination(&client),
+            )
+            .await
+            .map_err(|_| "ssh_timeout")??;
+            state.get(&id)?;
+            store::open(&window)?.record(&session.target)?;
+            return Ok(Some(
+                session
+                    .local
+                    .lock()
+                    .map_err(|_| "session_closed")?
+                    .keep_tree(manifest),
+            ));
+        }
+        UploadSources::TreeDownload { source, folder } => {
+            store::open(&window)?.record(&session.target)?;
+            let mut manifest = session
+                .local
+                .lock()
+                .map_err(|_| "session_closed")?
+                .prepare_download(&folder, &source)?;
+            let connection = session.connection.try_lock().map_err(|_| "login_busy")?;
+            timeout(Duration::from_secs(60), manifest.scan_download(&connection))
+                .await
+                .map_err(|_| "ssh_timeout")??;
+            state.get(&id)?;
+            store::open(&window)?.record(&session.target)?;
+            return Ok(Some(
+                session
+                    .local
+                    .lock()
+                    .map_err(|_| "session_closed")?
+                    .keep_tree(manifest),
+            ));
+        }
         UploadSources::Discard { batch } => {
             session
                 .local
@@ -377,6 +455,10 @@ pub async fn mac_upload_sources(
 #[derive(Deserialize)]
 #[serde(tag = "op", rename_all = "snake_case", deny_unknown_fields)]
 pub enum Transfer {
+    Tree {
+        batch: String,
+        token: String,
+    },
     CreateLocal {
         folder: String,
         name: String,
@@ -439,7 +521,7 @@ pub(crate) async fn document_connection(
     Ok((connection, channel))
 }
 
-async fn sftp(connection: &Connection) -> Result<russh_sftp::client::SftpSession> {
+pub(super) async fn sftp(connection: &Connection) -> Result<russh_sftp::client::SftpSession> {
     let sftp = timeout(NETWORK_LIMIT, async {
         let channel = connection
             .session
@@ -500,6 +582,35 @@ pub async fn mac_transfer(
         Remote(String, DirectoryEntry, Action),
     }
     let work = match request {
+        Transfer::Tree { batch, token } => {
+            check()?;
+            let piece = browser()?.take_tree(&batch, &token)?;
+            match piece {
+                Piece::LocalDir => return Ok(()),
+                Piece::RemoteDir { parent, name } => {
+                    let connection = session.connection.try_lock().map_err(|_| "login_busy")?;
+                    let client = sftp(&connection).await?;
+                    check()?;
+                    timeout(
+                        Duration::from_secs(30),
+                        operations::create_folder(&client, &parent, &name),
+                    )
+                    .await
+                    .map_err(|_| "change_unknown")?
+                    .map_err(|e| {
+                        if e == "destination_exists" {
+                            "tree_exists"
+                        } else {
+                            e
+                        }
+                    })?;
+                    browser()?.created_remote(&batch, operations::child(&parent, &name)?)?;
+                    return Ok(());
+                }
+                Piece::Upload(dir, path) => Work::Upload(dir, path),
+                Piece::Download(path, bytes, dir) => Work::Download(path, bytes, dir),
+            }
+        }
         Transfer::CreateLocal { folder, name } => {
             check()?;
             let local = session.clone();
@@ -530,14 +641,18 @@ pub async fn mac_transfer(
             }
             check()?;
             let item = browser()?.item(&token)?;
-            return tauri::async_runtime::spawn_blocking(move || match action {
-                Action::Preview {} => native::preview(Preview::local(&item)?),
-                Action::Rename { name } => item.change(Some(&name)),
-                Action::Delete {} => item.change(None),
+            let copy = tauri::async_runtime::spawn_blocking(move || match action {
+                Action::Preview {} => Preview::local(&item).map(Some),
+                Action::Rename { name } => item.change(Some(&name)).map(|()| None),
+                Action::Delete {} => item.change(None).map(|()| None),
             })
             .await
-            .map_err(|_| "file_unavailable")?
-            .map_err(Into::into);
+            .map_err(|_| "file_unavailable")??;
+            if let Some(copy) = copy {
+                check()?;
+                native::preview(&window, copy).await?;
+            }
+            return Ok(());
         }
         Transfer::Remote {
             directory,
@@ -571,7 +686,7 @@ pub async fn mac_transfer(
                 }
                 _ => return Err("invalid_local_file".into()),
             };
-            browser()?.allowed(&path.canonicalize().map_err(|_| "invalid_local_file")?)?;
+            browser()?.allowed(&crate::local_fs::checked_path(&path)?)?;
             Work::Upload(directory, path)
         }
         Transfer::Download {
@@ -586,10 +701,12 @@ pub async fn mac_transfer(
                     "{details}\n下载 {source}（{bytes} 字节）\n请选择保存目录，不会覆盖已有文件。"
                 ), "下载到此处", true, false).await?,
             };
-            let destination = dir
-                .canonicalize()
-                .map_err(|_| "unsafe_folder")?
-                .join(source.rsplit('/').next().ok_or("unsafe_source")?);
+            let name = source
+                .rsplit('/')
+                .next()
+                .filter(|n| crate::local_fs::component(n))
+                .ok_or("unsafe_source")?;
+            let destination = crate::local_fs::checked_path(&dir)?.join(name);
             browser()?.allowed(&destination)?;
             Work::Download(source, bytes, dir)
         }
@@ -615,7 +732,7 @@ pub async fn mac_transfer(
                 operations::remote(&client, &directory, &entry, action, &report).await?
             {
                 state.get(&id)?;
-                native::preview(copy)?;
+                native::preview(&window, copy).await?;
             }
             return Ok(());
         }

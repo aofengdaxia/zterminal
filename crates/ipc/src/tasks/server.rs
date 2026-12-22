@@ -1,6 +1,7 @@
 use super::*;
-use tokio::{net::UnixListener, task::JoinSet};
-pub struct Incoming(UnixStream);
+use crate::service::Service;
+use tokio::task::JoinSet;
+pub struct Incoming(Stream);
 impl Incoming {
     pub async fn file(&mut self, bytes: usize, sha256: String) -> io::Result<()> {
         timeout(DEADLINE, send(&mut self.0, &Reply::File { bytes, sha256 })).await?
@@ -21,16 +22,15 @@ impl Incoming {
 }
 
 pub async fn serve<F>(
-    owner_uid: u32,
+    service: &Service,
     handle: impl Fn(u32, Request, Incoming) -> F + Clone + Send + Sync + 'static,
 ) -> io::Result<()>
 where
     F: Future<Output = ()> + Send + 'static,
 {
-    separate_uid(owner_uid)?;
     tokio::select! {
-        result=serve_on(owner_uid,false,handle.clone())=>result,
-        result=serve_on(owner_uid,true,handle)=>result,
+        result=serve_on(service,false,handle.clone())=>result,
+        result=serve_on(service,true,handle)=>result,
     }
 }
 
@@ -39,6 +39,7 @@ fn desktop_request(request: &Request) -> bool {
         Request::Stream { job, .. } | Request::Download { job } => job.request_id == job.scope,
         Request::Get { .. }
         | Request::Fetch { .. }
+        | Request::ResumeDownload { .. }
         | Request::Resume { .. }
         | Request::Cancel { .. } => true,
         _ => false,
@@ -46,30 +47,37 @@ fn desktop_request(request: &Request) -> bool {
 }
 
 async fn serve_on<F>(
-    owner_uid: u32,
+    service: &Service,
     desktop: bool,
     handle: impl Fn(u32, Request, Incoming) -> F + Clone + Send + Sync + 'static,
 ) -> io::Result<()>
 where
     F: Future<Output = ()> + Send + 'static,
 {
-    let listener = UnixListener::bind(name(rustix::process::geteuid().as_raw(), desktop))?;
+    let channel = if desktop {
+        Channel::Files
+    } else {
+        Channel::Tasks
+    };
+    let listener = service.bind(channel)?;
     let mut clients = JoinSet::new();
     loop {
-        tokio::select! {
-            Some(_) = clients.join_next(), if !clients.is_empty()=>{}
-            incoming=listener.accept(), if clients.len()<16=>{
-                let (mut stream,_)=incoming?;
-                let Ok(credentials)=stream.peer_cred() else{continue};
-                let uid=credentials.uid();
-                if (uid==owner_uid)!=desktop || separate_uid(uid).is_err(){continue;}
-                let handler=handle.clone();
-                clients.spawn(async move{
-                    let Ok(Ok(request))=timeout(DEADLINE,receive::<Request>(&mut stream)).await else{return};
-                    if request.body_len().is_none() || (desktop && !desktop_request(&request)){return;}
-                    let _=timeout(STREAM_LIMIT,handler(uid,request,Incoming(stream))).await;
-                });
-            }
+        let Some((mut stream, uid)) = listener.accept().await? else {
+            continue;
+        };
+        while clients.try_join_next().is_some() {}
+        if clients.len() >= 16 {
+            continue;
         }
+        let handler = handle.clone();
+        clients.spawn(async move {
+            let Ok(Ok(request)) = timeout(DEADLINE, receive::<Request>(&mut stream)).await else {
+                return;
+            };
+            if request.body_len().is_none() || (desktop && !desktop_request(&request)) {
+                return;
+            }
+            let _ = timeout(STREAM_LIMIT, handler(uid, request, Incoming(stream))).await;
+        });
     }
 }

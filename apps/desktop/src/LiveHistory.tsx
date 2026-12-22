@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { History } from "lucide-react";
-import { macHostsSupported, type SavedHost } from "./owner";
+import { personalHost, type SavedHost } from "./owner";
 import type { Completed } from "./bashPrompt";
 import { CommandHistory } from "./preview/CommandHistory";
 import { historyLimit, type CommandRecord } from "./preview/model";
@@ -12,8 +12,7 @@ const changed = new EventTarget();
 const unavailable = "无法读写本机历史，请检查数据目录和文件完整性";
 
 export function useLiveHistory(host: SavedHost | null) {
-  const mac = macHostsSupported();
-  const target = mac && host ? {host_id: host.id, revision: host.revision} : host;
+  const target = personalHost(host) && host ? {host_id: host.id, revision: host.revision} : host;
   const [visible, open] = useState(false);
   const [records, list] = useState<CommandRecord[]>([]);
   const [shell, remember] = useState<ShellEntry[]>([]);

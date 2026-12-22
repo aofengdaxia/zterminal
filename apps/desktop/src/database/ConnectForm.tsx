@@ -10,7 +10,7 @@ import {
   Unplug,
   X,
 } from "lucide-react";
-import { macHostsSupported, type SavedHost } from "../owner";
+import { localTerminalSupported, type SavedHost } from "../owner";
 import {
   engines,
   environments,
@@ -268,7 +268,7 @@ export function ConnectForm({ connect }: { connect: (session: Session) => void }
                   </label>
                 </div>
                 <div className="db-security">
-                  {macHostsSupported() && (
+                  {localTerminalSupported() && (
                     <label>
                       连接方式
                       <select
@@ -420,7 +420,7 @@ export function ConnectForm({ connect }: { connect: (session: Session) => void }
                 ) : error.code === "tls_unavailable" ? (
                   loopback ? (
                     <p>确认是本机数据库且未启用 TLS 后，可在「TLS 设置」中选择「不使用 TLS」。</p>
-                  ) : macHostsSupported() ? (
+                  ) : localTerminalSupported() ? (
                     <>
                       <p>可在「连接方式」中选择已保存的 SSH 主机。没有主机时，先从「＋ → 远程主机」添加。</p>
                       {directHost && (

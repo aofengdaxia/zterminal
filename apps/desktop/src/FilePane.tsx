@@ -1,3 +1,4 @@
+import { macShortcuts } from "./owner";
 import { ActionMenu, type MenuPoint, type MenuAction } from "./ActionMenu";
 import { editable, FileEditorPanel, OpenDocument } from "./editor/client";
 import { useContext, useEffect, useRef, useState, type KeyboardEvent, type PointerEvent } from "react";
@@ -32,7 +33,7 @@ import {
 } from "lucide-react";
 import type { FolderView, Row, Side } from "./useFileDirectory";
 import type { FileOperations } from "./useFileOperations";
-import { FileNavigation, FilePages, FileSort, fileShortcut } from "./FileNavigation";
+import { DirectoryNotice, FileNavigation, FilePages, FileSort, fileShortcut } from "./FileNavigation";
 import { eligible, formatSize, selectedFiles, sorted, type Sort } from "./fileBrowser";
 import { totalSize } from "./fileQueue";
 import type { SavedHost } from "./owner";
@@ -135,7 +136,7 @@ function NameEditor({
 export function FilePane({
   session, folder, host, busy, activeDrop, actions, reconnect, begin, localHidden, toggleLocal, destination,
 }: Props) {
-  const { side, dir, home, loading, error, read, refresh, clear, retry } = folder;
+  const { side, dir, home, loading, error, read, refresh } = folder;
   const { uploadable, downloadable, upload, send, act, create } = actions;
   const local = side === "local";
   const place = dir?.label ? "本机 · " + dir.label : "本机";
@@ -150,7 +151,8 @@ export function FilePane({
   const [menu, setMenu] = useState<{ at: MenuPoint; entry?: Row }>();
   const [copyNotice, reportCopy] = useState("");
   const current = dir?.path ?? home;
-  const disabled = busy || loading;
+  const navigating = busy || loading;
+  const disabled = navigating || folder.unresolved;
   const writable = !!dir && (local ? !!dir.folder : current !== "/");
   const canSend = local ? uploadable : downloadable;
   const canSelect = (row: Row) => eligible(row) && writable && (!local || !!row.token);
@@ -198,8 +200,11 @@ export function FilePane({
     if (actions.queue?.side === side && actions.queue.phase === "done") reset();
   }, [actions.queue?.phase, actions.queue?.side, side]);
   useEffect(() => {
-    select([]);
-    anchor.current = undefined;
+    // Keep visible selections; never send an item hidden by the new filter.
+    const visible = (row: Row) => (hidden || !row.name.startsWith(".") || !!query?.startsWith(".")) &&
+      row.name.toLowerCase().includes(query?.toLowerCase() ?? "");
+    select(old => old.filter(visible));
+    if (anchor.current && !visible(anchor.current)) anchor.current = undefined;
     edit((current) => (current?.entry ? undefined : current));
     setMenu(undefined);
   }, [query, hidden]);
@@ -299,12 +304,12 @@ export function FilePane({
   function menuItems(entry?: Row): MenuAction[] {
     if (!entry)
       return [
-        { label: "新建文件夹", icon: FolderPlus, shortcut: "⇧ ⌘ N", disabled: !writable, run: newFolder },
+        { label: "新建文件夹", icon: FolderPlus, shortcut: macShortcuts() ? "⇧ ⌘ N" : "Ctrl Shift N", disabled: !writable, run: newFolder },
         local
           ? { label: "选择本机目录", icon: FolderOpen, run: () => void read(null, [], "choose") }
           : { label: "上传文件", icon: ArrowUpFromLine, disabled: !uploadable, run: () => void upload() },
         { label: "刷新目录", icon: RefreshCw, run: () => void refresh() },
-        { label: "全选可传输文件", icon: ListChecks, shortcut: "⌘ A", disabled: !transferable.length, run: () => selectAll(true) },
+        { label: "全选可传输文件", icon: ListChecks, shortcut: macShortcuts() ? "⌘ A" : "Ctrl A", disabled: !transferable.length, run: () => selectAll(true) },
         {
           label: hidden ? "隐藏以点开头的文件" : "显示隐藏文件",
           icon: hidden ? EyeOff : Eye,
@@ -345,6 +350,14 @@ export function FilePane({
         disabled: !openable(entry),
         run: () => open(entry, true),
       });
+    if (entry.kind === "directory") {
+      items.push({
+        label: local ? "上传文件夹…" : "下载文件夹…",
+        icon: Send,
+        disabled: !changeable(entry) || !canSend,
+        run: () => void send(side, [entry]),
+      });
+    }
     if (entry.kind === "file") {
       items.push({
         label: local ? "上传" : "下载",
@@ -376,7 +389,7 @@ export function FilePane({
         icon: Trash2,
         danger: true,
         separate: true,
-        shortcut: "⌘ ⌫",
+        shortcut: macShortcuts() ? "⌘ ⌫" : "Delete",
         disabled: !changeable(entry),
         run: () => void act(side, entry, { op: "delete" }),
       },
@@ -451,7 +464,7 @@ export function FilePane({
               title="选择本机目录"
               aria-label="选择目录"
               className="fm-pick"
-              disabled={disabled}
+              disabled={navigating}
               onClick={() => void read(null, [], "choose")}
             >
               <FolderOpen />
@@ -483,7 +496,7 @@ export function FilePane({
         </button>
       )}
       <nav className="fm-address" aria-label={label + "导航"}>
-        <FileNavigation folder={folder} disabled={disabled} />
+        <FileNavigation folder={folder} disabled={navigating} />
       </nav>
       {query !== undefined && (
         <div className="fm-filter">
@@ -507,22 +520,7 @@ export function FilePane({
           </button>
         </div>
       )}
-      {error && (
-        <div className="fm-error" role="alert">
-          <span>{error}</span>
-          <button disabled={disabled} onClick={retry}>
-            重试
-          </button>
-          {!local && (
-            <button disabled={disabled} onClick={reconnect}>
-              重新连接
-            </button>
-          )}
-          <button title="关闭提示" onClick={clear}>
-            <X />
-          </button>
-        </div>
-      )}
+      <DirectoryNotice folder={folder} disabled={navigating} reconnect={local ? undefined : reconnect} />
       {!error && dir && ((!local && current === "/") || (local && dir.can_download === false)) && (
         <div className="fm-restricted">
           {local
@@ -563,7 +561,7 @@ export function FilePane({
           </div>
           <button
             className="fm-multi"
-            title={showChecks ? "隐藏勾选框 · 保留已选文件" : "显示勾选框 · 也可按住 ⌘ 点选、Shift 连选、⌘ A 全选"}
+            title={showChecks ? "隐藏勾选框 · 保留已选文件" : macShortcuts() ? "显示勾选框 · 也可按住 ⌘ 点选、Shift 连选、⌘ A 全选" : "显示勾选框 · 也可按住 Ctrl 点选、Shift 连选、Ctrl A 全选"}
             aria-label="多选文件"
             aria-pressed={showChecks}
             disabled={disabled || (!showChecks && !transferable.length)}
@@ -579,7 +577,7 @@ export function FilePane({
             ? "双击打开目录"
             : openable(entry)
               ? editable(entry.name)
-                ? local ? "双击编辑 · 按住 Option 在右侧打开" : "双击在右侧编辑 · 右键可单独打开"
+                ? local ? "双击编辑 · 按住 " + (macShortcuts() ? "Option" : "Alt") + " 在右侧打开" : "双击在右侧编辑 · 右键可单独打开"
                 : "双击快速查看"
               : "该项仅可查看信息";
           const selectable = canSelect(entry);
@@ -721,7 +719,7 @@ export function FilePane({
               <>
                 <FolderOpen />
                 <span>目录为空</span>
-                <small>{local ? "从远程栏拖入文件下载" : localHidden ? "从 Finder 拖入文件上传" : "从左栏或 Finder 拖入文件上传"}</small>
+                <small>{local ? "从远程栏拖入文件下载" : localHidden ? "从系统文件管理器拖入文件上传" : "从左栏或系统文件管理器拖入文件上传"}</small>
               </>
             )}
           </div>

@@ -147,6 +147,24 @@ fn publish(dir: &File, name: &str, before: &Snapshot, body: &str) -> Result<()> 
     }
 }
 
+// A concurrent PTY launch can briefly inherit the open file description
+// between fork and exec. Explicitly release our lock on every return path,
+// including an idempotent install, even if a duplicate descriptor lives on.
+struct ConfigLock<'a>(&'a File);
+
+impl<'a> ConfigLock<'a> {
+    fn acquire(file: &'a File) -> Result<Self> {
+        file.try_lock().map_err(|_| State::Changed)?;
+        Ok(Self(file))
+    }
+}
+
+impl Drop for ConfigLock<'_> {
+    fn drop(&mut self) {
+        let _ = self.0.unlock();
+    }
+}
+
 pub(super) fn process(
     home: &Path,
     client: &Client,
@@ -158,11 +176,12 @@ pub(super) fn process(
         return Ok(State::Available);
     };
     let before = read(&dir, name)?;
-    if action != Action::Scan
-        && let Some(f) = &before.file
-    {
-        f.try_lock().map_err(|_| State::Changed)?;
-    }
+    let _lock = before
+        .file
+        .as_ref()
+        .filter(|_| action != Action::Scan)
+        .map(ConfigLock::acquire)
+        .transpose()?;
     let (state, data) = entry.edit(client.format, &before.data, action)?;
     if let Some(text) = data {
         let text = Zeroizing::new(text);
@@ -177,6 +196,21 @@ pub(super) fn process(
         publish(&dir, name, &before, &text)?;
     }
     Ok(state)
+}
+
+#[test]
+fn config_lock_is_released_even_with_an_inherited_descriptor() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("config");
+    let first = File::create_new(&path).unwrap();
+    let second = File::open(&path).unwrap();
+    let locked = ConfigLock::acquire(&first).unwrap();
+    let inherited = first.try_clone().unwrap();
+    assert!(matches!(ConfigLock::acquire(&second), Err(State::Changed)));
+    drop(locked);
+    drop(first);
+    let _next = ConfigLock::acquire(&second).unwrap();
+    drop(inherited);
 }
 
 #[test]

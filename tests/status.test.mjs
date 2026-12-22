@@ -13,8 +13,7 @@ import { setTimeout as delay } from "node:timers/promises";
 
 const bin = (name) =>
   resolve(
-    process.env.CARGO_TARGET_DIR || "target",
-    "debug",
+    process.env.ZTERMINAL_TEST_BIN_DIR || resolve(process.env.CARGO_TARGET_DIR || "target", "debug"),
     process.platform === "win32" ? name + ".exe" : name,
   );
 
@@ -236,22 +235,91 @@ test(
   },
 );
 
+const pairedWindows = (sid) => ({
+  ZTERMINAL_EXECUTOR: "lab",
+  ZTERMINAL_BRIDGE_SID: sid,
+  ZTERMINAL_BRIDGE_SOCKET: `\\\\.\\pipe\\zterminal-v1-${sid}-tasks-lab`,
+});
+const fixtureSid = "S-1-5-21-101-102-103-4001";
+
+test("paired MCP exposes only opted-in file directions and reports the same missing executor as the CLI",
+  { skip: !["linux", "darwin", "win32"].includes(process.platform), timeout: 30000 },
+  async (t) => {
+    const dir = mkdtempSync(join(tmpdir(), "zt-no-bridge-"));
+    t.after(() => rmSync(dir, { recursive: true, force: true }));
+    const route = process.platform === "win32" ? pairedWindows(fixtureSid) : {
+      ZTERMINAL_EXECUTOR: "lab",
+      ZTERMINAL_BRIDGE_SOCKET: join(dir, "absent.sock"),
+      ZTERMINAL_BRIDGE_UID: process.getuid() === 12002 ? "12003" : "12002",
+    };
+    const doctor = spawnSync(bin("zterminal"), ["doctor", "--json"], {
+      env: route, encoding: "utf8", timeout: 4000,
+    });
+    assert.equal(doctor.status, 1);
+    assert.equal(doctor.stdout, "");
+    assert.deepEqual(JSON.parse(doctor.stderr), { error: "bridge_unavailable" });
+    for (const [upload, download] of [[false, false], [true, false], [false, true], [true, true]]) {
+      const env = { ...route };
+      if (upload) env.ZTERMINAL_UPLOAD_DIR = join(dir, "out");
+      if (download) env.ZTERMINAL_DOWNLOAD_DIR = join(dir, "in");
+      const server = spawn(bin("zterminal-mcp"), [], { env, stdio: ["pipe", "pipe", "inherit"] });
+      try {
+        const request = await mcp(server);
+        const { tools } = await request(2, "tools/list", {});
+        const expected = [
+          "zterminal_status", "zterminal_list_hosts", "zterminal_inspect", "zterminal_runbook",
+          "zterminal_run_check", "zterminal_read_logs", "zterminal_output", "zterminal_task", "zterminal_cancel",
+        ];
+        if (upload) expected.push("zterminal_upload", "zterminal_resume", "zterminal_deliver");
+        if (download) expected.push("zterminal_download", "zterminal_resume_download", "zterminal_fetch");
+        assert.deepEqual(tools.map((tool) => tool.name).sort(), expected.sort());
+        const result = await request(3, "tools/call", { name: "zterminal_inspect", arguments: {} });
+        assert.equal(result.isError, true);
+        assert.equal(result.content[0].text, "bridge_unavailable");
+        const exit = once(server, "exit");
+        server.stdin.end();
+        assert.equal((await exit)[0], 0);
+      } finally {
+        if (server.exitCode === null && server.signalCode === null) server.kill();
+      }
+    }
+  },
+);
+
 test("partial, conflicting and unsafe executor settings never fall back to another service",
-  { skip: !["linux", "darwin"].includes(process.platform) }, () => {
-    const route = {
+  { skip: !["linux", "darwin", "win32"].includes(process.platform) }, () => {
+    const windows = process.platform === "win32";
+    const route = windows ? pairedWindows(fixtureSid) : {
       ZTERMINAL_EXECUTOR: "lab",
       ZTERMINAL_BRIDGE_SOCKET: "/run/zt-test.sock",
       ZTERMINAL_BRIDGE_UID: "12002",
     };
-    for (const env of [
+    const cases = [
       { ZTERMINAL_EXECUTOR: "lab" },
       { ZTERMINAL_BRIDGE_SOCKET: route.ZTERMINAL_BRIDGE_SOCKET },
       { ...route, ZTERMINAL_TASK_UID: "12001" },
+      { ...route, ZTERMINAL_TASK_SID: fixtureSid },
       { ...route, ZTERMINAL_BRIDGE_SOCKET: "relative.sock" },
       { ...route, ZTERMINAL_EXECUTOR: "../../other" },
       { ...route, ZTERMINAL_BRIDGE_UID: "0" },
-      { ...route, ZTERMINAL_BRIDGE_UID: String(process.getuid()) },
-    ]) {
+      { ...route, ZTERMINAL_BRIDGE_UID: "12002", ZTERMINAL_BRIDGE_SID: fixtureSid },
+    ];
+    if (windows) {
+      const identity = spawnSync(bin("zterminal-bridge"), ["identity"], { encoding: "utf8", timeout: 3000 });
+      assert.equal(identity.status, 0, identity.stderr);
+      const sid = identity.stdout.trim();
+      assert.match(sid, /^S-1-/);
+      cases.push(
+        pairedWindows(sid),
+        pairedWindows("BA"),
+        { ...route, ZTERMINAL_BRIDGE_SOCKET: "\\\\.\\pipe\\other" },
+        { ZTERMINAL_TASK_UID: "12001" },
+        { ZTERMINAL_TASK_SID: sid },
+      );
+    } else {
+      cases.push({ ...route, ZTERMINAL_BRIDGE_UID: String(process.getuid()) }, { ZTERMINAL_TASK_SID: fixtureSid });
+    }
+    for (const env of cases) {
       for (const args of [["hosts", "list"], ["status"], ["tasks", "lookup", "test"]]) {
         const cli = spawnSync(bin("zterminal"), [...args, "--json"], { env, encoding: "utf8", timeout: 3000 });
         assert.equal(cli.status, 1);

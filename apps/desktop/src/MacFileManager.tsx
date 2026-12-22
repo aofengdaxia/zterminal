@@ -1,7 +1,7 @@
 import { useContext, useEffect, useEffectEvent, useRef, useState, type PointerEvent } from "react";
 import { FileEditorPanel } from "./editor/client";
 import { watchDrops, type DropNotice } from "./fileDrop";
-import type { SavedHost } from "./owner";
+import { macShortcuts, type SavedHost } from "./owner";
 import { FilePane } from "./FilePane";
 import { FileTransfers } from "./FileTransfers";
 import { useFileDirectory, type Row, type Side, type LastDirectory } from "./useFileDirectory";
@@ -36,7 +36,7 @@ export function MacFileManager({
   // Opening a document makes room for it without losing the browsing layout.
   const [folded, fold] = useState({ browsing: false, editing: true });
   const mode = panel?.expanded ? "editing" : "browsing";
-  const localHidden = folded[mode];
+  const localHidden = folded[mode] && !local.unresolved;
   const destinationName = local.dir && actions.hasDestination
     ? [local.dir.label, local.dir.path].filter(Boolean).join(" · ")
     : undefined;
@@ -46,12 +46,13 @@ export function MacFileManager({
     return target && container.current?.contains(target) ? (target.dataset.fileSide as Side) : undefined;
   }
 
-  // Finder supplies a native one-use ticket. Never treat browser data as a path.
+  // The native window supplies a native one-use ticket. Never treat browser data as a path.
   const dropped = useEffectEvent((event: DropNotice, hit: Element | null) => {
     const inside = hitSide(hit) === "remote";
     hover(inside && event.kind === "hover" && uploadable ? "remote" : undefined);
     if (!inside || event.kind !== "drop") return;
-    if (!event.token) return fail("每次从 Finder 可拖入 1 至 96 个普通文件。");
+    if (!event.token) return fail("每次从 " + (macShortcuts() ? "Finder" : "系统文件管理器") + " 可拖入 1 至 96 个普通文件。");
+    if (local.unresolved || remote.unresolved) return fail("地址尚未确认，请先打开目录或选择保留原目录。");
     if (blocked) return fail("正在读取目录或处理任务，请稍后再拖入。");
     void upload(event.token, event.count);
   });

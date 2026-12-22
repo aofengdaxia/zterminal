@@ -1,3 +1,4 @@
+import { assistantModifier } from "./newTabShortcut";
 import { useEffect, useEffectEvent, useLayoutEffect, useRef, useState } from "react";
 import { BookOpenText, LoaderCircle, X } from "lucide-react";
 import { modelError, modelRequest, type Conclusion } from "./liveModel";
@@ -24,12 +25,12 @@ export function Thinking({ label }: { label: string }) {
 export function ExplainAction({ onClick, expanded, left }: {
   onClick: () => void; expanded?: boolean; left?: number;
 }) {
-  return <button type="button" className="ai-explain" aria-label="解释命令" aria-keyshortcuts="Meta+E"
+  return <button type="button" className="ai-explain" aria-label="解释命令" aria-keyshortcuts={assistantModifier==="⌘"?"Meta+E":"Control+Shift+E"}
     style={left !== undefined ? { position: "absolute", left } : undefined}
     aria-expanded={expanded} onMouseDown={event => event.preventDefault()} onClick={onClick}
-    title="了解这条命令的作用和影响 (⌘ E)">
+    title={"了解这条命令的作用和影响 (" + assistantModifier + " E)"}>
     <BookOpenText aria-hidden />
-    {expanded ? "收起解释" : "解释命令"}<kbd>⌘E</kbd>
+    {expanded ? "收起解释" : "解释命令"}<kbd>{assistantModifier === "⌘" ? "⌘E" : assistantModifier + " E"}</kbd>
   </button>;
 }
 
@@ -130,8 +131,10 @@ export function OutputNote({ term, locate, output, close, settings, explain, rem
       }
     }}>
     <div className="ai-comment" aria-live="polite">
+      {output.text && (output.sample === "tail" || output.sample === "selection") &&
+        <small className="ai-sample">{output.note}</small>}
       {output.localAnswer ? <OutputAnswer text={output.localAnswer} /> : output.text
-        ? <AssistantExplanation remember={remember} target="output" text={output.text} exitCode={output.exitCode} origin={output.origin} manualCommand={output.command} restore={output.restore} settings={settings} />
+        ? <AssistantExplanation remember={remember} target="output" text={output.text} sample={output.sample} exitCode={output.exitCode} origin={output.origin} manualCommand={output.command} restore={output.restore} settings={settings} />
         : <div className="ai-detail" role="status">{output.note}</div>}
       {quote && <div className="ai-continue">
         <button title={"只发送原问题、退出码和这条脱敏结论，下一条命令仍需确认\n" + quote.text}
@@ -164,6 +167,7 @@ type Props = {
   revision?: string;
   exitCode?: number;
   manualCommand?: string;
+  sample?: OutputExcerpt["sample"];
   origin?: Origin;
   restore?: (answer: string) => string;
   settings: () => void;
@@ -171,7 +175,7 @@ type Props = {
 
 // Explanation text never passes through the executable suggestion parser,
 // enters recent turns, or replaces the current command.
-export function AssistantExplanation({ target, text, revision, origin, manualCommand, exitCode, restore, settings, remember }: Props) {
+export function AssistantExplanation({ target, text, revision, origin, manualCommand, sample, exitCode, restore, settings, remember }: Props) {
   const question = origin?.question;
   const command = target === "output" ? origin?.command ?? manualCommand : undefined;
   const version = origin?.revision ?? revision;
@@ -205,6 +209,7 @@ export function AssistantExplanation({ target, text, revision, origin, manualCom
         }
         const reply = await modelRequest({
           op: "explain", target, text, revision: bound,
+          ...(sample && { sample }),
           ...(exitCode !== undefined && { exit_code: exitCode }),
           ...(question && { question }), ...(command && { command }),
         });
@@ -217,7 +222,7 @@ export function AssistantExplanation({ target, text, revision, origin, manualCom
       }
     });
     return () => { live = false; };
-  }, [target, text, version, question, command, exitCode]);
+  }, [target, text, version, question, command, exitCode, sample]);
 
   if (error) return <div className="ai-detail" role="alert">{error}
     <button onClick={settings}>模型设置</button>

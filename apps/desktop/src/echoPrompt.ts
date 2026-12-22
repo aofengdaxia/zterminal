@@ -19,8 +19,8 @@ export function echoPrompt(term: Terminal, offset = 0) {
     text += chars;
     for (let i = 0; i < chars.length; i++) columns.push(x + cell.getWidth());
   }
-  // root@vm:~# , [user@vm ~]$ , macOS zsh, and simple one-glyph prompts.
-  const prompt = /^(?:[^#$%❯➜\r\n]{0,220}[#$%❯] |➜ +\S+ )/u.exec(text)?.[0];
+  // root@vm:~# , [user@vm ~]$ , macOS zsh, PowerShell and simple one-glyph prompts.
+  const prompt = /^(?:PS (?:[A-Za-z]:[\\/]|\/)[^>\r\n]{0,215}> |[^#$%❯➜\r\n]{0,220}[#$%❯] |➜ +\S+ )/u.exec(text)?.[0];
   if (!prompt || /password|passphrase|verification code|密码|口令|验证码/i.test(prompt)) return;
   const positions = columns.slice(prompt.length);
   if (!offset && positions[0] > buffer.cursorX) return;

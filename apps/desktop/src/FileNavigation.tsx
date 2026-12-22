@@ -64,6 +64,9 @@ export function FileNavigation({ folder, disabled }: { folder: FolderView; disab
       </button>
       <FileAddress
         local={side === "local"}
+        draft={folder.draft}
+        edit={folder.edit}
+        reset={folder.clear}
         current={current}
         home={home}
         disabled={disabled}
@@ -74,6 +77,21 @@ export function FileNavigation({ folder, disabled }: { folder: FolderView; disab
       </button>
     </>
   );
+}
+
+export function DirectoryNotice({folder, disabled, reconnect}: {
+  folder: FolderView; disabled: boolean; reconnect?: () => void;
+}) {
+  if (folder.loading || !folder.unresolved) return null;
+  const current = folder.dir?.path;
+  return <div className="fm-error" role={folder.error ? "alert" : "status"}>
+    <span>{folder.error ?? "地址尚未确认，按回车打开目录"} · 已暂停新传输</span>
+    {folder.error && <button disabled={disabled} onClick={folder.retry}>重试</button>}
+    {folder.error && reconnect && <button disabled={disabled} onClick={reconnect}>重新连接</button>}
+    {current && <button disabled={disabled} title={"保留当前目录 " + current} onClick={folder.clear}>
+      仍用 {current}
+    </button>}
+  </div>;
 }
 
 export function FilePages({

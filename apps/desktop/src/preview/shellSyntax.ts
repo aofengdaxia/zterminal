@@ -84,9 +84,39 @@ function valueKind(word: string): Kind {
   return "value";
 }
 
-export function shellTokens(line: string): ShellToken[] {
+// The PowerShell grammar for display differs from POSIX shells. In particular
+// a backslash is a path separator, not a quoting character. Keep every UTF-16
+// offset intact, even halfway through typing an expression.
+function powershellTokens(line: string): ShellToken[] {
+  const result: ShellToken[] = [];
+  const pieces = /\s+|#.*|'(?:''|[^'])*'?|"(?:`[\s\S]|[^`"])*"?|\$(?:\{[^}]*\}?|(?:[a-z]+:)?[\w?^$]+)|\|\||&&|(?:\d+)?>>?|[;|&{}(),=+]|(?:`[\s\S]|[^\s`'"$;|&{}(),=+>])+|./giu;
+  let command = true;
+  for (const [text] of line.matchAll(pieces)) {
+    let kind: Kind;
+    if (/^\s/.test(text)) {
+      result.push({ kind:"plain", text });
+      continue;
+    }
+    if (text.startsWith("#")) kind = "comment";
+    else if (/^["']/.test(text)) kind = "string";
+    else if (text.startsWith("$")) kind = "variable";
+    else if (/^(?:[;|&{}(),=+]|&&|\|\||\d*>>?|-c?(?:eq|ne|lt|le|gt|ge|like|match|contains|in)|-(?:and|or|not|is|as|join|split|replace))$/i.test(text)) kind = "operator";
+    else if (/^(?:if|elseif|else|while|do|until|foreach|for|in|try|catch|finally|function|return|throw|switch|param|begin|process|end|break|continue)$/i.test(text)) kind = "keyword";
+    else if (/^--?[a-z]/i.test(text)) kind = "option";
+    else if (/^-?\d+(?:\.\d+)?$/.test(text)) kind = "number";
+    else if (command) kind = "command";
+    else if (/^(?:[a-z]+:|~|\.\.?)?\\/i.test(text)) kind = "path";
+    else kind = valueKind(text);
+    result.push({kind,text});
+    command = /^(?:[|;&({=]|&&|\|\|)$/.test(text);
+  }
+  return result;
+}
+
+export function shellTokens(line: string, powershell = false): ShellToken[] {
   // Bound the number of spans when large blocks are pasted into the preview.
   if (line.length > 8192) return [{ kind: "plain", text: line }];
+  if (powershell) return powershellTokens(line);
   const result: ShellToken[] = [];
   function emit(kind: Kind, text: string) {
     if (text) result.push({ kind, text });

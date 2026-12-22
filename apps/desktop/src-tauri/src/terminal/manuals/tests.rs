@@ -99,6 +99,7 @@ fn only_verified_candidates_are_reusable() {
 #[test]
 fn private_catalog_survives_reopen_and_fails_closed_on_tamper_and_key_loss() {
     use std::fs;
+    #[cfg(unix)]
     use std::os::unix::fs::PermissionsExt;
     let d = tempfile::tempdir().unwrap();
     let dir = d.path().join("manuals-v1");
@@ -118,6 +119,7 @@ fn private_catalog_survives_reopen_and_fails_closed_on_tamper_and_key_loss() {
         })
     };
     add().unwrap();
+    #[cfg(unix)]
     assert_eq!(
         fs::metadata(&file).unwrap().permissions().mode() & 0o777,
         0o600

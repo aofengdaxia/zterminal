@@ -8,7 +8,7 @@ target_dir="${CARGO_TARGET_DIR:-target}/debug"
 image="zterminal-openssh-test:local"
 docker build -q -t "$image" tests/openssh
 client_image="$image"
-checks=2
+checks=5
 if [[ -n "${ZTERMINAL_TEST_CODEX:-}" || -n "${ZTERMINAL_TEST_CLAUDE:-}" ]]; then
     client_image="zterminal-openssh-clients:local"
     docker build -q -t "$client_image" -f tests/openssh/clients.Dockerfile tests/openssh
@@ -32,7 +32,7 @@ fi
 if [[ -n "${ZTERMINAL_TEST_CODEX:-}" ]]; then
     docker cp -L "$ZTERMINAL_TEST_CODEX" "$client:/usr/local/bin/codex"
     docker exec "$client" chmod 755 /usr/local/bin/codex
-    checks=3
+    checks=6
 fi
 if [[ -n "${ZTERMINAL_TEST_CLAUDE:-}" ]]; then
     docker cp -L "$ZTERMINAL_TEST_CLAUDE" "$client:/usr/local/bin/claude"

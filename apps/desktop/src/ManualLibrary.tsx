@@ -3,7 +3,7 @@ import { ArrowDown, ArrowLeft, ArrowUp, BookOpen, Check, ChevronRight, Clipboard
 import { useCloseWarning } from "./CloseGuard";
 import { CommandText } from "./preview/CommandText";
 import type { Tab } from "./preview/layout";
-import { localShell, macHosts, macHostsSupported, manage, type SavedHost } from "./owner";
+import { localShell, personalHosts, localTerminalSupported, ownerSupported, manage, type SavedHost } from "./owner";
 import { changes, defaultParameter, findBooks, identity, includeSources, kinds, label, manualError, selectedSources, targetOf,
   type Edition, type Evidence, type Instruction, type ManualRequest } from "./manuals";
 import { manuals, manualTerminal, type ManualSession, type Plan } from "./manualRuntime";
@@ -275,12 +275,16 @@ export default function ManualLibrary({request,tabs,select}:Props){
   useEffect(()=>{
     let active=true;
     wait(true);fail("");warn("");
-    void Promise.all([manuals<Edition[]>({op:"list"}),(macHostsSupported()?macHosts({op:"list"}):manage({op:"list"})).catch(()=>undefined)])
-      .then(([catalog,targets])=>{
+    void Promise.all([manuals<Edition[]>({op:"list"}),localTerminalSupported() ? personalHosts({op:"list"}) : undefined,
+      ownerSupported() ? manage({op:"list"}) : undefined])
+      .then(([catalog,personal,managed])=>{
         if(!active)return;
         if(!Array.isArray(catalog))throw "manual_storage";
         set(catalog);
-        if(targets?.kind==="hosts")load(targets.hosts);
+        if(personal?.kind==="hosts" || managed?.kind==="hosts") {
+          load([...(personal?.kind==="hosts"?personal.hosts:[]), ...(managed?.kind==="hosts"?managed.hosts:[])]);
+          if(personal?.kind==="error")warn("个人主机列表不可用。");
+        }
         else {load([]);warn("远程主机列表不可用，仍可使用本地记录。");}
       }).catch(e=>{if(active)fail(manualError(e));})
       .finally(()=>{if(active)wait(false);});

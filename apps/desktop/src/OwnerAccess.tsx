@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from "react";
 import { ArrowLeft, FileCheck2, Plus, RefreshCw, ShieldCheck, UserCheck } from "lucide-react";
 import { buildGrant, newDraft, type Draft } from "./accessForm";
-import { manage, message, type Access, type AccessChange, type Grant, type Rule } from "./owner";
+import { accountLabel, actionNames, localShell, manage, message, type Access, type AccessChange, type Grant, type Rule } from "./owner";
 import "./owner-access.css";
 
 const kinds = { check: "固定检查", read_logs: "读取日志", upload: "上传文件", download: "下载文件" };
@@ -25,14 +25,16 @@ function GrantRow({ grant, name, busy, revoke }: {
     <article className="grant-row">
       <header>
         <strong>{grant.scope}</strong>
-        <span>{kinds[r.kind]}</span>
+        <span>{kinds[r.kind]}{grant.review_required?" · 逐次审批":""}</span>
         <button className="danger" disabled={busy} onClick={revoke}>撤销</button>
       </header>
-      <div>{name && name + " · "}UID {grant.uid} · {new Date(grant.expires_at * 1000).toLocaleString("zh-CN", { hour12: false })} 到期</div>
+      <div>{name && name + " · "}{accountLabel(grant.uid)} · {new Date(grant.expires_at * 1000).toLocaleString("zh-CN", { hour12: false })} 到期</div>
       <details>
         <summary>查看授权范围</summary>
         <dl>
           <dt>{paths[r.kind]}</dt><dd><code>{path}</code></dd>
+          {r.kind === "check" && r.cwd && <><dt>工作目录</dt><dd><code>{r.cwd}</code></dd></>}
+          {r.kind === "check" && !!r.args?.length && <><dt>固定参数</dt><dd><code>{JSON.stringify(r.args)}</code></dd></>}
           {r.kind === "read_logs" && <><dt>末尾行数</dt><dd>最多 {r.max_lines} 行</dd></>}
           {(r.kind === "download" || r.kind === "upload") && <>
             <dt>字节数</dt><dd>{r.bytes.toLocaleString()}</dd>
@@ -47,6 +49,7 @@ function GrantRow({ grant, name, busy, revoke }: {
 }
 
 export function OwnerAccess({ hostId, onBack }: { hostId: string; onBack: () => void }) {
+  const windows = localShell() === "PowerShell";
   const [access, display] = useState<Access>();
   const [editor, edit] = useState<Draft>();
   const [busy, wait] = useState("");
@@ -114,11 +117,13 @@ export function OwnerAccess({ hostId, onBack }: { hostId: string; onBack: () => 
     notify("");
     wait("请在系统窗口核对本次操作…");
     const result = await manage({ op: "confirm_access", hostId, request });
-    if (result.kind === "revoked" || result.kind === "granted") {
+    if (result.kind === "revoked" || result.kind === "granted" || result.kind==="decided") {
       reset();
       display(undefined);
       refresh((n) => n + 1);
-      notify(result.kind === "revoked" ? "已撤销授权。请核查仍在运行的远程进程。" : "授权已生效，助手可在有效期内调用此操作。");
+      notify(request.op === "decide" ? (request.approve?"已批准本次计划，等待助手提交。":"已拒绝本次计划。")
+        : request.op==="grant" && request.review_required?"范围已保存，助手每次运行都需单独审批。"
+        : result.kind === "revoked" ? "已撤销授权。请核查仍在运行的远程进程。" : "授权已生效，助手可在有效期内调用此操作。");
     } else if (result.kind === "error") {
       if (["grant_exists", "invalid_assistant", "invalid_grant", "capacity_reached", "review_required"].includes(result.code))
         fail(message(result.code));
@@ -152,15 +157,25 @@ export function OwnerAccess({ hostId, onBack }: { hostId: string; onBack: () => 
           <span>有效授权 · {access.grants.length}</span>
           <button className="primary" disabled={!!busy} onClick={() => {
             reset();
-            edit({ ...newDraft(), account: Object.keys(access.accounts).length ? "" : "manual" });
+            edit({ ...newDraft(), account: windows ? Object.keys(access.accounts)[0] ?? "" : Object.keys(access.accounts).length ? "" : "manual" });
           }}><Plus />新建授权</button>
         </div>
         <div className="host-picker grant-list">
+          {access.reviews?.map(row=><article key={row.id} className="grant-row pending-review">
+            <header>
+              <strong>待审批 · {row.book.run_id}</strong>
+              <button disabled={!!busy} onClick={()=>void change({op:"decide",id:row.id,plan_id:row.plan_id,approve:false})}>拒绝</button>
+              <button className="primary" disabled={!!busy} onClick={()=>void change({op:"decide",id:row.id,plan_id:row.plan_id,approve:true})}>核对并批准</button>
+            </header>
+            <div>{accountLabel(row.uid)} · 版本 {row.book.version} · {new Date(row.expires_at*1000).toLocaleString("zh-CN",{hour12:false})} 到期</div>
+            <ol>{row.book.steps.map((step,i)=><li key={i}>{actionNames[step.action]} · {step.scope}</li>)}</ol>
+            <small>只批准这次运行，助手仍需提交同一份计划。</small>
+          </article>)}
           {access.grants.map((g) => <GrantRow key={g.id} grant={g} name={access.accounts[g.uid]}
             busy={!!busy} revoke={() => void change({ op: "revoke", grant_id: g.id })} />)}
           {!access.grants.length && <p>这台主机尚未向助手开放任何操作。</p>}
         </div>
-        <p className="discovery-note">同一 UID 下的客户端共享权限。请为需要分权的助手使用不同的 Linux 账号。</p>
+        <p className="discovery-note">{windows ? "当前服务只接受启动时绑定的助手 SID。同一助手账号下的客户端共享权限。" : "同一 UID 下的客户端共享权限。请为需要分权的助手使用不同的 Linux 账号。"}</p>
       </>}
       {access && editor && (
         <form className="grant-editor" autoComplete="off" onSubmit={(e) => {
@@ -173,9 +188,9 @@ export function OwnerAccess({ hostId, onBack }: { hostId: string; onBack: () => 
           <fieldset disabled={!!busy}>
             <label className={manual ? "" : "full"}>助手账号
               <select required value={editor.account} onChange={(e) => patch({account: e.target.value, uid: ""})}>
-                <option value="" disabled>选择独立的 Linux 账号</option>
-                {Object.entries(access.accounts).map(([id, name]) => <option key={id} value={id}>{name} · UID {id}</option>)}
-                <option value="manual">手动填写 UID</option>
+                <option value="" disabled>选择独立的助手账号</option>
+                {Object.entries(access.accounts).map(([id, name]) => <option key={id} value={id}>{windows ? name : name + " · UID " + id}</option>)}
+                {!windows && <option value="manual">手动填写 UID</option>}
               </select>
             </label>
             {manual && <label>助手 UID
@@ -200,6 +215,16 @@ export function OwnerAccess({ hostId, onBack }: { hostId: string; onBack: () => 
               <input required maxLength={512} spellCheck={false} value={editor.path} placeholder={placeholders[editor.kind]}
                 onChange={(e) => patch({path: e.target.value})} />
             </label>
+            {editor.kind === "check" && <>
+              <label className="full">工作目录 <small>可选</small>
+                <input placeholder="默认使用登录目录" maxLength={256} spellCheck={false} value={editor.cwd}
+                  onChange={e=>patch({cwd:e.target.value})}/>
+              </label>
+              <label className="full">固定参数 <small>每行一个，不加引号，不要填写凭据</small>
+                <textarea className="grant-args" rows={2} maxLength={1040} spellCheck={false} value={editor.args}
+                  placeholder={"--name\n示例站点"} onChange={e=>patch({args:e.target.value})}/>
+              </label>
+            </>}
             {editor.kind === "read_logs" && <label className="full">末尾行数（1–100）
               <input type="number" required min={1} max={100} value={editor.lines}
                 onChange={(e) => patch({lines: e.target.value})} />
@@ -224,6 +249,12 @@ export function OwnerAccess({ hostId, onBack }: { hostId: string; onBack: () => 
                 {Number(editor.bytes).toLocaleString()} 字节 · SHA-256<code>{editor.sha256}</code>
               </div>}
             </>}
+            <label className="full">执行方式
+              <select value={editor.review?"review":"unattended"} onChange={e=>patch({review:e.target.value==="review"})}>
+                <option value="unattended">预先授权 · 有效期内允许重复执行</option>
+                <option value="review">逐次审批 · 仅通过手册提交，每次单独核对</option>
+              </select>
+            </label>
             <label>有效期（分钟）
               <input type="number" required min={1} max={1440} value={editor.minutes}
                 onChange={(e) => patch({minutes: e.target.value})} />
@@ -233,8 +264,8 @@ export function OwnerAccess({ hostId, onBack }: { hostId: string; onBack: () => 
                 onChange={(e) => patch({timeout: e.target.value})} />
             </label>
           </fieldset>
-          <p>{editor.kind === "check" ? "仅允许无参数脚本。请确认脚本不可被助手修改，且输出可以公开。"
-            : editor.kind === "read_logs" ? "仅授权已脱敏的诊断日志。助手可在有效期内反复读取，每次最多返回 8 KiB。"
+          <p>{editor.kind === "check" ? "助手只能按核对的程序、目录和参数执行。请确认脚本不可被助手修改，输出可以公开。"
+            : editor.kind === "read_logs" ? "仅授权已脱敏的诊断日志。每次最多返回 8 KiB。"
             : editor.kind === "upload" ? "只授权匹配的内容。请另行将同一文件放入助手的上传目录。"
             : "文件内容必须与批准的摘要一致。助手领取后可读取本地副本。"}</p>
           <button type="submit" className="primary" disabled={!!busy || (editor.kind === "upload" && !editor.sha256)}>

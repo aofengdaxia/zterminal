@@ -1,6 +1,7 @@
 //! Native, packaged desktop only. The assistant never runs under the
 //! desktop/broker UID. There is no generic SSH, shell or administrator RPC.
 pub mod registration;
+#[cfg(unix)]
 use nix::unistd::{Uid, User};
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -10,7 +11,11 @@ use std::{
     time::Duration,
 };
 use tauri::WebviewWindow;
-use zterminal_bridge::{Config, Pair, Result, managed, uid};
+#[cfg(unix)]
+use zterminal_bridge::uid;
+use zterminal_bridge::{Config, Pair, Result, managed, principal};
+#[cfg(windows)]
+use zterminal_platform::{security, windows as disk};
 use zterminal_protocol::executor::valid_name;
 
 const LISTENER: &str = "--zterminal-managed-listener";
@@ -20,9 +25,7 @@ const ACCOUNT: &str = "invalid_local_account";
 static CHANGES: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
 
 fn home() -> Result<PathBuf> {
-    if uid() == 0 {
-        return Err("dedicated_non_root_account_required");
-    }
+    principal()?;
     std::env::home_dir().ok_or("private_storage_required")
 }
 
@@ -65,7 +68,7 @@ pub struct Draft {
     port: u16,
     login: String,
     account: String,
-    service_uid: u32,
+    service_uid: zterminal_bridge::ServiceIdentity,
 }
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -97,17 +100,40 @@ fn validate(d: &Draft) -> Result<()> {
             .address
             .bytes()
             .all(|c| c.is_ascii_alphanumeric() || b".-:_".contains(&c))
-        || d.service_uid == 0
-        || d.service_uid == u32::MAX
+        || !d.service_uid.valid()
     {
         return Err(INVALID);
     }
+    #[cfg(windows)]
+    if d.account.is_empty() || d.account.len() > 184 || d.account.chars().any(char::is_control) {
+        return Err(ACCOUNT);
+    }
+    #[cfg(unix)]
     if !valid_name(&d.account) {
         return Err(ACCOUNT);
     }
     Ok(())
 }
 
+#[cfg(windows)]
+struct User {
+    name: String,
+    sid: String,
+}
+
+#[cfg(windows)]
+fn assistant(account: &str) -> Result<User> {
+    let sid = security::account_sid(account).map_err(|_| ACCOUNT)?;
+    if principal()? == sid {
+        return Err("same_account");
+    }
+    Ok(User {
+        name: account.to_string(),
+        sid,
+    })
+}
+
+#[cfg(unix)]
 fn assistant(account: &str) -> Result<User> {
     let user = match account.parse::<u32>() {
         Ok(n) => User::from_uid(Uid::from_raw(n)),
@@ -141,14 +167,14 @@ pub(crate) async fn confirm(
         crate::owner::access::confirm(p, &detail, title, button)
     })
     .await?;
-    #[cfg(target_os = "macos")]
+    #[cfg(any(target_os = "macos", windows))]
     crate::terminal::quick::native::alert(w, title, detail, button, None).await?;
     crate::packaged(w)
 }
 
 fn describe(c: &Config) -> String {
     format!(
-        "执行机  {}\n远程账号  {}@{} · 端口 {}\n服务 UID  {}\n本机助手 UID  {}\n主机指纹  {}",
+        "执行机  {}\n远程账号  {}@{} · 端口 {}\n服务  {}\n本机助手账号标识  {}\n主机指纹  {}",
         c.name, c.login, c.address, c.port, c.service_uid, c.assistant_uid, c.pin
     )
 }
@@ -172,7 +198,10 @@ async fn enroll(w: &WebviewWindow, base: &Path, d: Draft) -> Result<Pair> {
         port: d.port,
         login: d.login,
         pin,
+        #[cfg(unix)]
         assistant_uid: user.uid.as_raw(),
+        #[cfg(windows)]
+        assistant_uid: user.sid,
         service_uid: d.service_uid,
     };
     confirm(w,"信任这台执行机并生成受限公钥？",
@@ -188,6 +217,96 @@ fn select(base: &Path, s: &Selection) -> Result<Pair> {
     Ok(pair)
 }
 
+#[cfg(windows)]
+fn mcp() -> (&'static str, bool) {
+    // Resolve the helper only next to this executable. No PATH lookup or
+    // executable path supplied by the renderer or read from an IDE profile.
+    static PATH: std::sync::OnceLock<Option<String>> = std::sync::OnceLock::new();
+    let path = PATH.get_or_init(|| {
+        let exe = std::env::current_exe().ok()?;
+        let path = disk::checked(&exe)
+            .ok()?
+            .with_file_name("zterminal-mcp.exe");
+        path.to_str().map(str::to_owned)
+    });
+    match path {
+        Some(path) => (path, security::trusted_program(Path::new(path)).is_ok()),
+        None => ("zterminal-mcp.exe", false),
+    }
+}
+
+// The native registration writes the verified helper path. Keep the local
+// user profile paths out of the renderer's copyable example.
+fn hint(command: &str) -> &str {
+    if cfg!(windows) {
+        "zterminal-mcp.exe"
+    } else if cfg!(target_os = "linux")
+        && !matches!(
+            command,
+            "/usr/local/bin/zterminal-mcp"
+                | "/opt/zterminal/bin/zterminal-mcp"
+                | "/usr/bin/zterminal-mcp"
+        )
+    {
+        "zterminal-mcp"
+    } else {
+        command
+    }
+}
+
+#[cfg(target_os = "linux")]
+fn trusted_linux_helper(path: &Path) -> bool {
+    use std::os::unix::fs::MetadataExt;
+    // Do not install a config pointing into a writable shared directory.
+    // URLs, shell interpolation and IDE variable expansions are not paths.
+    path.is_absolute()
+        && path.file_name().is_some_and(|n| n == "zterminal-mcp")
+        && path
+            .to_str()
+            .is_some_and(|s| !s.contains(['$', '%', '`']) && !s.chars().any(char::is_control))
+        && path
+            .ancestors()
+            .take_while(|p| p.parent().is_some())
+            .enumerate()
+            .all(|(index, p)| {
+                p.symlink_metadata().is_ok_and(|m| {
+                    (m.uid() == 0 || m.uid() == uid())
+                        && (m.mode() & 0o022) == 0
+                        && if index == 0 {
+                            m.is_file()
+                                && m.mode() & 0o6000 == 0
+                                && m.mode() & (if m.uid() == uid() { 0o100 } else { 0o001 }) != 0
+                        } else {
+                            m.is_dir()
+                        }
+                })
+            })
+}
+
+#[cfg(target_os = "linux")]
+fn mcp() -> (&'static str, bool) {
+    static SIBLING: std::sync::OnceLock<Option<String>> = std::sync::OnceLock::new();
+    let local = SIBLING.get_or_init(|| {
+        std::env::current_exe()
+            .ok()?
+            .with_file_name("zterminal-mcp")
+            .to_str()
+            .map(str::to_owned)
+    });
+    let standard = [
+        "/usr/local/bin/zterminal-mcp",
+        "/opt/zterminal/bin/zterminal-mcp",
+        "/usr/bin/zterminal-mcp",
+    ];
+    for path in local.as_deref().into_iter().chain(standard) {
+        if trusted_linux_helper(Path::new(path)) {
+            return (path, true);
+        }
+    }
+    (standard[0], false)
+}
+
+#[cfg(target_os = "macos")]
 fn mcp() -> (&'static str, bool) {
     use std::os::unix::fs::MetadataExt;
     // An assistant account can run a Mac bundle installed by the desktop
@@ -223,7 +342,7 @@ fn mcp() -> (&'static str, bool) {
 }
 
 async fn upload_digest(window: WebviewWindow) -> Result<Value> {
-    #[cfg(target_os = "macos")]
+    #[cfg(any(target_os = "macos", windows))]
     let path = crate::terminal::quick::native::choose(
         &window,
         "选择已审核的上传文件。仅计算字节数和 SHA-256。".into(),
@@ -249,9 +368,21 @@ async fn detail(pair: &Pair) -> Result<Value> {
     Ok(json!({
         "name":c.name,"address":c.address,"port":c.port,"login":c.login,"pin":c.pin,
         "assistant_uid":c.assistant_uid,"service_uid":c.service_uid,"revision":pair.revision(),
-        "public_line":pair.authorized_key()?,"running":running,"broker_uid":uid(),
-        "socket":managed::socket(&c.name)?,"command":command,"installed":installed
+        "public_line":pair.authorized_key()?,"running":running,"broker_uid":principal()?,
+        "socket":managed::socket(&c.name)?,"command":hint(command),"installed":installed
     }))
+}
+
+#[cfg(windows)]
+fn windows_child(cmd: &mut tokio::process::Command) -> Result<()> {
+    let system = PathBuf::from(winsafe::GetSystemDirectory().map_err(|_| START)?);
+    let root = system.parent().ok_or(START)?;
+    cmd.env("SystemRoot", root)
+        .env("WINDIR", root)
+        .env("PATH", &system)
+        .current_dir(&system)
+        .creation_flags(0x0800_0000); // CREATE_NO_WINDOW
+    Ok(())
 }
 
 async fn launch(base: &Path, pair: &Pair) -> Result<()> {
@@ -261,14 +392,20 @@ async fn launch(base: &Path, pair: &Pair) -> Result<()> {
     let mut cmd = tokio::process::Command::new(std::env::current_exe().map_err(|_| START)?);
     cmd.args([LISTENER, &pair.config().name, &pair.revision()])
         .env_clear()
-        .env("HOME", base)
-        .env("PATH", "/usr/bin:/bin")
-        .current_dir("/")
         .stdin(Stdio::null())
         .stdout(Stdio::null())
         .stderr(Stdio::null())
-        .process_group(0)
         .kill_on_drop(false);
+    #[cfg(unix)]
+    cmd.env("HOME", base)
+        .env("PATH", "/usr/bin:/bin")
+        .current_dir("/")
+        .process_group(0);
+    #[cfg(windows)]
+    {
+        windows_child(&mut cmd)?;
+        cmd.env("USERPROFILE", base).current_dir(base);
+    }
     let mut child = cmd.spawn().map_err(|_| START)?;
     for _ in 0..80 {
         if managed::running(pair).await? {
@@ -293,7 +430,7 @@ pub async fn executor_settings(window: WebviewWindow, request: Request) -> Resul
     let base = home()?;
     let pair = match request {
         Request::UploadDigest {} => return upload_digest(window).await,
-        Request::List {} => return Ok(json!({"names":Pair::names(&base)?,"uid":uid()})),
+        Request::List {} => return Ok(json!({"names":Pair::names(&base)?,"uid":principal()?})),
         Request::Enroll { draft } => enroll(&window, &base, draft).await?,
         Request::Detail { name } => Pair::open(&base, &name)?,
         Request::Pause { target } => {
@@ -367,7 +504,7 @@ mod tests {
             altered[key] = json!(value);
             assert!(validate(&serde_json::from_value(altered).unwrap()).is_err());
         }
-        assert!(assistant(&uid().to_string()).is_err());
+        assert!(assistant(&principal().unwrap().to_string()).is_err());
         assert!(assistant("0").is_err());
     }
 }

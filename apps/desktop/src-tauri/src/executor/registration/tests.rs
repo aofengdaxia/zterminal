@@ -24,6 +24,41 @@ fn request(code: &str) -> Request {
 }
 
 #[test]
+fn diagnostics_reject_wrong_route_protocol_and_unexpected_fields() {
+    let name = "lab".to_owned();
+    let mut result = json!({"structuredContent":{"executor":"lab","ready":false,"hosts":[],"observed_at":100,
+        "status":{"service_version":"0.1.0","protocol_version":1}}});
+    assert!(parse_access(&result, Some(&name)).is_ok());
+    assert!(parse_access(&result, None).is_err());
+    result["structuredContent"]["status"]["protocol_version"] = json!(2);
+    assert!(parse_access(&result, Some(&name)).is_err());
+    result["structuredContent"]["status"]["protocol_version"] = json!(1);
+    result["structuredContent"]["unexpected"] = json!(true);
+    assert!(parse_access(&result, Some(&name)).is_err());
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn local_authorized_entry_can_only_target_an_independent_service() {
+    for code in [
+        "linux:0",
+        "linux:502",
+        "linux:4294967295",
+        "linux:0501",
+        "linux:+501",
+        "linux:100:bad",
+    ] {
+        assert!(request(code).entry(PROGRAM, 502).is_err());
+    }
+    let mut req = request("linux:501");
+    req.files = "both".into();
+    let entry = req.entry(PROGRAM, 502).unwrap();
+    assert_eq!(entry.env.len(), 2);
+    assert_eq!(entry.env["ZTERMINAL_TASK_UID"], "501");
+    assert_eq!(entry.env["ZTERMINAL_MCP_FILES"], "both");
+}
+
+#[test]
 fn registration_cannot_supply_paths_commands_extra_env_or_another_account() {
     let valid = json!({"action":"install","clients":["cursor"],"code":"","files":"none"});
     assert!(serde_json::from_value::<Request>(valid.clone()).is_ok());
@@ -290,6 +325,24 @@ fn batch_isolates_errors_preserves_other_servers_and_never_follows_links() {
         .set_len(2 * 1024 * 1024 + 1)
         .unwrap();
     assert_eq!(write(), Err(State::Large));
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn portable_linux_helper_never_publishes_home_or_accepts_a_link_or_a_writable_program() {
+    use super::super::{hint, trusted_linux_helper};
+    use std::os::unix::fs::{PermissionsExt, symlink};
+    let root = tempdir().unwrap();
+    let helper = root.path().join("zterminal-mcp");
+    fs::write(&helper, b"").unwrap();
+    fs::set_permissions(&helper, fs::Permissions::from_mode(0o777)).unwrap();
+    assert!(!trusted_linux_helper(&helper));
+    assert_eq!(hint(helper.to_str().unwrap()), "zterminal-mcp");
+    fs::remove_file(&helper).unwrap();
+    symlink("/bin/true", &helper).unwrap();
+    assert!(!trusted_linux_helper(&helper));
+    assert!(!trusted_linux_helper(Path::new("zterminal-mcp")));
+    assert_eq!(hint("/usr/bin/zterminal-mcp"), "/usr/bin/zterminal-mcp");
 }
 
 // Opt-in compatibility test. Never install in a developer's real profile.

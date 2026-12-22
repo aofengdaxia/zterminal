@@ -13,10 +13,19 @@ use std::{
 };
 use tauri::{Manager, State, WebviewWindow};
 use zeroize::Zeroizing;
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", windows))]
 use zterminal_protocol::owner::SavedHost;
-#[cfg(target_os = "macos")]
+use zterminal_protocol::terminal::Target;
+#[cfg(not(any(target_os = "linux", windows)))]
 use zterminal_protocol::terminal::Target as SavedHost;
+
+#[derive(Deserialize)]
+#[serde(untagged)]
+pub enum HistoryTarget {
+    Personal(Target),
+    #[cfg(any(target_os = "linux", windows))]
+    Managed(SavedHost),
+}
 
 type Result<T> = std::result::Result<T, &'static str>;
 const UNAVAILABLE: &str = "history_unavailable";
@@ -44,16 +53,17 @@ impl Recording {
     }
 }
 
-#[cfg(target_os = "macos")]
 async fn enable_local(window: &WebviewWindow, sessions: &Sessions, id: u32) -> Result<()> {
     let (tag, target) = sessions
         .with(id, |s| {
             let recording = s.recording.as_ref().filter(|r| !r.enabled)?;
             Some((
                 recording.session.clone(),
-                s.target.as_ref().map(|t| SavedHost {
-                    host_id: t.host_id.clone(),
-                    revision: t.revision.clone(),
+                s.target.as_ref().map(|t| {
+                    HistoryTarget::Personal(Target {
+                        host_id: t.host_id.clone(),
+                        revision: t.revision.clone(),
+                    })
                 }),
             ))
         })?
@@ -76,39 +86,6 @@ async fn enable_local(window: &WebviewWindow, sessions: &Sessions, id: u32) -> R
     Ok(())
 }
 
-#[cfg(target_os = "linux")]
-async fn enable_local(window: &WebviewWindow, sessions: &Sessions, id: u32) -> Result<()> {
-    use gtk::{ButtonsType, DialogFlags, MessageDialog, MessageType, ResponseType, prelude::*};
-    let pending = sessions
-        .with(id, |s| {
-            s.recording
-                .as_ref()
-                .filter(|r| !r.enabled && r.scope == scope(None))
-                .map(|r| r.session.clone())
-        })?
-        .ok_or(UNAVAILABLE)?;
-    crate::owner::native_dialog(window.clone(), |parent| {
-        let dialog = MessageDialog::new(
-            Some(parent), DialogFlags::MODAL | DialogFlags::DESTROY_WITH_PARENT,
-            MessageType::Question, ButtonsType::OkCancel,
-            "为当前本地 Bash 会话启用历史？此后将加密保存筛选过的命令、目录、时间和退出码，最多保留 300 条。",
-        );
-        dialog.set_default_response(ResponseType::Cancel);
-        let accepted = dialog.run() == ResponseType::Ok;
-        dialog.close();
-        accepted.then_some(()).ok_or("cancelled")
-    }).await?;
-    packaged(window)?;
-    let mut live = sessions.live.lock().map_err(|_| UNAVAILABLE)?;
-    let recording = live
-        .get_mut(&id)
-        .and_then(|s| s.recording.as_mut())
-        .filter(|r| r.session == pending && r.scope == scope(None))
-        .ok_or(UNAVAILABLE)?;
-    recording.enabled = true;
-    Ok(())
-}
-
 pub(super) fn random<const N: usize>() -> Result<[u8; N]> {
     let mut buf = [0; N];
     SystemRandom::new()
@@ -117,16 +94,19 @@ pub(super) fn random<const N: usize>() -> Result<[u8; N]> {
     Ok(buf)
 }
 
-fn resolve_scope(_window: &WebviewWindow, host: Option<&SavedHost>) -> Result<String> {
-    #[cfg(target_os = "macos")]
-    if let Some(target) = host {
-        return super::quick::history_scope(_window, target);
+fn resolve_scope(window: &WebviewWindow, host: Option<&HistoryTarget>) -> Result<String> {
+    match host {
+        Some(HistoryTarget::Personal(t)) => super::quick::history_scope(window, t),
+        #[cfg(any(target_os = "linux", windows))]
+        Some(HistoryTarget::Managed(h)) if !h.id.starts_with("personal-") => Ok(scope(Some(h))),
+        #[cfg(any(target_os = "linux", windows))]
+        Some(HistoryTarget::Managed(_)) => Err(UNAVAILABLE),
+        None => Ok(scope(None)),
     }
-    Ok(scope(host))
 }
 
 pub(super) fn scope(_host: Option<&SavedHost>) -> String {
-    #[cfg(target_os = "linux")]
+    #[cfg(any(target_os = "linux", windows))]
     if let Some(h) = _host {
         let p = &h.profile;
         return scope_fields(&h.id, &p.login, &p.address, p.port, &h.fingerprint);
@@ -154,10 +134,10 @@ pub enum Action {
         id: u32,
     },
     List {
-        host: Option<SavedHost>,
+        host: Option<HistoryTarget>,
     },
     Clear {
-        host: Option<SavedHost>,
+        host: Option<HistoryTarget>,
     },
     Record {
         id: u32,
@@ -355,7 +335,7 @@ mod tests {
     }
 
     #[test]
-    #[cfg(target_os = "linux")]
+    #[cfg(any(target_os = "linux", windows))]
     fn login_and_host_key_partition_history_even_when_aliases_match() {
         use zterminal_protocol::owner::{Method, Profile};
         let mut host = SavedHost {
@@ -417,10 +397,13 @@ mod tests {
         assert!(!key.exists());
         fs::rename(&backup, &key).unwrap();
         assert_eq!(store(base, "one", Operation::List).unwrap().len(), 1);
-        std::os::unix::fs::symlink(dir.join("one"), dir.join("two")).unwrap();
-        assert!(store(base, "two", Operation::List).is_err());
-        fs::rename(&dir, base.join("original")).unwrap();
-        std::os::unix::fs::symlink(base.join("original"), &dir).unwrap();
-        assert!(store(base, "one", Operation::List).is_err());
+        #[cfg(unix)]
+        {
+            std::os::unix::fs::symlink(dir.join("one"), dir.join("two")).unwrap();
+            assert!(store(base, "two", Operation::List).is_err());
+            fs::rename(&dir, base.join("original")).unwrap();
+            std::os::unix::fs::symlink(base.join("original"), &dir).unwrap();
+            assert!(store(base, "one", Operation::List).is_err());
+        }
     }
 }

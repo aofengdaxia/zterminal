@@ -1,4 +1,5 @@
-import { OpenDocument, supported as documentsSupported } from "./editor/client";
+import { assistantModifier, assistantShortcut } from "./newTabShortcut";
+import { OpenDocument, shortcut, supported as documentsSupported } from "./editor/client";
 import { serviceGoal } from "./editor/workflow";
 import { documentAddress, documentUnderPointer, openPath, registerDocuments, type DocumentAddress } from "./editor/paths";
 import { shellDirectories } from "./editor/shellDirectory";
@@ -24,7 +25,7 @@ import { useLiveHistory } from "./LiveHistory";
 import { ConnectionStatus, failureTitle, phases, type ConnectionNotice, type Phase } from "./ConnectionStatus";
 import { LiveAssistant, type Ask } from "./LiveAssistant";
 import { attachEchoColors, emptyPrompt, questionDraft } from "./echoPrompt";
-import { localShell, macHostsSupported, message, terminalSupported, type SavedHost } from "./owner";
+import { localShell, localTerminalSupported, macShortcuts, personalHost, message, terminalSupported, type SavedHost } from "./owner";
 import type { BeginDrag } from "./preview/Docking";
 import "@xterm/xterm/css/xterm.css";
 import "./live-terminal.css";
@@ -58,7 +59,10 @@ export default function LiveTerminal({ target, fontSize, focus, begin, tabId, se
   const [dimensions, measure] = useState("");
   const [done, ended] = useState(false);
   const [connected, connect] = useState(false);
-  const assistant = macHostsSupported();
+  const assistant = localTerminalSupported();
+  const personal = personalHost(target);
+  const powershell = !target && localShell() === "PowerShell";
+  const bashHistory = terminalSupported() && !powershell && (!target || !personal);
   const [asking, ask] = useState<Ask & { output?: OutputExcerpt }>();
   const [conclusion, remember] = useState<Conclusion>();
   const [modelGeneration, resetModel] = useState(0);
@@ -84,8 +88,8 @@ export default function LiveTerminal({ target, fontSize, focus, begin, tabId, se
   const browsing = useRef(false);
   browsing.current = history.visible || search;
   const openFile = useContext(OpenDocument);
-  const canPick = documentsSupported() && (!target || assistant);
-  const canOpen = canPick && localShell() !== "PowerShell";
+  const canPick = documentsSupported() && (!target || personal);
+  const canOpen = canPick && !powershell;
   const directories = useRef<ReturnType<typeof shellDirectories> | null>(null);
   const pressed = useRef<{ x: number; y: number; file: DocumentAddress } | null>(null);
   const [pathMenu, setPathMenu] = useState<{ at: MenuPoint; address: DocumentAddress }>();
@@ -150,9 +154,9 @@ export default function LiveTerminal({ target, fontSize, focus, begin, tabId, se
     let monitor: ReturnType<typeof monitorShell> | undefined;
     const output = assistant ? trackOutput(term, () => monitor?.integrated() ?? false) : undefined;
     const clearOutput = assistant ? attachOutputColors(term) : undefined;
-    const clearColors = target && assistant ? attachEchoColors(term) : undefined;
+    const clearColors = assistant && (powershell || target && !bashHistory) ? attachEchoColors(term) : undefined;
     // The terminal peer cannot write the desktop clipboard or add clickable links.
-    if (canOpen) registerDocuments(term, assistant);
+    if (canOpen) registerDocuments(term, macShortcuts());
     term.parser.registerOscHandler(52, () => true);
     term.parser.registerOscHandler(8, () => true);
     let closed = false;
@@ -194,7 +198,8 @@ export default function LiveTerminal({ target, fontSize, focus, begin, tabId, se
     let prompt: ReturnType<typeof attachPrompt> | undefined;
     const completed: Completed[] = [];
     const canSuggest = () => ready && !closed && !writing && !pending.length && !awaitingEcho
-      && (!monitor || monitor.atShell()) && term.modes.bracketedPasteMode && term.buffer.active.baseY === term.buffer.active.viewportY && emptyPrompt(term);
+      && (!monitor || monitor.atShell()) && (term.modes.bracketedPasteMode || powershell && monitor?.integrated() === true)
+      && term.buffer.active.baseY === term.buffer.active.viewportY && emptyPrompt(term);
     const dismissNote = () => { if (askingNow.current?.output) ask(undefined); };
     function cancelSummary() {
       window.clearTimeout(summaryTimer);
@@ -231,28 +236,32 @@ export default function LiveTerminal({ target, fontSize, focus, begin, tabId, se
     view.current = {
       term, fit, canSuggest, explainOutput, output,
       fill: (text) => {
-        if (!assistant) return ready && !writing && !pending.length && !!prompt?.fill(text);
+        if (prompt) return ready && !writing && !pending.length && !!prompt?.fill(text);
         if (inFlight.current || !canSuggest() || !singleLine(text) || askingNow.current ||
             !node.closest(".pane.current")) return false;
         inserting = true;
         try { term.paste(text); } finally { inserting = false; }
         return true;
       },
-      context: () => monitor?.context() ?? (target ? "SSH · 系统未知" : "本机 · macos · zsh"),
+      context: () => monitor?.context() ?? (target ? "SSH · 系统未知" : "本机 · " + localShell()),
       suggest(command, run, followUp, origin) {
         if (!canSuggest() || !singleLine(command) || !node.closest(".pane.current")) return false;
         if (run) {
           // One user Enter, one frame, no replay. Never use this path in a
           // response callback, on a PTY event, or after the prompt changes.
           stagedAI=undefined;
-          if (history.recording()) monitor?.submitted(origin?.command);
+          if (bashHistory) prompt?.submitted(origin?.command);
+          else if (history.recording()) monitor?.submitted(origin?.command);
           const linked = output?.begin(origin);
           // A question-linked explanation replaces the optional diagnostic
           // follow-up. One accepted command should cause only one request.
           if (diagnostics && !linked) monitor?.arm(followUp, command);
           else monitor?.reset();
           awaitingEcho = "input";
-          input(encoder.encode("\x1b[200~" + command + "\x1b[201~\r"));
+          // PSReadLine on Windows PowerShell can omit bracketed paste. An
+          // integrated, empty prompt and a single control-free line are required.
+          input(encoder.encode(term.modes.bracketedPasteMode
+            ? "\x1b[200~" + command + "\x1b[201~\r" : command + "\r"));
         } else {
           inserting = true;
           try { term.paste(command); } finally { inserting = false; }
@@ -274,7 +283,7 @@ export default function LiveTerminal({ target, fontSize, focus, begin, tabId, se
       // Native network deadlines are 15s. Cover lost IPC replies separately.
       // GTK asks for confirmation during open_terminal. AppKit reports that
       // phase explicitly, so a user reading the fingerprint is never timed out.
-      if (phase === "confirming" || (phase === "preparing" && terminalSupported())) return;
+      if (phase === "confirming" || (phase === "preparing" && terminalSupported() && (!personal || localShell() === "Bash"))) return;
       watchdog = window.setTimeout(() => fail("startup_timeout"), 25_000);
     }
     function fail(code: string) {
@@ -355,8 +364,9 @@ export default function LiveTerminal({ target, fontSize, focus, begin, tabId, se
     // A result comment is a read-only annotation. Leave xterm focused so
     // the first new character follows the normal Shell/AI routing below.
     if (assistant) {
-      term.onScroll(dismissNote);
-      term.onResize(dismissNote);
+      // Reflow can move the viewport and invalidates future xterm ranges.
+      // Keep an already captured excerpt and its in-flight request intact.
+      term.onScroll(()=>{if (term.buffer.active.viewportY !== term.buffer.active.baseY) dismissNote();});
     }
     term.onData((s) => {
       if(!staging)guideSession?.input(s);
@@ -372,12 +382,14 @@ export default function LiveTerminal({ target, fontSize, focus, begin, tabId, se
       }
       if (s === "\r" && !askingNow.current && node.contains(document.activeElement)) {
         const linked = output?.begin();
-        if (history.recording()) monitor?.submitted(linked ? stagedAI : undefined);
+        if (bashHistory) prompt?.submitted(linked ? stagedAI : undefined);
+        else if (history.recording()) monitor?.submitted(linked ? stagedAI : undefined);
         stagedAI=undefined;
         if (diagnostics && !linked) monitor?.arm();
         else monitor?.reset();
       } else {
         stagedAI=undefined;
+        prompt?.submitted();
         // Any intervening keystroke, even before SSH echoes it, revokes
         // an editable suggestion and the previous result's Tab shortcut.
         output?.reset();
@@ -410,7 +422,7 @@ export default function LiveTerminal({ target, fontSize, focus, begin, tabId, se
         if (e.type === "keydown" && !e.repeat && !askingNow.current) explainOutput();
         return false;
       }
-      if (assistant && ready && e.type === "keydown" && !e.isComposing && e.metaKey && e.code === "KeyI") {
+      if (assistant && ready && e.type === "keydown" && !e.isComposing && assistantShortcut(e) && e.code === "KeyI") {
         e.preventDefault();
         cancelSummary();
         monitor?.reset();
@@ -444,9 +456,9 @@ export default function LiveTerminal({ target, fontSize, focus, begin, tabId, se
         id = opened.id;
         if (closed) return release();
         const tag = opened.tag;
-        if (canOpen) directories.current = shellDirectories(term, opened.id, assistant ? tag : null, !!target);
+        if (canOpen) directories.current = shellDirectories(term, opened.id, bashHistory ? null : tag, !!target);
         if (assistant && tag) {
-          history.begin(tag, opened.id);
+          history.begin(tag, target && !personal ? undefined : opened.id);
           monitor = monitorShell(term, tag, !!target, (question, intent) => {
             if (!diagnostics || closed || !ready || askingNow.current || awaitingEcho ||
                 !node.contains(document.activeElement) || !node.closest(".pane.current")) return;
@@ -454,11 +466,11 @@ export default function LiveTerminal({ target, fontSize, focus, begin, tabId, se
           }, (type, code) => {
             inFlight.current = type === "C";
             output?.event(type, code);
-            if (type === "D") {detect(true);guideSession?.ended();}
-          }, entry => completed.push(entry));
+            if (type === "D" && !bashHistory) {detect(true);guideSession?.ended();}
+          }, bashHistory ? undefined : entry => completed.push(entry), bashHistory);
           void readPolicy();
-        } else if (tag) {
-          history.begin(tag, target ? undefined : opened.id);
+        }
+        if (tag && bashHistory) {
           prompt = attachPrompt(term, tag, (entry) => completed.push(entry), () => detect(true),
             history.recording, running => { inFlight.current = running; if(!running)guideSession?.ended(); },
             cwd => directories.current?.mark(cwd || undefined));
@@ -560,7 +572,7 @@ export default function LiveTerminal({ target, fontSize, focus, begin, tabId, se
       <div ref={screen} className="live-screen" inert={!!editor} aria-hidden={notice ? true : undefined}
         onMouseDownCapture={e=>{
           pressed.current = null;
-          if (e.button !== 0 || e.detail > 1 || e.shiftKey || (assistant && e.ctrlKey)) return;
+          if (e.button !== 0 || e.detail > 1 || e.shiftKey || (macShortcuts() && e.ctrlKey)) return;
           const file = pathAt(e);
           if (!file) return;
           pressed.current = { x: e.clientX, y: e.clientY, file };
@@ -601,20 +613,20 @@ export default function LiveTerminal({ target, fontSize, focus, begin, tabId, se
         ]}/>}
 
       {notice && <ConnectionStatus key={notice.phase} notice={notice} name={name}
-        attempt={attempt} cancel={() => view.current?.stop()} retry={reconnect} />}
+        attempt={attempt} personal={personal} cancel={() => view.current?.stop()} retry={reconnect} />}
       {search && view.current && <TerminalFind key={tabId + attempt.compatible} term={view.current.term} close={closeSearch} />}
       {!search && !editor && (terminalSupported() || assistant) && history.button(name, (text) => view.current?.fill(text) ?? false,
         () => view.current?.term.focus(), connected && integrated, ()=>books({draft:true}),
-        assistant && connected && target && !integrated && !historyShell ? newBash : undefined)}
+        personal && connected && target && !integrated && !historyShell ? newBash : undefined)}
       {connected && !editor && !search && (note || focus >= 0) && view.current?.output &&
         <OutputNote remember={remember} quote={note ? conclusion : undefined} resume={resume}
-          locateFiles={note && serviceGoal((note.origin?.question ?? "")+" "+(conclusion?.text ?? "")) ?
+          locateFiles={canOpen && note && serviceGoal((note.origin?.question ?? "")+" "+(conclusion?.text ?? "")) ?
             ()=>locateFiles(note.origin?.question) : undefined} term={view.current.term} output={note} settings={settings}
           locate={note ? view.current.output.actionPosition : view.current.output.hintPosition}
           explain={view.current.explainOutput} close={() => ask(undefined)} />}
       {connected && !asking && guide && !history.visible && !search && <ManualGuide session={guide} top={nearTop}/>}
-      {assistant && connected && <LiveAssistant manuals={books} locateFiles={locateFiles}
-        openFile={({path,line,question})=>openFile(target ? {op:"remote",host:target,path} : {op:"path",path}, {line,question})} key={modelGeneration} conclusion={conclusion} open={editor} term={view.current?.term} canSuggest={view.current?.canSuggest} focused={focus >= 0}
+      {assistant && connected && <LiveAssistant manuals={books} locateFiles={canOpen ? locateFiles : undefined}
+        openFile={canOpen ? ({path,line,question})=>openFile(target ? {op:"remote",host:target,path} : {op:"path",path}, {line,question}) : undefined} key={modelGeneration} conclusion={conclusion} open={editor} term={view.current?.term} canSuggest={view.current?.canSuggest} focused={focus >= 0}
         close={() => ask(undefined)} settings={settings}
         context={view.current?.context}
         forgetOrigin={() => {remember(undefined); view.current?.output?.forget();}}
@@ -635,7 +647,7 @@ export default function LiveTerminal({ target, fontSize, focus, begin, tabId, se
         <span role="status" data-ended={done} data-pending={!!notice && !notice.code} title={label}>{label}</span>
         {connected && !asking && canPick && <button className="live-explain" aria-label="打开文件"
           title={!canOpen ? "选择本机脚本或文档 · Ctrl Shift O" :
-            target ? "打开远程文件 · ⌘ O · 也可单击文件名" : "输入路径或选择本机文件 · 也可单击文件名"}
+            target ? "打开远程文件 · " + shortcut + " · 也可单击文件名" : "输入路径或选择本机文件 · 也可单击文件名"}
           onMouseDown={e=>e.preventDefault()} onClick={enterPath}><FolderOpen/><small>打开文件</small></button>}
         {connected && !asking && canOpen &&
           <button className="live-explain" aria-label="定位服务配置" title="定位服务配置 · Nginx / PHP-FPM"
@@ -646,7 +658,7 @@ export default function LiveTerminal({ target, fontSize, focus, begin, tabId, se
           <BookOpenText /><small>解读</small>
         </button>}
         {assistant && connected && <button className="live-ai-toggle" aria-pressed={!!asking}
-          title={diagnosing ? "自动诊断已开启 · 输入中文或 ? 提问 (⌘ I)" : "在空提示符直接输入中文或 ? 提问 (⌘ I)"} onClick={() => ask(asking ? undefined : {})}>
+          title={(diagnosing ? "自动诊断已开启 · " : "") + "在空提示符直接输入中文或 ? 提问 (" + assistantModifier + " I)"} onClick={() => ask(asking ? undefined : {})}>
           <Sparkles />AI <small>{asking ? "Esc 返回" : diagnosing ? "自动诊断" : "? 提问"}</small>
         </button>}
         {connected && <button title="断开当前会话" aria-label="断开当前会话" onClick={() => confirm(true)}><Unplug /></button>}

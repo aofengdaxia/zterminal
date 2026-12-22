@@ -6,9 +6,8 @@ use super::{
 };
 use serde_json::{Value, json};
 use std::{
-    fs::{self, File},
+    fs::File,
     io::{Read, Write},
-    os::unix::fs::OpenOptionsExt,
     path::{Path, PathBuf},
     process::Stdio,
 };
@@ -19,11 +18,7 @@ use zeroize::Zeroizing;
 const IO: &str = "文件读写失败，请检查权限、空间和文件类型。";
 const CSV: &str = "无法解析 CSV。请使用带字段名的 UTF-8 文件，各行列数须一致。";
 fn source(path: &Path) -> Result<File> {
-    let file = fs::OpenOptions::new()
-        .read(true)
-        .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
-        .open(path)
-        .map_err(|_| IO)?;
+    let file = crate::local_fs::read_file(path).map_err(|_| IO)?;
     if !file.metadata().is_ok_and(|m| m.is_file()) {
         return Err(IO.into());
     }
@@ -285,6 +280,7 @@ pub(super) fn tool(name: &str) -> Result<PathBuf> {
     if let Some(path) = std::env::var_os("ZT_DB_FIXTURES") {
         roots.push(PathBuf::from(path).join("dbtools"));
     }
+    #[cfg(unix)]
     for prefix in ["/opt/homebrew", "/usr/local"] {
         for location in [
             "opt/libpq/bin",
@@ -299,14 +295,53 @@ pub(super) fn tool(name: &str) -> Result<PathBuf> {
             roots.push(Path::new(prefix).join(format!("opt/postgresql@{n}/bin")));
         }
     }
+    #[cfg(unix)]
     roots.push("/usr/bin".into());
+    #[cfg(windows)]
+    {
+        // Only the official installation roots. Do not use the Shell PATH,
+        // alternate command extensions, the workspace or the current directory.
+        if let Some(base) = std::env::var_os("ProgramFiles").map(PathBuf::from)
+            && base.is_absolute()
+        {
+            for version in (13..=19).rev() {
+                roots.push(
+                    base.join("PostgreSQL")
+                        .join(version.to_string())
+                        .join("bin"),
+                );
+            }
+            for version in [
+                "9.7", "9.6", "9.5", "9.4", "9.3", "9.2", "9.1", "9.0", "8.4", "8.0", "5.7",
+            ] {
+                roots.push(
+                    base.join("MySQL")
+                        .join(format!("MySQL Server {version}"))
+                        .join("bin"),
+                );
+            }
+        }
+    }
     roots
         .into_iter()
-        .map(|dir| dir.join(name))
+        .map(|dir| {
+            if cfg!(windows) {
+                dir.join(format!("{name}.exe"))
+            } else {
+                dir.join(name)
+            }
+        })
         .find(|path| {
-            use std::os::unix::fs::PermissionsExt;
-            path.metadata()
-                .is_ok_and(|m| m.is_file() && m.permissions().mode() & 0o111 != 0)
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::PermissionsExt;
+                path.metadata()
+                    .is_ok_and(|m| m.is_file() && m.permissions().mode() & 0o111 != 0)
+            }
+            #[cfg(windows)]
+            {
+                crate::local_fs::checked_path(path).is_ok_and(|p| p.is_file())
+            }
         })
         .ok_or_else(|| {
             let package = if name.starts_with("pg_") {
@@ -350,16 +385,37 @@ pub(super) async fn transfer_scope(
         (false, true) => "mysql",
         (false, false) => "mysqldump",
     };
-    let mut cmd = tokio::process::Command::new(tool(bin)?);
+    let program = tool(bin)?;
+    let mut cmd = tokio::process::Command::new(&program);
+    let private = tempfile::tempdir().map_err(|_| IO)?;
     cmd.kill_on_drop(true)
         .env_clear()
-        .env("PATH", "/usr/bin:/bin:/usr/local/bin:/opt/homebrew/bin")
-        .env("LC_ALL", "C");
-    let private = tempfile::tempdir().map_err(|_| IO)?;
-    cmd.env("HOME", private.path());
+        .env("LC_ALL", "C")
+        .current_dir(private.path())
+        .env("HOME", private.path());
+    #[cfg(unix)]
+    cmd.env("PATH", "/usr/bin:/bin:/usr/local/bin:/opt/homebrew/bin");
+    #[cfg(windows)]
+    {
+        let root = std::env::var_os("SystemRoot")
+            .map(PathBuf::from)
+            .filter(|p| p.is_absolute())
+            .ok_or(IO)?;
+        let path = std::env::join_paths([program.parent().ok_or(IO)?, &root.join("System32")])
+            .map_err(|_| IO)?;
+        cmd.creation_flags(0x08000000)
+            .env("PATH", path)
+            .env("SystemRoot", root);
+        for key in ["APPDATA", "LOCALAPPDATA", "USERPROFILE", "TEMP", "TMP"] {
+            cmd.env(key, private.path());
+        }
+    }
     let mut auth = NamedTempFile::new_in(private.path()).map_err(|_| IO)?;
     // The tools run with an isolated HOME and cannot rely on the user's
     // ~/.postgresql/root.crt, ~/.my.cnf or any implicit authentication state.
+    #[cfg(windows)]
+    let ca: Option<PathBuf> = None;
+    #[cfg(unix)]
     let ca = [
         "/etc/ssl/certs/ca-certificates.crt",
         "/etc/ssl/cert.pem",

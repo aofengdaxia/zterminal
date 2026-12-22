@@ -1,21 +1,20 @@
-//! Full-duplex Linux owner connection. Each half has one reader/writer for its
+//! Full-duplex owner connection. Each half has one reader/writer for its
 //! entire lifetime. Dropping either unfinished pump always closes the session.
-use crate::owner::{self, OwnerClient, trusted};
+use crate::{
+    framing::Stream,
+    owner::{self, OwnerClient},
+    service::{Channel, Service},
+};
 use serde::{Serialize, de::DeserializeOwned};
 use std::{io, marker::PhantomData, time::Duration};
-use tokio::{
-    net::{
-        UnixListener, UnixStream,
-        unix::{OwnedReadHalf, OwnedWriteHalf},
-    },
-    task::JoinSet,
-    time::timeout,
-};
+#[cfg(unix)]
+use tokio::net::unix::{OwnedReadHalf, OwnedWriteHalf};
+use tokio::{task::JoinSet, time::timeout};
+#[cfg(windows)]
+type OwnedReadHalf = tokio::io::ReadHalf<Stream>;
+#[cfg(windows)]
+type OwnedWriteHalf = tokio::io::WriteHalf<Stream>;
 use zterminal_protocol::terminal::{Event, Input, Open};
-
-fn name(uid: u32) -> String {
-    format!("\0zterminal-terminal-v1-{uid}")
-}
 
 pub struct Reader<T>(OwnedReadHalf, PhantomData<T>);
 pub struct Writer<T>(OwnedWriteHalf, PhantomData<T>);
@@ -31,33 +30,34 @@ impl<T: Serialize> Writer<T> {
     }
 }
 
-fn split<R, W>(stream: UnixStream) -> (Reader<R>, Writer<W>) {
+fn split<R, W>(stream: Stream) -> (Reader<R>, Writer<W>) {
+    #[cfg(unix)]
     let (reader, writer) = stream.into_split();
+    #[cfg(windows)]
+    let (reader, writer) = tokio::io::split(stream);
     (Reader(reader, PhantomData), Writer(writer, PhantomData))
 }
 
 impl OwnerClient {
     pub async fn terminal(&self, open: &Open) -> io::Result<(Reader<Event>, Writer<Input>)> {
-        let mut stream = UnixStream::connect(name(self.0)).await?;
-        if !trusted(&stream, self.0) {
-            return Err(io::ErrorKind::PermissionDenied.into());
-        }
+        let mut stream = self.0.connect(Channel::Terminal).await?;
         owner::send(&mut stream, open).await?;
         Ok(split(stream))
     }
 }
 
 pub async fn serve<F: Future<Output = ()> + Send + 'static>(
-    uid: u32,
+    service: &Service,
     handle: impl Fn(Open, Reader<Input>, Writer<Event>) -> F + Clone + Send + 'static,
 ) -> io::Result<()> {
-    let owner = owner::separate_uid(uid)?;
-    let listener = UnixListener::bind(name(rustix::process::geteuid().as_raw()))?;
+    let listener = service.bind(Channel::Terminal)?;
     let mut sessions = JoinSet::new();
     loop {
-        let (mut stream, _) = listener.accept().await?;
+        let Some((mut stream, _)) = listener.accept().await? else {
+            continue;
+        };
         while sessions.try_join_next().is_some() {}
-        if !trusted(&stream, owner) || sessions.len() >= 16 {
+        if sessions.len() >= 16 {
             continue;
         }
         let start = handle.clone();
@@ -76,12 +76,12 @@ pub async fn serve<F: Future<Output = ()> + Send + 'static>(
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, unix))]
 mod tests {
     use super::*;
     #[tokio::test]
     async fn simultaneous_binary_traffic_and_close() {
-        let (a, b) = UnixStream::pair().unwrap();
+        let (a, b) = Stream::pair().unwrap();
         let (mut events, mut input) = split::<Event, Input>(a);
         let (mut keys, mut output) = split::<Input, Event>(b);
         let bytes = vec![255; zterminal_protocol::terminal::CHUNK];

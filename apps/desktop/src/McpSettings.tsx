@@ -3,6 +3,7 @@ import { Check, CircleAlert, Plug, RefreshCw, Unplug } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
 import { CopyBlock, FileTools } from "./ExecutorSettings";
 import type { Toolset } from "./executorConfig";
+import { RunbookBuilder } from "./RunbookBuilder";
 import { localShell } from "./owner";
 import "./mcpSettings.css";
 
@@ -13,7 +14,7 @@ const captions = {
   changed: "配置正在使用或已变化，请重新检测", failed: "写入未确认，请重新检测",
 };
 type Client = { id: string; name: string; state: keyof typeof captions };
-type Report = { clients: Client[]; uid: number; installed: boolean; json: string; toml: string; vscode: string };
+type Report = { clients: Client[]; uid: number | string; installed: boolean; json: string; toml: string; vscode: string };
 type Action = "scan" | "install" | "remove";
 const ready = (c: Client) => c.state === "available" || c.state === "removed";
 const registered = (c: Client) => c.state === "registered" || c.state === "added";
@@ -32,7 +33,10 @@ function send(action: Action, clients: string[], code: string, files: Toolset) {
 }
 
 export default function McpSettings() {
-  const [paired, setPaired] = useState(false);
+  const [mode, connect] = useState<"public" | "managed" | "paired">("public");
+  const [uid, setUid] = useState("");
+  const managed = mode === "managed";
+  const paired = mode === "paired";
   const [input, setInput] = useState("");
   const [tools, setTools] = useState<Toolset>("none");
   const [report, setReport] = useState<Report>();
@@ -44,9 +48,13 @@ export default function McpSettings() {
   const [notice, setNotice] = useState("");
   const [format, setFormat] = useState<"toml" | "json" | "vscode">("json");
   const selectAll = useRef<HTMLInputElement>(null);
-  const code = paired ? input.trim() : "";
-  const files = paired ? tools : "none";
-  const valid = !paired || /^\d{1,10}:\d{1,10}:[A-Za-z0-9][\w.-]{0,47}$/.test(code);
+  const windows = localShell() === "PowerShell";
+  const identity = windows ? "SID" : "UID";
+  const code = managed ? (windows ? "windows:" : "linux:") + uid : paired ? input.trim() : "";
+  const files = paired || managed ? tools : "none";
+  const valid = managed ? (windows ? /^S-1-(?:5-21|12-1)(?:-\d{1,10}){4}$/.test(uid) : /^[1-9]\d{0,9}$/.test(uid) && Number(uid) < 4294967295) : !paired || (windows ?
+    /^(?:S-1-(?:5-21|12-1)(?:-\d{1,10}){4}:){2}[A-Za-z0-9][\w.-]{0,47}$/.test(code) :
+    /^\d{1,10}:\d{1,10}:[A-Za-z0-9][\w.-]{0,47}$/.test(code));
   const visible = report?.clients.filter(c => c.state !== "missing") ?? [];
   const available = visible.filter(ready);
   const missing = report?.clients.filter(c => c.state === "missing") ?? [];
@@ -54,7 +62,7 @@ export default function McpSettings() {
   useEffect(() => {
     let current = true;
     setReport(undefined); setNotice(""); setSelected([]);
-    setError(!valid && code ? errors.invalid_mcp_request : "");
+    setError(!valid && code && !code.endsWith(":") ? managed ? "请填写有效的服务 " + identity + "。" : errors.invalid_mcp_request : "");
     setScanning(valid);
     if (valid) {
       void send("scan", [], code, files).then(result => {
@@ -66,7 +74,7 @@ export default function McpSettings() {
       }).finally(() => { if (current) setScanning(false); });
     }
     return () => { current = false; };
-  }, [code, files, revision, valid]);
+  }, [code, files, revision, valid, managed]);
 
   useEffect(() => {
     if (selectAll.current) selectAll.current.indeterminate = selected.length > 0 && selected.length < available.length;
@@ -86,6 +94,7 @@ export default function McpSettings() {
       setNotice(summary + (skipped ? `，跳过 ${skipped} 项，请查看列表` : "") + (changed ? "。请重启相应客户端或重新加载 MCP。" : "。"));
     } catch (e) {
       if (e === "cancelled") setNotice("已取消，未修改配置。");
+      else if (managed && e==="mcp_pair_unavailable") setError("未能读取受管服务，请核对服务 " + identity + " 和运行账号。尚未写入。");
       else setError(errors[String(e)] ?? "无法完成操作，请重新检测配置。");
     } finally { setPending(false); }
   }
@@ -95,19 +104,28 @@ export default function McpSettings() {
       <div className="exec-row">
         <h3><Plug/>连接 AI 客户端</h3>
         <div className="exec-choices" role="group" aria-label="MCP 连接方式">
-          <button disabled={pending} aria-pressed={!paired} onClick={()=>setPaired(false)}>本机服务</button>
-          <button disabled={pending} aria-pressed={paired} onClick={()=>setPaired(true)}>已配对执行机</button>
+          <button disabled={pending} aria-pressed={mode==="public"} onClick={()=>connect("public")}>本机服务</button>
+          {localShell()!=="zsh" && <button disabled={pending} aria-pressed={managed} onClick={()=>connect("managed")}>本机受管</button>}
+          <button disabled={pending} aria-pressed={paired} onClick={()=>connect("paired")}>已配对执行机</button>
         </div>
       </div>
-      {paired ? <>
-        <p>从「执行机与助手」复制接入码，在运行 IDE 的独立助手账号下注册。写入前会验证执行机，访问范围由执行机授权决定。</p>
+      {managed ? <>
+        <p>在独立的助手账号下注册。填写运行本机认证服务的账号 {identity}。权限由维护者在受管主机中授予。</p>
         <div className="exec-row mcp-pair">
-          <label>MCP 接入码<input value={input} placeholder="例如 501:502:deploy" spellCheck={false} autoComplete="off"
-            maxLength={72} disabled={pending} onChange={e=>setInput(e.target.value)}/></label>
+          <label>服务 {identity}<input value={uid} inputMode={windows?"text":"numeric"} maxLength={windows?68:10} placeholder={windows?"例如 S-1-5-21-…":"例如 12001"} autoComplete="off"
+            disabled={pending} onChange={e=>setUid(e.target.value.trim())}/></label>
           <FileTools value={tools} change={setTools} disabled={pending}/>
         </div>
-      </> : <p>添加本机 MCP 工具入口。查询后台状态需要运行 zterminald。要让助手操作远程主机，请选择「已配对执行机」。</p>}
+      </> : paired ? <>
+        <p>从「执行机与助手」复制接入码，在运行 IDE 的独立助手账号下注册。写入前会验证执行机，访问范围由执行机授权决定。</p>
+        <div className="exec-row mcp-pair">
+          <label>MCP 接入码<input value={input} placeholder={windows?"粘贴包含两个 SID 的接入码":"例如 501:502:deploy"} spellCheck={false} autoComplete="off"
+            maxLength={windows ? 180 : 72} disabled={pending} onChange={e=>setInput(e.target.value)}/></label>
+          <FileTools value={tools} change={setTools} disabled={pending}/>
+        </div>
+      </> : <p>添加本机 MCP 工具入口。查询后台状态需要运行 zterminald。要让助手操作远程主机，请选择{localShell()!=="zsh" && "「本机受管」或"}「已配对执行机」。</p>}
     </section>
+    {valid && !!code && report?.installed && <RunbookBuilder key={code} code={code} files={files} disabled={pending || scanning}/>}
     {valid && <section className="exec-card">
       <div className="exec-row">
         <h3>本机客户端{report && <span className="mcp-count">{visible.length}</span>}</h3>
@@ -116,7 +134,7 @@ export default function McpSettings() {
       {scanning && <p role="status">正在检测已安装的客户端…</p>}
       {report && <>
         {!report.installed && <p className="exec-warning">未找到可信的 zterminal-mcp。
-          {localShell()==="zsh" ? "请将 zterminal.app 移到「应用程序」文件夹后重新打开。" : "请将同版 zterminal-mcp 安装到 /usr/local/bin 或 /opt/zterminal/bin。"}
+          {windows ? "请用同一安装包中的 zterminal-mcp.exe，检查程序目录写入权限。" : localShell()==="zsh" ? "请将 zterminal.app 移到「应用程序」文件夹后重新打开。" : "请将同版 zterminal-mcp 安装到 /usr/local/bin 或 /opt/zterminal/bin。"}
         </p>}
         {visible.length === 0 ? <p>没有检测到已支持的客户端。请先启动一次 IDE 后重新检测，或在下方复制配置。</p> :
           <div className="mcp-list">
@@ -140,7 +158,7 @@ export default function McpSettings() {
             <Plug/>一键注册{selected.length ? `（${selected.length}）` : ""}
           </button>
         </div>}
-        <p className="mcp-scope">仅修改当前账号（UID {report.uid}）的用户配置，保留其他 MCP 和同名冲突项。不会写入 SSH 密码、私钥或模型密钥。</p>
+        <p className="mcp-scope">仅修改当前账号（{windows ? "SID" : "UID"} {report.uid}）的用户配置，保留其他 MCP 和同名冲突项。不会写入 SSH 密码、私钥或模型密钥。</p>
       </>}
       {pending && <p role="status">请在系统窗口确认，等待操作完成…</p>}
       {notice && <p role="status" className="exec-live">{notice}</p>}
@@ -148,6 +166,8 @@ export default function McpSettings() {
     {error && <p role="alert">{error}</p>}
     {valid && report && <details className="exec-card mcp-more">
       <summary>其他客户端与手动配置</summary>
+      {localShell()==="Bash" && <p>解压版手动配置时，将 command 改为助手账号可访问的 zterminal-mcp 绝对路径。一键注册会使用经校验的本机程序。</p>}
+      {windows && <p>手动配置时将 command 替换为已安装 zterminal-mcp.exe 的绝对路径。一键注册会自动写入安装路径。</p>}
       {missing.length>0 && <p>未检测到 {missing.map(c=>c.name).join("、")}。</p>}
       <p>使用自定义配置目录或其他兼容客户端时，请将下面的 zterminal 条目合并到相应配置。切换接入方式前，请在原模式移除旧条目。</p>
       <div className="exec-choices" role="group" aria-label="配置格式">

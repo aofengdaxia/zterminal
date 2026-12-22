@@ -33,10 +33,10 @@ VIAddVersionKey "ProductVersion" "${VERSION}.${BUILD}"
 !define MUI_UNICON "${APP_ICON}"
 !define MUI_ABORTWARNING
 !define MUI_WELCOMEPAGE_TITLE "安装 zterminal"
-!define MUI_WELCOMEPAGE_TEXT "Windows x64 · Build ${BUILD}$\r$\n$\r$\n此版本提供本机 PowerShell 终端和本地脚本、配置文件及文档编辑功能。$\r$\n$\r$\n程序将安装在当前用户目录，并添加到开始菜单。更新前请先退出已运行的 zterminal。"
+!define MUI_WELCOMEPAGE_TEXT "Windows x64 · Build ${BUILD}$\r$\n$\r$\n包含 PowerShell、SSH、文件传送、数据库、终端 AI 和无头工具。安装不会自动启动认证服务或授权助手。$\r$\n$\r$\n程序将安装在当前用户目录，并添加到开始菜单。更新前请退出桌面、MCP、代理和后台进程。"
 !insertmacro MUI_PAGE_WELCOME
 !insertmacro MUI_PAGE_INSTFILES
-!define MUI_FINISHPAGE_RUN "$INSTDIR\zterminal.exe"
+!define MUI_FINISHPAGE_RUN "$INSTDIR\zterminal-desktop.exe"
 !define MUI_FINISHPAGE_RUN_TEXT "打开 zterminal"
 !define MUI_FINISHPAGE_SHOWREADME "$INSTDIR\README.txt"
 !define MUI_FINISHPAGE_SHOWREADME_NOTCHECKED
@@ -88,7 +88,11 @@ FunctionEnd
 Section "zterminal"
   SetOutPath "$INSTDIR"
   SetOverwrite on
+  File "${PAYLOAD}\zterminal-desktop.exe"
   File "${PAYLOAD}\zterminal.exe"
+  File "${PAYLOAD}\zterminal-bridge.exe"
+  File "${PAYLOAD}\zterminal-mcp.exe"
+  File "${PAYLOAD}\zterminald.exe"
   File "${PAYLOAD}\WebView2Loader.dll"
   File "${PAYLOAD}\LICENSE.txt"
   File "${PAYLOAD}\THIRD_PARTY_NOTICES.txt"
@@ -97,11 +101,11 @@ Section "zterminal"
   File "${PAYLOAD}\README.txt"
   WriteUninstaller "$INSTDIR\uninstall.exe"
   CreateDirectory "$SMPROGRAMS\zterminal"
-  CreateShortcut "$SMPROGRAMS\zterminal\zterminal.lnk" "$INSTDIR\zterminal.exe"
+  CreateShortcut "$SMPROGRAMS\zterminal\zterminal.lnk" "$INSTDIR\zterminal-desktop.exe"
   WriteRegStr HKCU "${UNINSTALL_KEY}" "DisplayName" "zterminal"
   WriteRegStr HKCU "${UNINSTALL_KEY}" "DisplayVersion" "${VERSION}.${BUILD}"
   WriteRegStr HKCU "${UNINSTALL_KEY}" "Publisher" "zterminal"
-  WriteRegStr HKCU "${UNINSTALL_KEY}" "DisplayIcon" '"$INSTDIR\zterminal.exe",0'
+  WriteRegStr HKCU "${UNINSTALL_KEY}" "DisplayIcon" '"$INSTDIR\zterminal-desktop.exe",0'
   WriteRegStr HKCU "${UNINSTALL_KEY}" "InstallLocation" "$INSTDIR"
   WriteRegStr HKCU "${UNINSTALL_KEY}" "UninstallString" '"$INSTDIR\uninstall.exe"'
   WriteRegStr HKCU "${UNINSTALL_KEY}" "QuietUninstallString" '"$INSTDIR\uninstall.exe" /S'
@@ -120,7 +124,11 @@ Section "Uninstall"
     Quit
   ${EndIf}
   ClearErrors
+  Delete "$INSTDIR\zterminal-desktop.exe"
   Delete "$INSTDIR\zterminal.exe"
+  Delete "$INSTDIR\zterminal-bridge.exe"
+  Delete "$INSTDIR\zterminal-mcp.exe"
+  Delete "$INSTDIR\zterminald.exe"
   Delete "$INSTDIR\WebView2Loader.dll"
   IfErrors 0 +4
     MessageBox MB_OK|MB_ICONSTOP "请先退出 zterminal，再重新卸载。" /SD IDOK

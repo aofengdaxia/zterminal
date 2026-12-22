@@ -1,3 +1,4 @@
+import { macShortcuts } from "./owner";
 import { useEffect, useRef } from "react";
 import {
   ArrowLeftRight,
@@ -64,7 +65,11 @@ function BatchPanel({ actions }: { actions: FileOperations }) {
         </strong>
         <small>{formatSize(totalSize(chosen))}</small>
         <span className="fm-batch-brief">
-          {review ? "逐个校验，遇到同名文件保留原件" : queueSummary(items)}
+          {review
+            ? items.some((i) => i.directory)
+              ? "保留空文件夹，不合并已有目录"
+              : "逐个校验，遇到同名文件保留原件"
+            : queueSummary(items)}
         </span>
         <div className="fm-batch-controls">
           {review && (
@@ -119,6 +124,7 @@ function BatchPanel({ actions }: { actions: FileOperations }) {
                 <input
                   type="checkbox"
                   checked={item.state === "waiting"}
+                  disabled={item.directory}
                   aria-label={"本次传送 " + item.name}
                   onChange={(e) => actions.includeItem(item, e.target.checked)}
                 />
@@ -126,13 +132,13 @@ function BatchPanel({ actions }: { actions: FileOperations }) {
                 <StatusIcon className={item.state === "running" ? "fm-spin" : ""} />
               )}
               <span title={item.name}>{item.name}</span>
-              <small>{formatSize(item.bytes)}</small>
+              <small>{item.directory ? "文件夹" : formatSize(item.bytes)}</small>
               {item.detail && (
                 <span className="fm-batch-note" title={item.detail}>
                   {item.detail}
                 </span>
               )}
-              {!review && <strong title={item.detail}>{labels[item.state]}</strong>}
+              {!review && <strong title={item.detail}>{item.directory && item.state === "completed" ? "已创建" : labels[item.state]}</strong>}
               {item.state === "conflict" && item.task && phase === "done" && (
                 <button
                   title={"另存版本 · " + item.name}
@@ -188,7 +194,7 @@ export function FileTransfers({
       ? "核对传输方向和目标目录，可取消勾选不需要的文件"
       : queue?.phase === "done"
         ? completionHint(queue.items)
-        : "⌘ 点选多个文件 · Shift 连选 · 拖动文件可传送";
+        : (macShortcuts() ? "⌘" : "Ctrl") + " 点选多个文件 · Shift 连选 · 拖动文件可传送";
   const status =
     error ||
     (busy && stopping) ||

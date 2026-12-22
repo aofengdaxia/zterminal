@@ -23,7 +23,7 @@ import {
   siOpenrouter,
   siQwen,
 } from "simple-icons";
-import { macHostsSupported } from "../owner";
+import { localTerminalSupported } from "../owner";
 import { configFor, modelError, modelRequest } from "../liveModel";
 import { ModelPicker } from "./ModelPicker";
 import { testModel } from "./modelDiscovery";
@@ -70,7 +70,7 @@ export function ModelPreferences({
   settings?: ModelSettings;
   change: (next: ModelSettings) => void;
 }) {
-  const live = macHostsSupported();
+  const live = localTerminalSupported();
   const [loading, load] = useState(live);
   const [legacy, markLegacy] = useState(false);
   const [diagnostics, setDiagnostics] = useState(false);

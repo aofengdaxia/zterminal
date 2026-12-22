@@ -1,11 +1,13 @@
 use serde::{Serialize, de::DeserializeOwned};
 use std::io;
-use tokio::{
-    io::{AsyncReadExt, AsyncWriteExt},
-    net::UnixStream,
-};
+use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
+#[cfg(windows)]
+pub(crate) use crate::pipe::Stream;
+#[cfg(unix)]
+pub(crate) use tokio::net::UnixStream as Stream;
 const LIMIT: usize = 64 * 1024;
+#[cfg(unix)]
 pub(crate) fn separate_uid(uid: u32) -> io::Result<u32> {
     let me = rustix::process::geteuid().as_raw();
     if me == 0 || uid == 0 || me == uid || uid == u32::MAX {
@@ -14,7 +16,8 @@ pub(crate) fn separate_uid(uid: u32) -> io::Result<u32> {
     Ok(uid)
 }
 
-pub(crate) fn trusted(stream: &UnixStream, expected: u32) -> bool {
+#[cfg(unix)]
+pub(crate) fn trusted(stream: &Stream, expected: u32) -> bool {
     stream.peer_cred().is_ok_and(|peer| peer.uid() == expected)
 }
 

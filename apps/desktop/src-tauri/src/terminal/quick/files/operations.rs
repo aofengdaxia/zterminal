@@ -5,12 +5,9 @@ use super::{
     validate,
 };
 use serde::Deserialize;
-use std::{
-    fs,
-    io::Read,
-    os::unix::fs::{OpenOptionsExt, PermissionsExt},
-    path::PathBuf,
-};
+#[cfg(unix)]
+use std::os::unix::fs::PermissionsExt;
+use std::{fs, io::Read, path::PathBuf};
 use zterminal_protocol::owner::{DirectoryEntry, EntryKind};
 
 #[derive(Deserialize)]
@@ -67,14 +64,16 @@ pub struct Preview {
 impl Preview {
     fn new(name: &str, size: u64) -> Result<Self> {
         let safe = preview_name(name, size)?;
-        let directory = tempfile::Builder::new()
-            .permissions(fs::Permissions::from_mode(0o700))
-            .tempdir()
-            .map_err(|_| IO)?;
+        let mut builder = tempfile::Builder::new();
+        builder.prefix("zt-preview-");
+        #[cfg(unix)]
+        builder.permissions(fs::Permissions::from_mode(0o700));
+        let directory = builder.tempdir().map_err(|_| IO)?;
         let path = directory.path().join(safe);
         Ok(Self { directory, path })
     }
     fn finish(self) -> Result<Self> {
+        #[cfg(unix)]
         fs::set_permissions(&self.path, fs::Permissions::from_mode(0o400)).map_err(|_| IO)?;
         Ok(self)
     }
@@ -83,11 +82,7 @@ impl Preview {
         let path = item.file()?;
         let name = path.file_name().and_then(|s| s.to_str()).ok_or(UNSAFE)?;
         let preview = Self::new(name, item.size())?;
-        let source = fs::OpenOptions::new()
-            .read(true)
-            .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
-            .open(path)
-            .map_err(|_| IO)?;
+        let source = crate::local_fs::read_file(path).map_err(|_| IO)?;
         if !source.metadata().map_err(|_| IO)?.is_file() {
             return Err(UNSAFE);
         }

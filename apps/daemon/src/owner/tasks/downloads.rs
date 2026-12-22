@@ -16,6 +16,7 @@ use zterminal_protocol::{
 
 struct Staged {
     grant_id: String,
+    verified: bool,
     expires: Instant,
     spool: Arc<Mutex<Spool>>,
     lifetime: watch::Sender<()>,
@@ -28,7 +29,23 @@ impl Cache {
     pub fn available(&self, id: &str) -> bool {
         self.0
             .get(id)
-            .is_some_and(|entry| entry.expires > Instant::now())
+            .is_some_and(|entry| entry.verified && entry.expires > Instant::now())
+    }
+
+    // The caller has already committed a resume with the same grant and
+    // original task ID. Never take a completed file out of the fetch queue.
+    pub fn partial(&mut self, id: &str, grant: &Grant) -> Option<Spool> {
+        let entry = self.0.get(id)?;
+        if entry.verified || entry.grant_id != grant.id || entry.expires <= Instant::now() {
+            return None;
+        }
+        Arc::try_unwrap(self.0.remove(id)?.spool)
+            .ok()
+            .map(Mutex::into_inner)
+    }
+
+    pub fn discard(&mut self, id: &str) {
+        self.0.remove(id);
     }
 
     pub fn prune(&mut self, ledger: &Ledger, now: u64) {
@@ -54,6 +71,7 @@ pub(super) fn cache(
         id.clone(),
         Staged {
             grant_id: grant.id.clone(),
+            verified: !body.sha256.is_empty(),
             expires,
             spool: Arc::new(Mutex::new(body)),
             lifetime,
@@ -65,7 +83,11 @@ pub(super) fn cache(
             _=closed.changed()=>{},
             _=sleep_until(expires)=>{
                 if let Some(manager)=weak.upgrade(){
-                    manager.lock().await.active.downloads.0.remove(&id);
+                    let mut manager=manager.lock().await;
+                    let cache=&mut manager.active.downloads.0;
+                    if cache.get(&id).is_some_and(|d| d.expires==expires) {
+                        cache.remove(&id);
+                    }
                 }
             }
         }
@@ -92,7 +114,7 @@ pub(super) async fn fetch(
             .downloads
             .0
             .get(id)
-            .filter(|d| d.grant_id == grant.id && d.expires > Instant::now())
+            .filter(|d| d.verified && d.grant_id == grant.id && d.expires > Instant::now())
             .ok_or("download_unavailable")?;
         let file = staged.spool.clone().try_lock_owned().map_err(|_| "busy")?;
         ledger

@@ -175,7 +175,6 @@ impl Session {
     }
     fn check(&self, w: &WebviewWindow) -> Result<()> {
         crate::packaged(w)?;
-        #[cfg(target_os = "macos")]
         if let Some(ref ssh) = self.endpoint.tunnel {
             crate::terminal::quick::bridge::database_target_current(
                 w,
@@ -200,7 +199,6 @@ impl Session {
         report: &(impl Fn(connection::Stage) + Sync),
     ) -> Result<(Self, tables::Catalog, Option<String>)> {
         record.saved.profile.validate()?;
-        #[allow(unused_mut)]
         let mut session = Self {
             result: Mutex::default(),
             endpoint: record.saved.profile.clone(),
@@ -211,7 +209,6 @@ impl Session {
             stop: Mutex::default(),
             busy: tokio::sync::Mutex::new(()),
         };
-        #[cfg(target_os = "macos")]
         if let Some(ssh) = &session.endpoint.tunnel {
             report(connection::Stage::Tunnel);
             let (port, task) = crate::terminal::quick::bridge::database_tunnel(
@@ -485,7 +482,7 @@ pub async fn database_request(
     let load = || {
         let base = window
             .path()
-            .app_data_dir()
+            .app_local_data_dir()
             .map_err(|_| "无法访问连接目录。")?;
         Store::load(&base.join("database"))
     };

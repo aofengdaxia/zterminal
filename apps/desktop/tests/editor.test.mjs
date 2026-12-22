@@ -277,3 +277,24 @@ test("plain SSH reads visible prompt context and never substitutes another row's
   tracker.dispose();
   assert.equal(handlers.size, 0);
 });
+
+test("shell paths keep an expanded or escaped filename together even beside a shorter script", () => {
+  for (const [printed, path] of [
+    ["./deploy prod.sh", "deploy prod.sh"],
+    ["./测试 站点/发布 脚本.sh", "测试 站点/发布 脚本.sh"],
+    ["/tmp/部署 生产.sh", "/tmp/部署 生产.sh"],
+    [String.raw`./deploy\ prod.sh`, "deploy prod.sh"],
+    [String.raw`build\ dir/deploy\ qa.sh`, "build dir/deploy qa.sh"],
+    ["~/test 2/应用.sh", "~/test 2/应用.sh"],
+  ]) {
+    assert.deepEqual(documentPaths("  " + printed + ":21  ", true), [{path,index:2,text:printed+":21",line:21}]);
+  }
+  assert.deepEqual(documentPaths("../deploy prod.sh", true), []);
+  assert.deepEqual(documentPaths("./qa prod.sh  ./prod.sh", true).map(p=>p.path), ["qa prod.sh","prod.sh"]);
+  const lines = ["./deploy", " prod.sh"].map((text,i)=>({isWrapped:i===1,getCell:x=>({
+    getWidth:()=>1,isInvisible:()=>false,getChars:()=>text[x],
+  })}));
+  const term={cols:8,buffer:{active:{type:"normal",getLine:i=>lines[i]}},modes:{mouseTrackingMode:"none"}};
+  assert.deepEqual(documentLinks(term,2),[{path:"deploy prod.sh",text:"./deploy prod.sh",line:1,
+    range:{start:{x:1,y:1},end:{x:8,y:2}}}]);
+});

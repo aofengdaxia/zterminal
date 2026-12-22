@@ -35,18 +35,39 @@ export function documentPaths(text: string, includeNames = false) {
   // and never interpret wildcards in a path entered by the user.
   if (includeNames) text = text.replace(/(\.sh)\*(?=$|\s)/gi, "$1 ");
   const pattern =
-    /(?:^|[\s(\x60=，：（])("[^"\r\n]+"|'[^'\r\n]+'|(?:~\/)?[\/\p{L}\p{N}_.@+-]+)(:[1-9]\d{0,5}(?::\d+)?)?(?=$|[\s)\x60,;:，。；）])/gu;
-  return [...text.matchAll(pattern)].flatMap((match) => {
-    const token = match[1] + (match[2] ?? "");
-    const absolute = documentAddress(token);
+    /(?:^|[\s(\x60=，：（])("[^"\r\n]+"|'[^'\r\n]+'|(?:~\/)?(?:[\/\p{L}\p{N}_.@+-]|\\ )+)(:[1-9]\d{0,5}(?::\d+)?)?(?=$|[\s)\x60,;:，。；）])/gu;
+  // A printed wildcard expansion can be a single path split by spaces.
+  // Never offer its final component as a separate link. Quoted and escaped
+  // names keep their original cell ranges even when decoded for opening.
+  let start: number | undefined;
+  let previousEnd = 0;
+  const links: (DocumentAddress & { index: number; text: string })[] = [];
+  for (const match of text.matchAll(pattern)) {
+    const number = match[2] ?? "";
+    const suffix = match[1];
+    const end = match.index! + match[0].length;
+    const offset = end - suffix.length - number.length;
+    const quoted = /^["']/.test(suffix);
+    const rooted = /^(?:\.{1,2}\/|~?\/)/.test(suffix);
+    if (quoted || rooted || !/^ +$/.test(text.slice(previousEnd,offset))) start = undefined;
+    previousEnd = end;
+    const index = start ?? offset;
+    const token = text.slice(index, end);
+    const name = quoted ? suffix : text.slice(index, end - number.length).replace(/\\ /g, " ");
+    const absolute = documentAddress(name + number);
     const relative =
-      includeNames && !absolute && !match[1].startsWith("/")
-        ? documentAddress("/" + match[1].replace(/^(["'])(.*)\1$/u, "$2").replace(/^\.\//, "") + (match[2] ?? ""))
+      includeNames && !absolute && !name.startsWith("/")
+        ? documentAddress("/" + name.replace(/^(["'])(.*)\1$/u, "$2").replace(/^\.\//, "") + number)
         : undefined;
-    if (!absolute && !relative) return [];
-    const address = absolute ?? { path: relative!.path.slice(1), line: relative!.line };
-    return [{ ...address, index: match.index! + match[0].length - token.length, text: token }];
-  });
+    if (absolute || relative) {
+      const address = absolute ?? { path: relative!.path.slice(1), line: relative!.line };
+      links.push({ ...address, index, text: token });
+      start = undefined;
+    } else if (includeNames && !quoted && (rooted || suffix.includes("/") || suffix.includes("\\ "))) {
+      start = index;
+    }
+  }
+  return links;
 }
 
 export function documentIntent(question: string) {

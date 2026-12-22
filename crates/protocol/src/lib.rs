@@ -4,6 +4,7 @@ use serde::{Deserialize, Serialize};
 pub mod audit;
 pub mod executor;
 pub mod owner;
+pub mod runbook;
 pub mod tasks;
 pub mod terminal;
 

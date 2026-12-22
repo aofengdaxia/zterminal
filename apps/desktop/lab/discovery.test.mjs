@@ -61,7 +61,7 @@ async function visit(page, origin = "http://zt.invalid", mac = false) {
   await page.goto(origin + "/");
 }
 
-test("packaged desktop starts one local terminal, plus creates a second and keeps sample data separate", async (t) => {
+test("packaged desktop starts one local terminal, plus creates a second and connects Windows to real SSH and database bridges", async (t) => {
   const page = await createPage(t);
   // Chromium can serve the Windows packaged origin. Substitute only the native IPC calls.
   await page.addInitScript(() => {
@@ -71,6 +71,8 @@ test("packaged desktop starts one local terminal, plus creates a second and keep
     window.closedSessions = [];
     const waiting = new Map();
     window.__TAURI_INTERNALS__ = { invoke: async (cmd, args) => {
+      if (cmd === "mac_hosts" && args.request.op === "list") return { kind:"hosts", hosts:[] };
+      if (cmd === "database_request" && args.request.op === "list") { window.realDb=true; return []; }
       if (cmd === "open_terminal") return { id: window.opened.push(args.target), tag: null };
       if (cmd === "terminal_read") {
         if (waiting.has(args.id)) return new Promise(() => {});
@@ -101,9 +103,37 @@ test("packaged desktop starts one local terminal, plus creates a second and keep
   await page.waitForFunction(() => window.closedSessions.length === 1);
   assert.deepEqual(await page.evaluate(() => window.closedSessions), [2]);
   await plus();
-  await page.getByText(/当前 Windows 版本/).waitFor();
+  await page.getByText("还没有保存的 SSH 主机").waitFor();
+  await page.getByRole("button", { name: "新建 SSH 主机" }).click();
+  const address = page.getByLabel("服务器地址");
+  const paste = value => address.evaluate((element, text) => {
+    const data = new DataTransfer();
+    data.setData("text/plain", text);
+    element.dispatchEvent(new ClipboardEvent("paste", {clipboardData:data, bubbles:true, cancelable:true}));
+  }, value);
+  await paste("ssh://user@[2001:db8::7]:2201");
+  assert.equal(await address.inputValue(),"2001:db8::7");
+  assert.equal(await page.getByLabel("端口",{exact:true}).inputValue(),"2201");
+  assert.equal(await page.getByLabel("用户名",{exact:true}).inputValue(),"user");
+  await paste("ssh://user:example@test.invalid");
+  await page.getByText(/无法识别 SSH 地址/).waitFor();
+  assert.equal(await address.inputValue(),"2001:db8::7");
+  await paste("review@host.invalid:23");
+  await page.getByRole("button",{name:"保留原值"}).click();
+  assert.equal(await address.inputValue(),"2001:db8::7");
+  await paste("review@host.invalid:23");
+  assert.ok(await page.getByRole("button",{name:"仅保存"}).isDisabled());
+  await page.getByRole("button",{name:"使用新地址"}).click();
+  assert.equal(await address.inputValue(),"host.invalid");
+  assert.equal(await page.getByLabel("用户名",{exact:true}).inputValue(),"review");
+  assert.equal(await page.getByLabel("端口",{exact:true}).inputValue(),"23");
+  await page.getByLabel("登录方式").selectOption("certificate");
+  await page.getByText(/依次选择 SSH 私钥/).waitFor();
+  await page.getByRole("button", { name: "主机列表" }).click();
   await page.getByRole("button", { name: "数据库管理" }).click();
-  await page.locator(".tab.active").getByText("数据库管理 · 示例库").waitFor();
+  await page.locator(".demo-sign").getByText("真实数据库").waitFor();
+  await page.waitForFunction(() => window.realDb);
+  await page.getByText("直接连接", { exact:true }).first().waitFor({state:"attached"});
   assert.deepEqual(await page.evaluate(() => window.opened), [null, null]);
 });
 
@@ -421,6 +451,7 @@ test("owner permissions use a native review, preserve UID and scope, and discard
     const file = { bytes: 1027, sha256: "ab".repeat(32) };
     const requests = [];
     const grants = [];
+    const reviews = [];
     let locked = false;
     let error = "cancelled";
     let reviewed = 0;
@@ -438,12 +469,18 @@ test("owner permissions use a native review, preserve UID and scope, and discard
       assert.equal(args.hostId, host.id);
       if (cmd === "read_access") {
         if (locked) return { reject: "credential_locked" };
-        return { host, grants, accounts: { 12003: "assistant" } };
+        return { host, grants, reviews, accounts: { 12003: "assistant" } };
       }
       assert.equal(cmd, "confirm_access");
       const request = args.request;
       requests.push(request);
       if (error) return { reject: error };
+      if (request.op === "decide") {
+        assert.equal(request.id, reviews[0].id);
+        assert.equal(request.plan_id, reviews[0].plan_id);
+        reviews.shift();
+        return {kind:"decided"};
+      }
       if (request.op === "revoke") {
         const index = grants.findIndex((g) => g.id === request.grant_id);
         assert.notEqual(index, -1);
@@ -497,6 +534,23 @@ test("owner permissions use a native review, preserve UID and scope, and discard
     assert.deepEqual(requests.at(-1), { op: "revoke", grant_id: "grant-read-config" });
     assert.equal(grants.length, 0);
 
+    await button("新建授权").click();
+    await dialog.getByLabel("助手账号").selectOption("12003");
+    await scope.fill("guarded");
+    await dialog.getByLabel("执行方式").selectOption("review");
+    await dialog.getByLabel("检查脚本").fill("/usr/local/bin/check");
+    reviews.push({id:"review-a", uid:12003, plan_id:"a".repeat(64),
+      expires_at:Math.floor(Date.now()/1000)+300, book:{run_id:"weekly",version:1,steps:[{action:"run_check",scope:"guarded"}]}});
+    await submit.click();
+    await dialog.getByText("待审批 · weekly").waitFor();
+    assert.equal(requests.at(-1).review_required,true);
+    assert.equal(requests.at(-1).op,"grant");
+    await button("核对并批准").click();
+    await dialog.getByText(/已批准本次计划/).waitFor();
+    assert.deepEqual(requests.at(-1),{op:"decide",id:"review-a",plan_id:"a".repeat(64),approve:true});
+    assert.equal(reviews.length,0);
+    await button("撤销").click();
+    await dialog.getByText(/已撤销授权/).waitFor();
     await button("新建授权").click();
     await dialog.getByLabel("助手账号").selectOption("manual");
     await dialog.getByLabel("助手 UID").fill("12005");
@@ -656,6 +710,12 @@ test("Mac SSH and SFTP share named hosts, opaque targets and native credentials"
   await dialog.getByLabel("主机名称").fill("杭州主机");
   await dialog.getByLabel("用户名").fill("example");
   await dialog.getByLabel("服务器地址").fill("user@host:2222");
+  await dialog.getByLabel("服务器地址").blur();
+  await dialog.getByRole("group",{name:"确认 SSH 地址"}).waitFor();
+  assert.ok(await button("保存并连接").isDisabled());
+  await button("保留原值").click();
+  assert.equal(await dialog.getByLabel("用户名").inputValue(),"example");
+  await dialog.getByLabel("服务器地址").fill("user@host:70000");
   await dialog.getByLabel("登录方式").selectOption("certificate");
   await dialog.getByText(/依次选择 SSH 私钥/).waitFor();
   await dialog.getByLabel("登录方式").selectOption("key");
@@ -1096,7 +1156,7 @@ test("Mac live AI uses the native key reference, real model actions and no termi
   await page.keyboard.press("Tab");
   await live.getByText("正在解读输出").waitFor();
   await page.waitForFunction(() => !!window.releaseDetail);
-  assert.deepEqual(await details(), [{ op: "explain", target: "output", text: "result-only", revision: undefined }]);
+  assert.deepEqual(await details(), [{ op: "explain", target: "output", sample:"visible", text: "result-only", revision: undefined }]);
   await clickBlank();
   await live.locator(".live-ai").waitFor({ state: "detached" });
   assert.ok(await promptInput.evaluate(el => document.activeElement === el));
@@ -1171,7 +1231,7 @@ test("Mac live AI uses the native key reference, real model actions and no termi
   await live.getByText("选区或输出的说明").waitFor();
   assert.equal((await details()).length, countBefore + 1);
   assert.deepEqual((await details()).at(-1), {
-    op:"explain", target:"output", revision:"v1", question:"查看磁盘空间", command:"df -h", text:"Avail\n42G",
+    op:"explain", target:"output", sample:"visible", revision:"v1", question:"查看磁盘空间", command:"df -h", text:"Avail\n42G",
   });
   await page.keyboard.press("Escape");
   assert.equal(await page.evaluate(() => window.terminalKeys.length), 2);
@@ -1221,9 +1281,13 @@ test("Mac live AI uses the native key reference, real model actions and no termi
 });
 
 async function macShell(t, host = "private-mac") {
+  return shellFixture(t, "Macintosh", host);
+}
+
+async function shellFixture(t, platform, host) {
   const page = await createPage(t);
-  await page.addInitScript(host => {
-    Object.defineProperty(navigator, "userAgent", { value: "Macintosh" });
+  await page.addInitScript(({host, platform}) => {
+    Object.defineProperty(navigator, "userAgent", { value: platform });
     window.isTauri = true;
     window.keys = [];
     window.asks = [];
@@ -1232,8 +1296,12 @@ async function macShell(t, host = "private-mac") {
     window.diagnostics = false;
     const frames = [{ kind: "ready" }];
     const tag = "a1".repeat(16);
-    const event = body => "\x1b]633;" + tag + ";" + body + "\x07";
-    const prompt = code => event("D;" + code + ";user;home") + "\x1b[?2004hdev@" + host + " ~ % ";
+    const win = platform.startsWith("Windows"), bash = platform === "Linux";
+    const history = body => bash ? "\x1b]633;" + tag + ";" + body + "\x07" : "";
+    const event = body => (bash ? "\x1b]635;" : "\x1b]633;") + tag + ";" + body + "\x07";
+    let index = 0;
+    const prompt = code => history("D;" + code + ";2f686f6d652f646576") + event("D;" + code + ";user;home") +
+      (win ? "PS C:\\Users\\Fixture> " : "\x1b[?2004hdev@" + host + (bash ? ":~$ " : " ~ % ")) + history("A;" + (++index));
     let waiting;
     const emit = text => {
       const frame = { kind: "data", bytes: Array.from(new TextEncoder().encode(text)) };
@@ -1243,16 +1311,16 @@ async function macShell(t, host = "private-mac") {
       wake(frame);
     };
     window.recall = input => emit(input);
-    window.finishStep = (code, result) => emit("\r\n\x1b[?2004l" + event("C") + result + "\r\n" + prompt(code));
+    window.finishStep = (code, result) => emit("\r\n\x1b[?2004l" + history("C;" + index) + event("C") + result + "\r\n" + prompt(code));
     window.announce = () => window.dispatchEvent(new Event("zt-model-saved"));
-    emit(event("E;macos;14.6;arm64;zsh;5.9") + prompt(0));
+    emit(event(win ? "E;windows;0;amd64;powershell;5.1" : bash ? "E;ubuntu;24.04;x86_64;bash;5.2" : "E;macos;14.6;arm64;zsh;5.9") + prompt(0));
     window.__TAURI_INTERNALS__ = { invoke: async (command, args) => {
       if (command === "open_terminal") return { id: 1, tag };
       if (command === "terminal_read") return frames.shift() ?? new Promise(resolve => { waiting = resolve; });
       if (command === "terminal_input" && args.frame.op === "data") {
         const bytes = new TextDecoder().decode(Uint8Array.from(args.frame.bytes));
         window.keys.push(bytes);
-        if (bytes !== "\r") emit(bytes.replace(/^\x1b\[200~/, "").replace(/\x1b\[201~\r?$/, ""));
+        if (bytes !== "\r") emit(bytes.replace(/^\x1b\[200~/, "").replace(/(?:\x1b\[201~\r?|\r)$/, ""));
       }
       if(command==="terminal_history") {
         const a=args.action;
@@ -1281,7 +1349,8 @@ async function macShell(t, host = "private-mac") {
       }
       if (r.op !== "ask") throw Error(command);
       window.asks.push(r);
-      const answer = r.question === "排查磁盘问题" ? { command: null, text: "需要检查哪个目录？" }
+      const answer = r.question === "查看磁盘用量" ? { command: win ? "Get-PSDrive" : "df -h", text: "查看磁盘用量。" }
+        : r.question === "排查磁盘问题" ? { command: null, text: "需要检查哪个目录？" }
         : r.question.includes("查询内存占用") ? { command: "vm_stat", text: "查看虚拟内存统计。" }
         : r.question === "当前本地 ip" ? { command: "ipconfig getifaddr en0", text: "查看当前网卡地址。" }
         : r.question === "根目录" ? { command: "df -h /", text: "检查根目录容量。", followUp: true }
@@ -1289,9 +1358,55 @@ async function macShell(t, host = "private-mac") {
         : { command: "docker ps", text: "请检查 docker 的拼写。" };
       return { kind: "answer", model: "fixture", revision: "v1", answer: JSON.stringify(answer) };
     }};
-  }, host);
-  await visit(page, "http://zt.invalid", true);
+  }, {host, platform});
+  if (platform.startsWith("Windows")) await visit(page, "http://tauri.localhost");
+  else await visit(page, "http://zt.invalid", true);
   return page;
+}
+
+for (const platform of ["Linux", "Windows NT 10.0"]) {
+  test(platform + " prompt integration handles manual and AI summaries without sending a home directory", async t => {
+    const page = await shellFixture(t, platform, "private-host");
+    const win = platform.startsWith("Windows");
+    const pane = page.locator(".pane.current");
+    const input = pane.locator(".xterm-helper-textarea");
+    const rows = pane.locator(".xterm-rows");
+    const note = pane.getByRole("note");
+    const cmd = win ? "Get-PSDrive" : "df -h";
+    await rows.getByText(win ? /Fixture/ : /private-host/).first().waitFor();
+    await input.focus();
+    await page.keyboard.insertText(cmd);
+    await page.waitForFunction(command => document.querySelector(".pane.current .xterm-rows").innerText.trim().endsWith(command), cmd);
+    await page.keyboard.press("Enter");
+    await page.evaluate(() => window.finishStep(0, "91% /"));
+    await pane.getByRole("button", {name:"解读结果"}).waitFor();
+    assert.equal(await page.evaluate(() => window.explanations.length), 0);
+    await page.keyboard.press("Tab");
+    await note.getByText("使用率是 91%。", {exact:true}).waitFor();
+    const initial = await page.evaluate(() => window.explanations[0]);
+    assert.equal(initial.command, cmd);
+    assert.equal(initial.text, "91% /");
+    assert.equal(initial.question, undefined);
+    await page.keyboard.press("Escape");
+    await input.focus();
+    await page.keyboard.insertText("查看磁盘用量");
+    await pane.getByLabel("向 AI 提问", {exact:true}).press("Enter");
+    await pane.getByRole("button", {name:"执行建议"}).waitFor();
+    const context = await page.evaluate(() => window.asks[0].context);
+    assert.match(context, win ? /windows.*powershell 5\.1/ : /ubuntu 24\.04.*bash 5\.2/);
+    assert.doesNotMatch(context, /Fixture|private-host|\/home\/dev|a1a1a1/);
+    assert.deepEqual(await page.evaluate(() => window.keys.splice(0)), [cmd, "\r"]);
+    await page.keyboard.press("Enter");
+    await page.waitForFunction(() => window.keys.length === 1);
+    assert.deepEqual(await page.evaluate(() => window.keys), [win ? cmd + "\r" : "\x1b[200~"+cmd+"\x1b[201~\r"]);
+    await page.evaluate(() => window.finishStep(0, "91% /"));
+    await note.getByText("使用率是 91%。", {exact:true}).waitFor();
+    const calls = await page.evaluate(() => window.explanations);
+    assert.equal(calls.length, 2);
+    assert.equal(calls[1].question, "查看磁盘用量");
+    assert.equal(calls[1].command, cmd);
+    assert.doesNotMatch(JSON.stringify(calls), /Fixture|private-host|\/home\/dev|a1a1a1/);
+  });
 }
 
 test("Mac inline Tab explains once, passes completion keys to the shell and discards late answers", async (t) => {
@@ -1321,7 +1436,7 @@ test("Mac inline Tab explains once, passes completion keys to the shell and disc
   await page.waitForFunction(() => !!window.finishAnswer);
   assert.equal(await page.evaluate(() => window.explanations.length), 1);
   assert.deepEqual(await page.evaluate(() => window.explanations[0]), {
-    op: "explain", target: "output", revision: "v1", command: "df -h /",
+    op: "explain", target: "output", sample:"visible", revision: "v1", command: "df -h /",
     text: result.replace("\r\n", "\n"), exit_code: 0,
   });
   assert.deepEqual(await page.evaluate(() => window.keys), ["df -h /", "\r"]);
@@ -1702,15 +1817,15 @@ test("Mac Enter executes exactly one visible step, diagnostics require consent, 
   assert.equal(await page.evaluate(() => window.explanations.at(-1).question), "查询内存占用");
 });
 
-async function fileWorkspace(t) {
+async function fileWorkspace(t,platform="Macintosh") {
   const page = await createPage(t);
   await page.setViewportSize({ width: 1200, height: 720 });
-  await page.addInitScript(() => {
-    Object.defineProperty(navigator, "userAgent", { value: "Macintosh" });
+  await page.addInitScript(platform => {
+    Object.defineProperty(navigator, "userAgent", { value: platform });
     window.isTauri = true;
     window.operations = [];
     Object.defineProperty(navigator, "clipboard", {value:{writeText:async text=>{window.copied=text;}}});
-    const host = { id: "saved-id", revision: "v1", fingerprint: "",
+    const host = { id: platform === "Macintosh" ? "saved-id" : "personal-saved-id", revision: "v1", fingerprint: "",
       profile: { alias: "杭州测试机", login: "tester", address: "test.invalid", port: 22, method: "password" } };
     let ready = false;
     const rows = (names, local) => names.map((name, i) => ({
@@ -1788,8 +1903,9 @@ async function fileWorkspace(t) {
       }
       if (!["terminal_input", "close_terminal", "mac_close_files"].includes(cmd)) throw new Error(cmd);
     }};
-  });
-  await visit(page, "http://zt.invalid", true);
+  },platform);
+  if (platform.startsWith("Windows")) await visit(page,"http://tauri.localhost");
+  else await visit(page,"http://zt.invalid",true);
   await page.getByTitle("新建标签", { exact: true }).click();
   const dialog = page.getByRole("dialog");
   await dialog.getByRole("button", { name: "文件传送", exact: true }).click();
@@ -1820,8 +1936,10 @@ test("Mac file manager scopes typed paths, preview, edit and both drag direction
   await page.waitForFunction(() => [...document.querySelectorAll(".file-address input")].every(i => i.value.endsWith("web-api")));
   await go(remote, "/missing");
   await right.getByRole("alert").waitFor();
+  assert.equal(await remote.inputValue(), "/missing");
+  assert(await entry(right,"上传文件").isDisabled());
+  await click(right, "保留当前目录 /srv/web-api");
   assert.equal(await remote.inputValue(), "/srv/web-api");
-  await click(right, "关闭提示");
   await entry(right, "logs").dblclick();
   await entry(right, "today.log").waitFor();
   assert.equal(await remote.inputValue(), "/srv/web-api/logs");
@@ -2000,8 +2118,8 @@ test("Mac file manager scopes typed paths, preview, edit and both drag direction
   await jobs.getByText("暂无传输任务").waitFor();
 });
 
-async function fileQueuePage(t) {
-  const desk = await fileWorkspace(t);
+async function fileQueuePage(t,platform) {
+  const desk = await fileWorkspace(t,platform);
   const { page, files, left, right, entry, remote, go } = desk;
   await page.evaluate(() => {
     const native = window.__TAURI_INTERNALS__.invoke;
@@ -2013,6 +2131,15 @@ async function fileQueuePage(t) {
       if (cmd === "mac_upload_sources") {
         window.selections.push(r);
         if (r.op === "discard") return;
+        if (["tree_upload", "tree_download"].includes(r.op)) {
+          const root = r.op === "tree_upload" ? "assets" : "current";
+          return {
+            id: "native-tree",
+            files: [root, root + "/空目录", root + "/test.sh"].map((name, i) => ({
+              name, bytes: i === 2 ? 4 : 0, directory: i !== 2, token: "tree-" + i,
+            })),
+          };
+        }
         return {
           id: "native-selection",
           files: ["bundle.tar", "config.ini"].map((name, i) => ({
@@ -2022,7 +2149,7 @@ async function fileQueuePage(t) {
           })),
         };
       }
-      if (cmd === "mac_transfer" && ["upload", "download"].includes(r.op)) {
+      if (cmd === "mac_transfer" && ["upload", "download", "tree"].includes(r.op)) {
         const i = window.transferResults.push(r);
         const result = window.respond.shift();
         if (result === "destination_exists") throw { task: "task-" + i, code: result };
@@ -2236,6 +2363,32 @@ test("Mac file queue review can exclude individual files before sending any nati
   assert.equal(await panel.locator("li").count(), 1);
 });
 
+test("SFTP folder queues review relative paths and stop before entering an existing directory", async (t) => {
+  const {page,left,right,entry,panel,sent,answer} = await fileQueuePage(t, "Linux");
+  await entry(left, "assets").click({ button: "right" });
+  await page.getByRole("menuitem", { name: "上传文件夹…" }).click();
+  await panel.getByText("assets/空目录").waitFor();
+  assert.equal((await sent()).length, 0);
+  assert.ok(await panel.getByLabel("本次传送 assets/空目录").isDisabled());
+  assert.deepEqual(await page.evaluate(()=>window.selections.at(-1)),{
+    op:"tree_upload", directory:"/srv/web-api", token:"local-0",
+  });
+  await answer("tree_exists");
+  await panel.getByText("开始上传").click();
+  await panel.getByText(/未发送 2/).waitFor();
+  assert.deepEqual(await sent(), [{op:"tree", batch:"native-tree",token:"tree-0"}]);
+  await panel.getByTitle("关闭队列").click();
+  await entry(right, "current").click({ button: "right" });
+  await page.getByRole("menuitem", { name: "下载文件夹…" }).click();
+  await panel.getByText("current/test.sh").waitFor();
+  assert.deepEqual(await page.evaluate(()=>window.selections.at(-1)), {
+    op:"tree_download", source:"/srv/web-api/current", folder:"folder-id",
+  });
+  await panel.getByText("开始下载").click();
+  await panel.getByText(/完成 3 \/ 3/).waitFor();
+  assert.deepEqual((await sent()).slice(1).map(r=>r.token),["tree-0","tree-1","tree-2"]);
+});
+
 test("Mac file queue closing the tab stops sending the remaining files", async (t) => {
   const { page, files, left, button, sent, answer } = await fileQueuePage(t);
   await left.getByRole("button", { name: "多选文件" }).click();
@@ -2286,6 +2439,7 @@ test("Linux remote address submits only a directory request and preserves the na
   await page.getByTitle("新建标签", { exact: true }).click();
   const dialog = page.getByRole("dialog");
   await dialog.getByRole("button", { name: "文件传送", exact: true }).click();
+  await dialog.getByRole("button", { name: "受管主机" }).click();
   await dialog.getByRole("button", { name: "传送文件" }).click();
   const files = page.locator(".linux-files");
   const input = files.getByLabel("远程地址栏");
@@ -2306,7 +2460,8 @@ test("Linux remote address submits only a directory request and preserves the na
   await input.fill("/missing");
   await input.press("Enter");
   await files.getByText(/无法打开.*missing/).waitFor();
-  assert.equal(await input.inputValue(), "/srv/临时 文件");
+  assert.equal(await input.inputValue(), "/missing");
+  assert(await files.getByRole("button",{name:"上传文件"}).isDisabled());
   await files.getByTitle("后退").click();
   await files.getByText("目录为空").waitFor();
   await files.getByTitle("前进").click();
@@ -2332,11 +2487,11 @@ test("Linux remote address submits only a directory request and preserves the na
   assert.deepEqual(await page.evaluate(()=>window.fileRequests.at(-1)),{op:"download",target,source:"/srv/临时 文件/20.txt",bytes:5,sha256:"ab".repeat(32)});
 });
 
-async function databasePage(t) {
+async function databasePage(t,platform="Macintosh") {
   const page = await createPage(t);
   await page.setViewportSize({width:1120,height:720});
-  await page.addInitScript(() => {
-    Object.defineProperty(navigator,"userAgent",{value:"Macintosh"});
+  await page.addInitScript(platform => {
+    Object.defineProperty(navigator,"userAgent",{value:platform});
     window.isTauri = true;
     window.calls = [];
     const catalog = {
@@ -2407,8 +2562,9 @@ async function databasePage(t) {
       }
       return {message:"完成 "+job.kind};
     }};
-  });
-  await visit(page,"http://zt.invalid",true);
+  },platform);
+  if (platform.startsWith("Windows")) await visit(page,"http://tauri.localhost");
+  else await visit(page,"http://zt.invalid",true);
   await page.locator(".live-footer").getByText("已连接").waitFor();
   return page;
 }
@@ -2758,7 +2914,7 @@ test("live database connects in the desktop, reviews row edits, runs SQL and sco
   await page.setViewportSize({width:1120,height:720});
   await table.getByText("云杉书店").first().dblclick();
   await page.getByLabel("customer",{exact:true}).fill("青山书店");
-  const closeTab = title("关闭 数据库管理");
+  const closeTab = title("关闭 订单服务 / app");
   const guard = page.getByRole("dialog", {name: "关闭标签？"});
   await closeTab.click();
   await guard.getByText(/尚未加入待提交/).waitFor();
@@ -2771,7 +2927,7 @@ test("live database connects in the desktop, reviews row edits, runs SQL and sco
   if(images)await page.screenshot({path:images+"/pending-close.png",animations:"disabled"});
   await guard.getByText("取消", { exact: true }).click();
   await page.getByRole("button", {name:"本地 zsh",exact:true}).click();
-  const dbTab = page.locator(".tab-name").filter({hasText:"数据库管理"});
+  const dbTab = page.locator(".tab-name").filter({hasText:"订单服务 / app"});
   await dbTab.click({ button: "middle" });
   await guard.getByText(/1 行待提交/).waitFor();
   await page.keyboard.press("Escape");
@@ -2819,8 +2975,14 @@ test("live database connects in the desktop, reviews row edits, runs SQL and sco
   await page.getByRole("table",{name:"查询结果"}).waitFor();
   assert.deepEqual((await calls()).find(r=>r.job?.kind==="sql").job,{kind:"sql",text:'SELECT * FROM "public"."orders" LIMIT 100;',write:true});
   if(images)await page.screenshot({path:images+"/query.png", animations:"disabled"});
+  await sql.focus();
+  await sql.evaluate(e=>e.setSelectionRange(0,9));
+  await page.locator(".sql-provenance").getByText(/当前选区尚未运行/).waitFor();
+  assert.match(await page.locator(".sql-provenance").innerText(),/app.*orders/);
+  assert.match(await button("导出结果").getAttribute("title"),/app.*orders/);
   await button("导出结果").click();
   await page.getByText("完成 export_result").waitFor();
+  assert.deepEqual((await calls()).find(r=>r.job?.kind==="export_result").job,{kind:"export_result",token:"last"});
   assert.equal((await calls()).filter(r=>r.job?.kind==="sql").length,1);
   await sql.fill("select slow()");
   await sql.press("Control+Enter");
@@ -2841,6 +3003,7 @@ test("live database connects in the desktop, reviews row edits, runs SQL and sco
   await page.locator(".db-live.compact").waitFor();
   await title("切换对象树").click();
   await title("断开连接").click();
+  await button("丢弃草稿并断开").click();
   await button("连接数据库").waitFor();
   assert.ok((await calls()).some(r=>r.op==="close"));
 });
@@ -2872,8 +3035,8 @@ test("two narrow panes retain separate database identities and discarding a pend
   await page.getByText("加入待提交", {exact:true}).click();
   await openTestDatabase(page, "订单测试", "stage", "reader");
   await menu(page, "向右分屏");
-  const production = page.getByRole("region", {name:"数据库管理",exact:true});
-  const staging = page.getByRole("region", {name:"数据库管理 · 2",exact:true});
+  const production = page.getByRole("region", {name:"订单生产 / sales",exact:true});
+  const staging = page.getByRole("region", {name:"订单测试 / stage · 2",exact:true});
   for (const width of [1080, 600]) {
     await page.setViewportSize({width, height:680});
     for (const [pane, alias, database, login, mode] of [
@@ -2894,7 +3057,7 @@ test("two narrow panes retain separate database identities and discarding a pend
       await page.screenshot({path:process.env.ZT_DB_SCREENSHOTS+"/split-"+width+".png", animations:"disabled"});
     }
   }
-  await page.getByTitle("关闭 数据库管理",{exact:true}).click();
+  await page.getByTitle("关闭 订单生产 / sales",{exact:true}).click();
   const warning = page.getByRole("dialog", {name:"关闭标签？"});
   assert.match(await warning.innerText(), /订单生产.*sales/);
   assert.doesNotMatch(await warning.innerText(), /订单测试|stage/);
@@ -3230,6 +3393,41 @@ test("Mac links a reviewed conclusion to one question, never to ordinary history
   assert.equal(await quote.count(),0);
 });
 
+test("Linux and Windows pin only verified native account choices and detach without rerouting live windows",async t=>{
+  for (const platform of ["Linux", "Windows NT 10.0"]) {
+    const page=await createPage(t);
+    await page.addInitScript(platform=>{
+      Object.defineProperty(navigator,"userAgent",{value:platform});
+      window.isTauri=true;
+      let binding="none";
+      window.bindingCalls=[];
+      window.__TAURI_INTERNALS__={invoke: async (cmd,r)=>{
+        if(cmd==="open_terminal")return {id:1,tag:null};
+        if(cmd==="terminal_read")return new Promise(()=>{});
+        if(cmd==="desktop_health")return {owner:binding==="saved"?"ready":"unconfigured",missing:[],binding};
+        if(cmd==="bind_service"){
+          window.bindingCalls.push(r);
+          if(window.bindingCalls.length===1)throw "cancelled";
+          binding=r.remove ? "restart" : "saved";
+        }
+      }};
+    },platform);
+    const windows=platform.startsWith("Windows");
+    await visit(page,windows?"http://tauri.localhost":"http://zt.invalid",!windows);
+    await menu(page,"设置");
+    const button=name=>page.getByRole("button",{name,exact:true});
+    await button("本机自检").click();
+    await button("绑定本机认证服务").click();
+    await page.getByText(/已取消，未更改服务绑定/).waitFor();
+    await button("绑定本机认证服务").click();
+    await page.getByText("认证服务正常",{exact:true}).waitFor();
+    await button("解除本机绑定").click();
+    await page.getByText("已解除绑定",{exact:true}).waitFor();
+    assert.equal(await button("绑定本机认证服务").count(),0);
+    assert.deepEqual(await page.evaluate(()=>window.bindingCalls),[{remove:false},{remove:false},{remove:true}]);
+  }
+});
+
 test("first-run diagnostics explain missing Linux prerequisites and retry the host list",async t=>{
   const page=await createPage(t);
   await page.addInitScript(()=>{
@@ -3245,10 +3443,12 @@ test("first-run diagnostics explain missing Linux prerequisites and retry the ho
   });
   await visit(page,"http://zt.invalid",true);
   await page.getByTitle("新建标签",{exact:true}).click();
+  await page.getByRole("button", {name:"受管主机"}).click();
   await page.getByText("本机自检与配置帮助").click();
   const info=page.getByLabel("本机自检");
   await info.getByText("未发现认证服务安装",{exact:true}).waitFor();
   await info.getByText("查看 Linux 配置步骤").click();
+  await info.getByText(/zterminald --headless/).first().waitFor();
   await info.getByText(/zterminald --owner-service/).first().waitFor();
   for(const next of ["账号配置或身份不匹配","认证账号的密钥库已锁定","还没有保存的 SSH 主机"]){
     await info.getByRole("button",{name:"重新检查"}).click();
@@ -3284,10 +3484,19 @@ async function pairingPage(t, platform) {
       if(command==="mac_hosts" || command==="manage_hosts")return {kind:"hosts",hosts:[host]};
       if(command==="read_access")return {host,grants:[],accounts:{12003:"ztdeploy"}};
       if(command==="review_upload_digest")return {bytes:123,sha256:"a".repeat(64)};
+      if(command==="mcp_diagnostics"){
+        window.checkedRoute = args;
+        const now = Math.floor(Date.now()/1000);
+        return {status:{protocol_version:1,service_version:"0.1.0"},observed_at:now,hosts:[
+          {id:"server-ab",alias:"订单测试机",environment:"测试",permissions:[
+            {action:"upload",scope:"artifact",timeout_seconds:300,expires_at:now+600},
+            {action:"run_check",scope:"verify",timeout_seconds:10,expires_at:now+600}
+          ]}]};
+      }
       if(command==="mcp_clients"){
         const r=args.request;
         window.requests.push(r);
-        if(r.code && !r.code.startsWith("501:502:"))throw "mcp_wrong_account";
+        if(r.code && !r.code.startsWith("501:502:") && !r.code.startsWith("S-1-5-21-") && !["linux:12001","windows:S-1-5-21-1-2-3-12003"].includes(r.code))throw "mcp_wrong_account";
         if(window.blocked && r.action!=="scan")throw "cancelled";
         if(window.offline && r.action==="install")throw "mcp_pair_unavailable";
         const clients=[
@@ -3333,7 +3542,8 @@ async function pairingPage(t, platform) {
       }
     }};
   },platform);
-  await visit(page,"http://zt.invalid",true);
+  if(platform.startsWith("Windows")) await visit(page,"http://tauri.localhost");
+  else await visit(page,"http://zt.invalid",true);
   await page.locator(".live-footer").getByText("已连接").waitFor();
   await menu(page,"设置");
   return page;
@@ -3419,6 +3629,15 @@ test("paired executor settings test native trust, lifecycle, scoped visibility a
   assert.equal(await button("主机授权").count(),0);
   await button("执行机与助手").click();
   await page.getByText("配对 Linux 执行机",{exact:true}).waitFor();
+  const platform = page.getByLabel("执行机系统");
+  await platform.selectOption("windows");
+  await page.getByText("配对 Windows 执行机",{exact:true}).waitFor();
+  await page.getByLabel(/认证服务 SID/).fill("S-1-5-18");
+  assert.ok(await page.getByRole("button",{name:"连接并核对身份"}).isDisabled());
+  await page.getByLabel(/认证服务 SID/).fill("S-1-5-21-1-2-3-1040");
+  assert.ok(await page.getByRole("button",{name:"连接并核对身份"}).isEnabled());
+  await platform.selectOption("linux");
+
   const field=label=>page.getByLabel(label);
   await field("配对名").fill("deploy");
   await field("本机助手账号").fill("desktop");
@@ -3832,7 +4051,7 @@ test("Windows opens local scripts through the picker, edits, saves and restores 
   await page.getByRole("button", {name:"打开文件", exact:true}).click();
   await pane.locator(".doc-format").getByText("Shell", {exact:true}).waitFor();
   assert.deepEqual(await docs(), [{op:"pick"}]);
-  assert.equal(await pane.getByRole("button", {name:"AI 问答与修改"}).count(), 0);
+  await pane.getByRole("button", {name:"AI 问答与修改"}).waitFor();
   await source.click();
   await page.keyboard.press("Control+End");
   await page.keyboard.insertText("# test the draft");
@@ -3862,6 +4081,10 @@ test("Mac file selections work without checkboxes and survive local collapse and
   await entry(left, "nginx.conf").click({ modifiers: ["Meta"] });
   assert.equal(await left.locator(".fm-row.selected").count(), 2);
   assert.equal(await checks.count(), 0);
+  await left.getByTitle("筛选本页").click();
+  assert.equal(await left.locator(".fm-row.selected").count(),2);
+  await left.getByTitle("关闭筛选").click();
+  assert.equal(await left.locator(".fm-row.selected").count(),2);
   await toggle.click();
   assert.ok(await left.getByLabel("选择 app.py").isChecked());
   await left.getByLabel("选择 deploy.sh").check();
@@ -3927,8 +4150,15 @@ test("Mac file side editor opens a highlighted Shell script, folds without disca
   await button(page, "取消").click();
   await button(editor, "保存").click();
   await editor.getByText("远程文件已保存并核验").waitFor();
-  await page.setViewportSize({ width: 560, height: 410 });
-  assert.ok(await editor.locator(".doc-tools").evaluate(el => el.scrollWidth <= el.clientWidth + 1));
+  for(const width of [560,540]){
+    await page.setViewportSize({ width, height: 400 });
+    assert.ok(await editor.locator(".doc-tools").evaluate(el => el.scrollWidth <= el.clientWidth + 1));
+    for (const key of ["折叠右侧编辑器","关闭右侧编辑器"]) {
+      const box=await button(editor,key).boundingBox();
+      assert.ok(box.x>=0 && box.x+box.width<=width && box.y+box.height<=400,JSON.stringify({key,box,width,
+        geometry:await editor.evaluate(el=>[el.closest(".pane"),el,el.querySelector(".doc-tools"),el.querySelector(".doc-buttons")].map(n=>[n.className,n.getBoundingClientRect().x,n.clientWidth,n.scrollWidth]))}));
+    }
+  }
   await button(editor, "关闭右侧编辑器").click();
   await local.waitFor();
   await editor.waitFor({state:"hidden"});
@@ -4492,3 +4722,207 @@ test("grid batches merge staged edits, remove only checked records, and keep con
   await button("撤销全部").click();
   assert.equal((await calls()).filter((r) => r.job?.kind === "apply").length, 2);
 });
+
+test("file address drafts, failed navigation, drag and batch transfers never retain an implicit old destination", async t=>{
+  const {page,files,left,right,remote,entry,go,sent}=await fileQueuePage(t);
+  const upload=left.locator(".fm-row").filter({hasText:"app.py"}).locator(".fm-send");
+  await remote.fill("/not-submitted");
+  await remote.blur();
+  assert.ok(await upload.isDisabled());
+  assert.ok(await entry(right,"上传文件").isDisabled());
+  const dest=await right.boundingBox();
+  await page.evaluate(pos=>window.dropReceiver.onmessage({kind:"drop",token:"drop-ignored",count:1,
+    x:pos.x+40,y:pos.y+100}),dest);
+  assert.equal(await remote.inputValue(),"/not-submitted");
+  await remote.press("Escape");
+  assert.ok(await upload.isEnabled());
+  await entry(left,"app.py").click();
+  await entry(left,"nginx.conf").click({modifiers:["Control"]});
+  await go(remote,"/missing");
+  await right.getByRole("alert").waitFor();
+  assert.ok(await left.getByRole("button",{name:"上传所选",exact:true}).isDisabled());
+  assert.deepEqual(await sent(),[]);
+  assert.deepEqual(await page.evaluate(()=>window.selections),[]);
+  await go(remote, "/home/tester");
+  await entry(left,"app.py").press("Escape");
+  await upload.click();
+  await page.waitForFunction(()=>window.transferResults.length===1);
+  assert.equal((await sent())[0].directory,"/home/tester");
+  assert.equal(await files.locator(".fm-row.selected").count(),0);
+});
+
+test("Linux and Windows local and paired MCP inspection builds only scoped CLI and MCP manual previews",async t=>{
+  for (const [platform,paired] of [["Linux",false],["Windows NT 10.0",true],["Windows NT 10.0",false]]) {
+    const page=await pairingPage(t,platform);
+    const linux=platform==="Linux";
+    const button=name=>page.getByRole("button",{name,exact:true});
+    await button("MCP 接入").click();
+    const code=linux?"linux:12001":paired?"S-1-5-21-1-2-3-501:S-1-5-21-1-2-3-502:deploy":"windows:S-1-5-21-1-2-3-12003";
+    await button(paired?"已配对执行机":"本机受管").click();
+    await page.getByLabel(linux?"服务 UID":paired?"MCP 接入码":"服务 SID",{exact:true}).fill(paired?code:code.split(":")[1]);
+    await page.getByLabel("文件工具").selectOption("both");
+    await button("检查可用权限").click();
+    await button("添加步骤 verify").click();
+    await button("添加步骤 artifact").click();
+    const guard = page.getByLabel("将首步用作前置检查");
+    await guard.check();
+    await page.getByPlaceholder("只填写文件名").fill("verified.conf");
+    await button("复制zterminal_runbook 预览参数").click();
+    assert.equal(JSON.parse(await page.evaluate(()=>window.copied.at(-1))).manual.preflight,true);
+    await button("上移第 2 步").click();
+    assert.equal(await guard.count(),0);
+    const source=page.getByPlaceholder("只填写文件名");
+    await source.fill("../unsafe");
+    assert.equal(await button("复制zterminal_runbook 预览参数").count(),0);
+    await source.fill("配置 样例.conf");
+    await button("复制zterminal_runbook 预览参数").click();
+    const preview=JSON.parse(await page.evaluate(()=>window.copied.at(-1)));
+    assert.equal(preview.mode,"preview");
+    assert.equal(preview.manual.host_id,"server-ab");
+    assert.equal(preview.manual.preflight,undefined);
+    assert.deepEqual(preview.manual.steps,[{action:"upload",scope:"artifact",file:"配置 样例.conf"},{action:"run_check",scope:"verify"}]);
+    await button("CLI").click();
+    await button("复制手册 JSON").click();
+    assert.deepEqual(JSON.parse(await page.evaluate(()=>window.copied.at(-1))),preview.manual);
+    assert.deepEqual(await page.evaluate(()=>window.checkedRoute),{code});
+    assert.ok((await page.evaluate(()=>window.requests)).every(x=>x.action==="scan"));
+    await button("本机服务").click();
+    assert.equal(await button("复制手册 JSON").count(),0);
+  }
+});
+
+test("database drafts survive a switch, a disconnect and reconnect without retaining results, write access or another identity's SQL",async t=>{
+  const page=await databasePage(t);
+  const button=name=>page.getByRole("button",{name,exact:true});
+  const switchDb=db=>page.getByLabel("切换数据库",{exact:true}).selectOption(db);
+  const sql=page.getByLabel("SQL 编辑器");
+  await openTestDatabase(page,"订单生产","app","operator");
+  await button("SQL").click();
+  await sql.fill("select 'private-draft';");
+  await switchDb("empty");
+  await button("SQL").click();
+  assert.equal(await sql.inputValue(),"");
+  await sql.fill("select 2;");
+  await switchDb("app");
+  await page.locator(".db-identity").getByText("app",{exact:true}).waitFor();
+  assert.equal(await sql.inputValue(),"select 'private-draft';");
+  assert.equal(await button("导出结果").isEnabled(),false);
+  await page.getByTitle("断开连接").click();
+  const dialog=page.getByRole("dialog",{name:"断开数据库连接？"});
+  assert.match(await dialog.innerText(),/2 份 SQL 草稿/);
+  assert.doesNotMatch(await dialog.innerText(),/private-draft/);
+  await dialog.getByRole("button",{name:"取消"}).click();
+  assert.equal(await sql.inputValue(),"select 'private-draft';");
+  await page.getByTitle("断开连接").click();
+  await button("保留草稿并断开").click();
+  await page.getByTitle("关闭 数据库管理",{exact:true}).click();
+  await page.getByRole("dialog").getByText(/2 份 SQL 草稿/).waitFor();
+  await page.keyboard.press("Escape");
+  async function login(user){
+    await button("PostgreSQL").click();
+    await page.getByLabel("连接名称").fill("订单生产");
+    await page.getByLabel("数据库名").fill("app");
+    await page.getByLabel("用户名").fill(user);
+    await button("连接数据库").click();
+    await button("只读 · 开启写入").waitFor();
+  }
+  await login("reader");
+  await button("SQL").click();
+  assert.equal(await sql.inputValue(),"");
+  await page.getByTitle("断开连接").click();
+  await button("保留草稿并断开").click();
+  await login("operator");
+  assert.equal(await sql.inputValue(),"select 'private-draft';");
+  await page.getByTitle("断开连接").click();
+  await button("丢弃草稿并断开").click();
+  await login("operator");
+  await button("SQL").click();
+  assert.equal(await sql.inputValue(),"");
+  assert.equal(await page.evaluate(()=>JSON.stringify(localStorage).includes("private-draft")||window.calls.some(r=>r.job?.kind==="sql")),false);
+});
+
+test("a slow remote document opens in the background after switching to a terminal",async t=>{
+  const {page}=await editorPage(t);
+  await page.getByTitle("新建标签",{exact:true}).click();
+  await page.getByRole("button",{name:"文件传送",exact:true}).click();
+  await page.getByRole("button",{name:"传送文件"}).click();
+  await page.evaluate(()=>{
+    const api=window.__TAURI_INTERNALS__, invoke=api.invoke;
+    api.invoke=async (cmd,args)=>{
+      if(cmd==="document") await new Promise(resolve=>window.continueFile=resolve);
+      return invoke(cmd,args);
+    };
+  });
+  await page.getByRole("button",{name:"check.sh",exact:true}).dblclick();
+  await page.waitForFunction(()=>!!window.continueFile);
+  await page.locator(".tab-name").filter({hasText:"本地 zsh"}).click();
+  await page.evaluate(()=>window.continueFile());
+  await page.locator(".tab-name").filter({hasText:"check.sh · 演练主机"}).waitFor();
+  assert.match(await page.locator(".tab.active").innerText(),/本地 zsh/);
+  assert.equal(await page.locator(".pane:visible .doc-editor").count(),0);
+});
+
+test("long-output notes show the bounded visible tail, stay through resize and never resubmit",async t=>{
+  const page=await macShell(t, "macbook");
+  await page.setViewportSize({width:856,height:435});
+  const root=page.locator(".pane.current");
+  await root.locator(".xterm-rows").getByText(/dev@macbook/).first().waitFor();
+  await root.locator(".xterm-helper-textarea").focus();
+  await page.keyboard.insertText("cat service.log");
+  await page.keyboard.press("Enter");
+  await page.evaluate(()=>window.finishStep(0,["failed first",...Array.from({length:43},(_,i)=>"ready "+i),"space 67Gi"].join("\r\n")));
+  await root.getByRole("button",{name:"解读结果"}).waitFor();
+  await page.keyboard.press("Tab");
+  await page.waitForFunction(()=>!!window.finishAnswer);
+  const sample = await page.evaluate(()=>window.explanations[0]);
+  assert.equal(sample.command,"cat service.log");
+  assert.equal(sample.sample,"tail");
+  assert.doesNotMatch(sample.text,/failed first/);
+  const summary=root.getByRole("note");
+  await summary.getByText(new RegExp("仅可见的末尾 "+sample.text.split("\n").length+" 行")).waitFor();
+  await page.setViewportSize({width:690,height:492});
+  await summary.getByText("正在解读输出").waitFor();
+  await page.evaluate(()=>window.finishAnswer());
+  await summary.getByText(/根分区还剩/).waitFor();
+  await page.setViewportSize({width:710,height:400});
+  await summary.getByText(/根分区还剩/).waitFor();
+  assert.equal(await page.evaluate(()=>window.explanations.length),1);
+  await page.keyboard.press("Escape");
+  await summary.waitFor({state:"hidden"});
+});
+
+for (const platform of ["Linux", "Windows NT 10.0"]) {
+  test(platform + " personal hosts use both file panes, navigate, upload and keep paths native", async t=>{
+    const {left,right,files,page,sent,remote,go,entry}=await fileQueuePage(t,platform);
+    await entry(right,"app.conf").waitFor();
+    assert.equal(await files.locator('[data-file-side]').count(),2);
+    await go(remote,"/srv/web-api/logs");
+    await entry(right,"today.log").waitFor();
+    await left.locator(".fm-row").filter({hasText:"app.py"}).locator(".fm-send").click();
+    await page.waitForFunction(()=>window.transferResults.length===1);
+    assert.equal((await sent())[0].directory,"/srv/web-api/logs");
+    assert.doesNotMatch(JSON.stringify(await sent()), /Users|[a-z]:\\\\|\/home\//i);
+    await entry(left, "app.py").click();
+    await entry(left, "nginx.conf").click({modifiers:["Control"]});
+    assert.equal(await left.locator(".fm-row.selected").count(),2);
+  });
+
+  test(platform + " database can use the saved SSH tunnel and return table data", async t=>{
+    const page = await databasePage(t,platform);
+    const button=name=>page.getByRole("button",{name,exact:true});
+    await page.getByTitle("新建标签",{exact:true}).click();
+    await button("数据库管理").click();
+    await button("PostgreSQL").click();
+    await page.getByLabel("连接名称").fill("订单服务");
+    await page.getByLabel("数据库名").fill("app");
+    await page.getByLabel("用户名").fill("operator");
+    await page.getByLabel("连接方式").selectOption("local");
+    await button("连接数据库").click();
+    await button("orders").click();
+    await page.getByRole("table",{name:"表数据"}).waitFor();
+    const calls=await page.evaluate(()=>window.calls);
+    assert.deepEqual(calls.find(r=>r.op==="connect").profile.tunnel,{host_id:"local",revision:"rev"});
+    assert.equal(calls.at(-1).job.table.name,"orders");
+    assert.ok(!calls.some(r=>r.op==="write"));
+  });
+}

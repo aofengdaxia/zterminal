@@ -1,3 +1,4 @@
+import { assistantShortcut } from "./newTabShortcut";
 import { nextQuestion,serviceGoal } from "./editor/workflow";
 import { documentIntent } from "./editor/paths";
 import { bookIntent, type ManualRequest } from "./manuals";
@@ -23,8 +24,8 @@ type Props = {
   close: () => void;
   settings: () => void;
   manuals: (intent:ManualRequest)=>void;
-  locateFiles: (question:string) => void;
-  openFile: (intent: NonNullable<ReturnType<typeof documentIntent>>) => void;
+  locateFiles?: (question:string) => void;
+  openFile?: (intent: NonNullable<ReturnType<typeof documentIntent>>) => void;
   context?: () => string;
   forgetOrigin: () => void;
   insert: (text: string, run: boolean, followUp: boolean, origin?: Origin) => boolean;
@@ -177,7 +178,7 @@ export function LiveAssistant({ conclusion, open, term, canSuggest, focused, clo
     if (resume && (resume.quote !== conclusion || Date.now()-resume.quote.at >= 900000 ||
         (revision && revision !== resume.quote.revision))) return fail("结论已失效，请重新解读。");
     const document = !resume && !automatic && documentIntent(question);
-    if (document) { close(); openFile(document); return; }
+    if (openFile && document) { close(); openFile(document); return; }
     const intent = !resume && !automatic && bookIntent(question);
     if(intent){ close(); manuals(intent); return; }
     const current = ++request.current;
@@ -251,12 +252,12 @@ export function LiveAssistant({ conclusion, open, term, canSuggest, focused, clo
   const panel = <section className="live-ai" aria-label="终端 AI" ref={line} tabIndex={-1}
     onKeyDown={e => {
       if (e.nativeEvent.isComposing || e.keyCode === 229) return;
-      if (e.metaKey && !e.altKey && !e.shiftKey && !e.ctrlKey && e.code === "KeyE") {
+      if (assistantShortcut(e) && e.code === "KeyE") {
         e.preventDefault();
         if (!e.repeat) toggleExplanation();
         return;
       }
-      if (e.key === "Escape" || (e.metaKey && e.code === "KeyI") ||
+      if (e.key === "Escape" || (assistantShortcut(e) && e.code === "KeyI") ||
           (e.ctrlKey && e.code === "KeyC")) {
         e.preventDefault();
         if (showPast) browse(false);
@@ -293,7 +294,7 @@ export function LiveAssistant({ conclusion, open, term, canSuggest, focused, clo
       <button onClick={close} title="返回终端 (Esc)" aria-label="收起 AI"><X /></button>
     </div>
     <div className="ai-response" aria-live="polite" data-notes={!!reply && !showPast && !pending && !error}>
-      {!pending && serviceGoal(draft) && !documentIntent(draft) && !showPast && <div className="ai-quote">
+      {locateFiles && !pending && serviceGoal(draft) && !documentIntent(draft) && !showPast && <div className="ai-quote">
         <button onClick={()=>locateFiles(draft)}>定位服务配置</button>
         <span>在当前主机检查 Nginx 或 PHP-FPM · 回车仍向 AI 提问</span>
       </div>}

@@ -1,4 +1,4 @@
-//! Separate Linux service. Owner and task sockets have disjoint protocols and UIDs.
+//! Separate service. Owner and task channels have disjoint protocols and OS identities.
 mod tasks;
 mod terminal;
 use crate::adapters::epoch_seconds;
@@ -8,6 +8,7 @@ use crate::adapters::{
     vault::Bytes,
 };
 use ring::rand::{SecureRandom, SystemRandom};
+#[cfg(unix)]
 use rustix::process::{self, DumpableBehavior};
 use std::sync::Arc;
 use std::{
@@ -25,6 +26,7 @@ const APPROVAL_TTL: Duration = Duration::from_secs(300);
 struct Approval {
     token: String,
     host: SavedHost,
+    grants: Vec<String>,
     created: Instant,
 }
 
@@ -33,7 +35,7 @@ impl Approval {
         pending: &mut Option<Self>,
         token: &str,
         fingerprint: &str,
-    ) -> Result<SavedHost, Failure> {
+    ) -> Result<Self, Failure> {
         pending
             .take()
             .filter(|p| {
@@ -41,7 +43,6 @@ impl Approval {
                     && p.host.fingerprint == fingerprint
                     && p.created.elapsed() < APPROVAL_TTL
             })
-            .map(|p| p.host)
             .ok_or(Failure::ConfirmationExpired)
     }
 }
@@ -54,10 +55,32 @@ struct Manager {
 }
 
 #[tokio::main(flavor = "current_thread")]
-pub async fn run(owner: u32) -> io::Result<()> {
+pub async fn run(identity: zterminal_ipc::service::Service, standalone: bool) -> io::Result<()> {
+    #[cfg(unix)]
     process::set_dumpable_behavior(DumpableBehavior::NotDumpable)?;
+    let owner = identity.owner_id();
+    let storage = if standalone {
+        #[cfg(unix)]
+        let store = Storage::headless(owner)?;
+        #[cfg(windows)]
+        let store = Storage::headless(&identity.catalog_binding())?;
+        store
+            .load(false)
+            .await
+            .map_err(|_| io::Error::other("headless storage unavailable"))?;
+        store
+    } else {
+        #[cfg(unix)]
+        {
+            Storage::for_user(owner)?
+        }
+        #[cfg(windows)]
+        {
+            return Err(io::ErrorKind::InvalidInput.into());
+        }
+    };
     let manager = Arc::new(Mutex::new(Manager {
-        storage: Storage::for_user(owner)?,
+        storage,
         pending: None,
         active: tasks::Active::default(),
         sessions: Default::default(),
@@ -65,13 +88,13 @@ pub async fn run(owner: u32) -> io::Result<()> {
     let streams = manager.clone();
     let service = manager.clone();
     tokio::select! {
-        result = zterminal_ipc::owner::serve(owner, async |request, secret| {
+        result = zterminal_ipc::owner::serve(&identity, async |request, secret| {
             Manager::handle(&manager,owner,request,secret).await
         }) => result,
-        result = zterminal_ipc::tasks::serve(owner, move |uid, request, body| {
+        result = zterminal_ipc::tasks::serve(&identity, move |uid, request, body| {
             tasks::handle(service.clone(),uid,request,body)
         }) => result,
-        result = zterminal_ipc::terminal::serve(owner, move |open, input, output| {
+        result = zterminal_ipc::terminal::serve(&identity, move |open, input, output| {
             terminal::handle(streams.clone(),open,input,output)
         }) => result,
         result = crate::shutdown() => result,
@@ -180,6 +203,8 @@ impl Manager {
             OwnerRequest::Delete { .. } => "delete",
             OwnerRequest::Test { .. } => "test",
             OwnerRequest::Grants { .. } => "grants",
+            OwnerRequest::Reviews { .. } => "reviews",
+            OwnerRequest::Decide { .. } => "decide",
             OwnerRequest::Grant { .. } => "grant",
             OwnerRequest::Revoke { .. } => "revoke",
         };
@@ -229,8 +254,17 @@ impl Manager {
         } = request
         {
             // A single use, bounded approval. No caller-controlled connection fields here.
-            let saved = Approval::consume(&mut self.pending, &token, &fingerprint)?;
+            let approved = Approval::consume(&mut self.pending, &token, &fingerprint)?;
+            let saved = approved.host;
             let mut snapshot = self.storage.load(true).await?;
+            if snapshot
+                .data
+                .tasks
+                .grants(epoch_seconds()?)
+                .any(|g| g.host_id == saved.id && !approved.grants.contains(&g.id))
+            {
+                return Err(Failure::AuthorizationChanged);
+            }
             validate(&snapshot.data, &saved.id, &saved.profile)?;
             check_identity(&snapshot.data, &saved.profile, &saved.fingerprint)?;
             let target = target(&saved)?;
@@ -274,6 +308,7 @@ impl Manager {
                     host_id: host.id.clone(),
                     scope: format!("{direction}-{id}"),
                     expires_at: now.checked_add(3600).ok_or(Failure::InvalidGrant)?,
+                    review_required: false,
                     timeout_seconds: 600,
                     rule,
                 };
@@ -325,6 +360,20 @@ impl Manager {
             Audit { query } => Ok(OwnerReply::Audit {
                 page: self.storage.audit_page(&snapshot, &query, now)?,
             }),
+            Reviews {} => Ok(OwnerReply::Reviews {
+                reviews: data.tasks.pending_reviews(now),
+            }),
+            Decide {
+                id,
+                plan_id,
+                approve,
+            } => {
+                data.tasks
+                    .decide_review(&id, &plan_id, approve, now)
+                    .map_err(|_| Failure::ConfirmationExpired)?;
+                self.storage.save(&mut snapshot)?;
+                Ok(OwnerReply::Decided)
+            }
             Grants {} => Ok(OwnerReply::Grants {
                 grants: data
                     .tasks
@@ -340,6 +389,7 @@ impl Manager {
                 scope,
                 ttl_seconds,
                 timeout_seconds,
+                review_required,
                 rule,
             } => {
                 // The owner lock covers revision validation and the durable grant.
@@ -347,7 +397,11 @@ impl Manager {
                 if if_revision.is_some_and(|expected| expected != host.revision) {
                     return Err(Failure::AuthorizationChanged);
                 }
-                if uid == owner || uid == process::geteuid().as_raw() {
+                #[cfg(unix)]
+                let denied = uid == owner || uid == process::geteuid().as_raw();
+                #[cfg(windows)]
+                let denied = uid != zterminal_ipc::service::ASSISTANT;
+                if denied {
                     return Err(Failure::InvalidGrant);
                 }
                 let now = crate::adapters::epoch_seconds()?;
@@ -358,6 +412,7 @@ impl Manager {
                     scope,
                     expires_at: now.checked_add(ttl_seconds).ok_or(Failure::InvalidGrant)?,
                     timeout_seconds,
+                    review_required,
                     rule,
                 };
                 data.tasks
@@ -381,8 +436,20 @@ impl Manager {
             List => Ok(OwnerReply::Hosts {
                 hosts: std::mem::take(&mut data.hosts).into_values().collect(),
             }),
-            Inspect { id, profile } => {
+            Inspect {
+                id,
+                profile,
+                if_revision,
+            } => {
                 self.pending = None;
+                if let Some(expected) = if_revision
+                    && id
+                        .as_ref()
+                        .and_then(|id| data.hosts.get(id))
+                        .is_none_or(|h| h.revision != expected)
+                {
+                    return Err(Failure::AuthorizationChanged);
+                }
                 let id = match id {
                     Some(id) if data.hosts.contains_key(&id) => id,
                     Some(_) => return Err(Failure::NotFound),
@@ -398,12 +465,23 @@ impl Manager {
                     revision: random_id()?,
                 };
                 let token = random_id()?;
+                let (grants, affected) = data
+                    .tasks
+                    .grants(now)
+                    .filter(|g| g.host_id == host.id)
+                    .map(|g| (g.id.clone(), g.scope.clone()))
+                    .unzip();
                 self.pending = Some(Approval {
                     token: token.clone(),
                     host: host.clone(),
+                    grants,
                     created: Instant::now(),
                 });
-                Ok(OwnerReply::Challenge { token, host })
+                Ok(OwnerReply::Challenge {
+                    token,
+                    host,
+                    affected,
+                })
             }
             Test { id } => {
                 let entry = data.hosts.get(&id).ok_or(Failure::NotFound)?;
@@ -411,8 +489,13 @@ impl Manager {
                 ssh::verify_owner(&target, || data.vault.open(&target)).await?;
                 Ok(OwnerReply::Verified)
             }
-            Delete { id } => {
+            Delete { id, if_revision } => {
                 self.pending = None;
+                if let Some(expected) = if_revision
+                    && data.hosts.get(&id).is_none_or(|h| h.revision != expected)
+                {
+                    return Err(Failure::AuthorizationChanged);
+                }
                 data.hosts.remove(&id).ok_or(Failure::NotFound)?;
                 data.vault.forget(&id);
                 data.tasks.invalidate_host(&id, true, epoch_seconds()?);
@@ -457,6 +540,7 @@ mod tests {
             let mut pending = Some(Approval {
                 token: "nonce".into(),
                 host: example(),
+                grants: vec![],
                 created: Instant::now() - age,
             });
             assert_eq!(Approval::consume(&mut pending, token, pin).is_ok(), success);

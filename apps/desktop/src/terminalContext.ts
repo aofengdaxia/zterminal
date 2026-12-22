@@ -5,7 +5,7 @@ import { echoPrompt, emptyPrompt } from "./echoPrompt.ts";
 // Data from a PTY, including OSC markers, is untrusted. Automatic error
 // diagnostics are limited to categories. Accepted suggestions are tracked
 // separately for a one-shot answer in explainOutput.ts.
-const operatingSystems = new Set("macos linux ubuntu debian centos fedora rhel rockylinux rocky almalinux alpine opensuse arch amzn ol opencloudos anolis".split(" "));
+const operatingSystems = new Set("macos windows linux ubuntu debian centos fedora rhel rockylinux rocky almalinux alpine opensuse arch amzn ol opencloudos anolis".split(" "));
 const architectures = new Set("arm64 aarch64 arm armv7l x86_64 amd64 i386 i686 ppc64le riscv64 s390x".split(" "));
 const locations = new Map([["root", "根目录"], ["home", "主目录"], ["workspace", "主目录下"], ["logs", "日志目录"],
   ["config", "系统配置目录"], ["temp", "临时目录"], ["other", "其他目录"]]);
@@ -13,7 +13,7 @@ const locations = new Map([["root", "根目录"], ["home", "主目录"], ["works
 export function platform(fields: string[]) {
   const [id, version, arch, shell, release] = fields;
   const numeric = /^(?:\d{1,4}\.){0,3}\d{1,4}$/;
-  if (fields.length !== 5 || !["bash", "zsh"].includes(shell) || !numeric.test(release)) return;
+  if (fields.length !== 5 || !["bash", "zsh", "powershell"].includes(shell) || !numeric.test(release)) return;
   const os = operatingSystems.has(id) ? id : "Linux";
   const suffix = numeric.test(version) && version !== "0" ? " " + version : "";
   return [os + suffix, architectures.has(arch) ? arch : "", shell + " " + release].filter(Boolean).join(" · ");
@@ -24,7 +24,9 @@ export function platform(fields: string[]) {
 const programs = new Set(("ls cd pwd cat which type df du free top lsof ss ip dig ping netstat uptime ps mkdir cp mv rm chmod chown " +
   "docker docker-compose podman kubectl systemctl journalctl service git nginx curl wget ssh tar find grep head tail awk sed " +
   "apt apt-get yum dnf brew pip pip3 java python python3 node npm pnpm cargo rustc go uname date diskutil launchctl " +
-  "htop btop vm_stat memory_pressure ifconfig ipconfig iostat vmstat tree rg jq tmux vim zsh bash").split(" "));
+  "htop btop vm_stat memory_pressure ifconfig ipconfig iostat vmstat tree rg jq tmux vim zsh bash " +
+  "Get-Process Get-Service Get-ChildItem Get-Location Get-Date Get-PSDrive Get-ComputerInfo Get-CimInstance " +
+  "Get-NetAdapter Get-NetIPAddress Get-NetTCPConnection Get-Volume").split(" "));
 const words = new Set(("ps images image compose logs version start stop restart status reload enable disable pull build run up down inspect network " +
   "get pods services describe info list list-units show install update upgrade add commit branch diff checkout config nginx docker " +
   "mysql postgresql redis sshd ssh apache2 httpd / /tmp /etc/os-release /var/log . .. ~ -h -a -l -la -al -lh -lah -n -f " +
@@ -49,7 +51,7 @@ export function describeCommand(command: string) {
 
 // Only emit fixed categories. A failed command can contain a hostname,
 // a credential or arbitrary terminal output masquerading as a question.
-const missing = /command not found|not recognized|未找到命令|找不到命令/i;
+const missing = /command not found|not recognized|无法将.{1,80}识别为|未找到命令|找不到命令/i;
 const topics: [RegExp, string][] = [
   [/内存|\b(?:ram|memory)\b/i, "内存占用"],
   [/磁盘|硬盘|存储空间|\bdisk\b/i, "磁盘空间"],
@@ -117,7 +119,7 @@ type Attempt = {
 // Arm only on a user's Enter. Reading the displayed line at C also covers
 // the final characters of a command whose SSH echo arrived after Enter.
 export function monitorShell(term: Terminal, tag: string, remote: boolean, report: (question: string, intent?: string) => void,
-  boundary?: (type: "C" | "D", exitCode?: number) => void, completed?: (entry: Completed) => void) {
+  boundary?: (type: "C" | "D", exitCode?: number) => void, completed?: (entry: Completed) => void, bashHistory = false) {
   let system: string | undefined, role = "", place = "", hasStart = true;
   let attempt: Attempt | undefined;
   let timer: number | undefined;
@@ -189,7 +191,7 @@ export function monitorShell(term: Terminal, tag: string, remote: boolean, repor
       timer = window.setTimeout(ready, 120);
     }
   }
-  const osc = term.parser.registerOscHandler(633, data => {
+  const osc = term.parser.registerOscHandler(bashHistory ? 635 : 633, data => {
     if (data.length > 196 || !data.startsWith(tag + ";") || term.buffer.active.type !== "normal") return true;
     const [, type, ...parts] = data.split(";");
     if (type === "E") {

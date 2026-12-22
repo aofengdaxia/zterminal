@@ -2,6 +2,10 @@
 
 [交互原型](../README.md#试用交互原型) · [功能清单](features.md) · [系统架构](architecture.md) · [试点验收](requirements.md#6-试点验收清单)
 
+## Build 34 进展
+
+Linux 与 Windows 接入个人 SSH、双栏文件、模型与数据库，三端个人文件可按清单传送目录。受管任务支持无桌面主机管理、操作自检、审批、手册预检与双向恢复。见[试用指南](build34.md)和[账号设置](headless-quickstart.md)。下一轮优先验证 Windows 原生 WebView2、ConPTY、不同 SID 的管理与任务通道，以及 Windows OpenSSH 接收端。下面保留历史阶段的规划与验收用例。
+
 [Build 22](build22.md) 在 [Build 21](build21.md) 基础上增加桌面配对、助手授权入口和配置生成。日常试用先看[平台功能差异](implementation-status.md#不同平台能用什么)。Mac 桌面传输记录保存在本机。[跨机交办](paired-executor.md)已完成首轮隔离验证。
 
 ## 第三阶段进展

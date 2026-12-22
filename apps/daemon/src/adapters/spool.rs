@@ -26,6 +26,8 @@ pub struct Spool {
     pub len: usize,
     pub sha256: String,
     offset: usize,
+    sealed: usize,
+    writing: bool,
 }
 
 pub fn hex(digest: Digest) -> String {
@@ -62,6 +64,8 @@ impl Spool {
             len,
             sha256: String::new(),
             offset: 0,
+            sealed: 0,
+            writing: false,
         })
     }
 
@@ -80,26 +84,39 @@ impl Spool {
         self.finish(ctx).await
     }
 
+    // Only complete, authenticated chunks can be reused. A cancelled write
+    // invalidates the entire partial, so no two writes ever share a nonce.
+    pub fn prefix(&self) -> Option<usize> {
+        (!self.writing && self.sha256.is_empty()).then_some(self.sealed)
+    }
+
     pub async fn seal(&mut self, block: &mut Vec<u8>) -> Result<(), &'static str> {
         if !self.sha256.is_empty()
+            || self.writing
+            || self.offset != self.sealed
             || self.offset >= self.len
             || block.len() != (self.len - self.offset).min(CHUNK)
         {
             return Err("invalid_chunk");
         }
         let start = self.offset;
-        self.offset += block.len();
+        let end = start + block.len();
+        self.writing = true;
         self.key
             .seal_in_place_append_tag(nonce(start), Aad::empty(), block)
             .map_err(|_| "spool_unavailable")?;
         self.file
             .write_all(block)
             .await
-            .map_err(|_| "spool_unavailable")
+            .map_err(|_| "spool_unavailable")?;
+        self.sealed = end;
+        self.offset = end;
+        self.writing = false;
+        Ok(())
     }
 
     pub async fn finish(mut self, ctx: Context) -> Result<Self, &'static str> {
-        if self.offset != self.len {
+        if self.prefix() != Some(self.len) || self.offset != self.len {
             return Err("invalid_chunk");
         }
         self.file.flush().await.map_err(|_| "spool_unavailable")?;
@@ -115,7 +132,7 @@ impl Spool {
     }
 
     pub async fn next(&mut self) -> io::Result<Option<Zeroizing<Vec<u8>>>> {
-        if self.offset >= self.len {
+        if self.offset >= self.sealed {
             return Ok(None);
         }
         let n = (self.len - self.offset).min(CHUNK);
@@ -127,5 +144,42 @@ impl Spool {
         self.offset += n;
         data.truncate(n);
         Ok(Some(data))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn a_partial_can_only_append_after_rechecking_complete_chunks() {
+        let mut spool = Spool::download(CHUNK + 3).unwrap();
+        let start = vec![7; CHUNK];
+        let end = vec![1, 2, 3];
+        spool.seal(&mut start.clone()).await.unwrap();
+        assert_eq!(spool.prefix(), Some(CHUNK));
+        spool.rewind().await.unwrap();
+        assert_eq!(spool.seal(&mut start.clone()).await, Err("invalid_chunk"));
+        assert_eq!(*spool.next().await.unwrap().unwrap(), start);
+        assert!(spool.next().await.unwrap().is_none());
+        spool.seal(&mut end.clone()).await.unwrap();
+        let mut digest = Context::new(&SHA256);
+        digest.update(&start);
+        digest.update(&end);
+        let mut finished = spool.finish(digest).await.unwrap();
+        assert_eq!(finished.prefix(), None);
+        assert_eq!(*finished.next().await.unwrap().unwrap(), start);
+        assert_eq!(*finished.next().await.unwrap().unwrap(), end);
+        assert!(finished.next().await.unwrap().is_none());
+    }
+
+    #[tokio::test]
+    async fn interrupted_write_cannot_be_reused_even_after_rewind() {
+        let mut spool = Spool::download(3).unwrap();
+        spool.writing = true;
+        spool.rewind().await.unwrap();
+        assert_eq!(spool.prefix(), None);
+        assert_eq!(spool.seal(&mut vec![1, 2, 3]).await, Err("invalid_chunk"));
+        assert!(spool.finish(Context::new(&SHA256)).await.is_err());
     }
 }

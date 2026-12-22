@@ -23,6 +23,7 @@ use zterminal_ipc::tasks::Incoming;
 use zterminal_protocol::{
     VisibleHost,
     audit::Event,
+    runbook::{Access, Target},
     tasks::{Grant, Output, OutputPage, Progress, Reply, Request, Rule, State, Summary, Task},
 };
 
@@ -145,6 +146,11 @@ pub(super) async fn handle(service: Shared, uid: u32, request: Request, mut stre
                 "request_conflict",
                 "not_resumable",
                 "outcome_uncertain",
+                "plan_changed",
+                "step_not_ready",
+                "review_required",
+                "review_expired",
+                "review_rejected",
             ]
             .into_iter()
             .find(|s| *s == code)
@@ -168,6 +174,7 @@ fn preflight(
     ledger: &Ledger,
     uid: u32,
     request: &Request,
+    step: Option<&zterminal_protocol::runbook::RunStep>,
     now: u64,
 ) -> Result<Grant, &'static str> {
     match request {
@@ -186,7 +193,11 @@ fn preflight(
             let Rule::Upload { sha256, .. } = &grant.rule else {
                 unreachable!()
             };
-            ledger.authorize(uid, job, Some((*bytes, sha256)), now)?;
+            if let Some(step) = step {
+                ledger.authorize_step(uid, step, Some((*bytes, sha256)), now)?;
+            } else {
+                ledger.authorize(uid, job, Some((*bytes, sha256)), now)?;
+            }
             Ok(grant.clone())
         }
         Request::Resume { task_id, bytes } => {
@@ -214,6 +225,18 @@ async fn dispatch(
     if let Request::Fetch { task_id } = &request {
         return downloads::fetch(service, uid, task_id, stream).await;
     }
+    // Preview and inspect are read-only. Resolve a versioned step into an
+    // existing fixed operation before accepting bytes; re-check it at commit.
+    let (request, run_step) = match request {
+        Request::RunStep { step } => {
+            let (snapshot, now) = service.lock().await.snapshot().await?;
+            (
+                snapshot.data.tasks.step_request(uid, &step, now)?,
+                Some(step),
+            )
+        }
+        r => (r, None),
+    };
     let download = matches!(request, Request::Download { .. });
     let logs = matches!(request, Request::ReadLogs { .. });
     let plan = match &request {
@@ -235,7 +258,7 @@ async fn dispatch(
     ) {
         let grant = {
             let (s, now) = service.lock().await.snapshot().await?;
-            let grant = preflight(&s.data.tasks, uid, &request, now)?;
+            let grant = preflight(&s.data.tasks, uid, &request, run_step.as_ref(), now)?;
             if let Some((job, scope)) = plan {
                 follow = s.data.tasks.follow_grant(uid, job, scope, now)?;
             }
@@ -264,7 +287,45 @@ async fn dispatch(
     let mut resume = false;
     let mut cleanup = false;
     let (task, grant) = match request {
-        Request::Status {} | Request::Fetch { .. } => unreachable!(),
+        Request::Status {} | Request::Fetch { .. } | Request::RunStep { .. } => unreachable!(),
+        Request::Inspect {} => {
+            let hosts = data
+                .hosts
+                .values()
+                .filter_map(|host| {
+                    let permissions = ledger.scopes(uid, &host.id, now);
+                    (!permissions.is_empty()).then(|| Target {
+                        id: host.id.clone(),
+                        alias: host.profile.alias.clone(),
+                        environment: host.profile.environment.clone(),
+                        permissions,
+                    })
+                })
+                .collect();
+            return Ok(Reply::Access {
+                access: Access {
+                    status: zterminal_core::status(),
+                    observed_at: now,
+                    hosts,
+                },
+            });
+        }
+        Request::Preview { book } => {
+            return Ok(Reply::Plan {
+                plan: ledger.preview(uid, &book, now)?,
+            });
+        }
+        Request::RequestReview { book, plan_id } => {
+            let plan = ledger.request_review(
+                uid,
+                &book,
+                &plan_id,
+                random_id().map_err(Failure::code)?,
+                now,
+            )?;
+            manager.storage.save(&mut snapshot).map_err(Failure::code)?;
+            return Ok(Reply::Plan { plan });
+        }
         Request::Output { task_id, after } => {
             return Ok(Reply::Output {
                 page: manager.active.output(ledger, uid, &task_id, after, now)?,
@@ -330,6 +391,12 @@ async fn dispatch(
                     parent
                 },
             );
+            if task.action == zterminal_protocol::Action::Download && task.state == State::Cancelled
+            {
+                manager.storage.save(&mut snapshot).map_err(Failure::code)?;
+                manager.active.downloads.discard(&task_id);
+                return Ok(reply);
+            }
             if task.state != State::Cancelling {
                 return Ok(reply);
             }
@@ -341,6 +408,14 @@ async fn dispatch(
             // An interrupted transfer needs a new, authenticated cleanup session.
             cleanup = true;
             (task, grant)
+        }
+        Request::ResumeDownload { task_id } => {
+            let grant = ledger.resumable(uid, &task_id, now)?;
+            if !matches!(grant.rule, Rule::Download { .. }) {
+                return Err("not_resumable".into());
+            }
+            resume = true;
+            (ledger.resume(uid, &task_id, now)?, grant)
         }
         Request::Resume { task_id, .. } => {
             let grant = ledger.resumable(uid, &task_id, now)?;
@@ -358,7 +433,9 @@ async fn dispatch(
         | Request::Stream { job, .. }
         | Request::Upload { job, .. } => {
             let file = body.as_ref().map(|b| (b.len, b.sha256.as_str()));
-            let admission = if logs {
+            let admission = if let Some(step) = &run_step {
+                ledger.authorize_step(uid, step, file, now)?
+            } else if logs {
                 ledger.read_logs(uid, &job, now)?
             } else if download {
                 ledger.download(uid, &job, now)?
@@ -385,6 +462,9 @@ async fn dispatch(
     if manager.active.workers.len() >= 4 {
         return Err("busy".into());
     }
+    if let Some(step) = run_step {
+        ledger.bind_step(&task, &step)?;
+    }
     if let Some(check) = follow {
         ledger.bind_check(&task, check);
     }
@@ -393,6 +473,9 @@ async fn dispatch(
     let target = target(host).map_err(Failure::code)?;
     data.vault.ready(&grant.host_id).map_err(Failure::code)?;
     manager.storage.save(&mut snapshot).map_err(Failure::code)?;
+    if resume && matches!(grant.rule, Rule::Download { .. }) {
+        body = manager.active.downloads.partial(&task.id, &grant);
+    }
     let work = manager.active.track(
         task,
         grant,
@@ -485,10 +568,23 @@ async fn step(service: &Shared, work: Work) -> Option<Work> {
         let ledger = &mut snapshot.data.tasks;
         let now = epoch_seconds()?;
         let download = matches!(result, Ok(Output::Download { .. }));
-        if (download || matches!(grant.rule, Rule::ReadLogs { .. })) && *control.stop.borrow() {
+        if matches!(grant.rule, Rule::Download { .. } | Rule::ReadLogs { .. })
+            && *control.stop.borrow()
+        {
             result = Err(Cancelled);
         }
-        let staged = download && result.is_ok() && ledger.grant_for(grant.uid, &id, now).is_ok();
+        let interrupted = matches!(grant.rule, Rule::Download { .. })
+            && matches!(
+                result,
+                Err(zterminal_core::tasks::TaskFailure::Interrupted(_) | Unknown("timeout"))
+            )
+            && control
+                .body
+                .as_ref()
+                .and_then(Spool::prefix)
+                .is_some_and(|n| n > 0);
+        let staged = (interrupted || download && result.is_ok())
+            && ledger.grant_for(grant.uid, &id, now).is_ok();
         ledger.save_output(&id, control.lines.borrow().clone());
         ledger.finish(&id, result, elapsed, *progress.borrow(), now);
         // Commit the upload outcome and the independent check admission

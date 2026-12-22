@@ -60,13 +60,17 @@ fn zsh_startup(cmd: &mut CommandBuilder) -> std::io::Result<tempfile::TempDir> {
 }
 
 #[cfg(windows)]
-fn shell(_: Option<[u8; 16]>) -> Result<CommandBuilder, ()> {
+fn shell(marker: Option<[u8; 16]>) -> Result<CommandBuilder, ()> {
     let root = std::path::PathBuf::from(std::env::var_os("SystemRoot").ok_or(())?);
     if !root.is_absolute() {
         return Err(());
     }
     let mut cmd = CommandBuilder::new(root.join(r"System32\WindowsPowerShell\v1.0\powershell.exe"));
     cmd.arg("-NoLogo");
+    if let Some(marker) = marker {
+        cmd.args(["-NoExit", "-Command"]);
+        cmd.arg(zterminal_shell::powershell(marker));
+    }
     Ok(cmd)
 }
 

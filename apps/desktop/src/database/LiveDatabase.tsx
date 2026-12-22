@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useEffectEvent, useLayoutEffect, useRef, useState } from "react";
 import {
   Archive,
   ArchiveRestore,
@@ -40,9 +40,15 @@ import {
   type Session,
   type Table,
 } from "./client";
+import { Modal } from "../preview/Views";
+import { draftKey, draftNotice, queryLabel, type Drafts } from "./sqlDrafts";
 import "./live.css";
 
-export function LiveDatabase() {
+type Title = { title: (name?: string) => void };
+export function LiveDatabase({title}: Title) {
+  const [drafts] = useState<Drafts>(()=>new Map());
+  const [leaving,leave] = useState(false);
+  useCloseWarning(()=>draftNotice(drafts));
   const [session, set] = useState<Session>();
   const active = useRef(true);
   const id = useRef<string | undefined>(undefined);
@@ -59,23 +65,35 @@ export function LiveDatabase() {
     set(opened);
   }
   if (!session) return <ConnectForm connect={connect} />;
-  return (
-    <Workbench
-      session={session}
-      disconnect={() => {
-        closeSession(session.id);
-        id.current = undefined;
-        set(undefined);
-      }}
-    />
-  );
+  function end(discard: boolean) {
+    if (!id.current) return;
+    if (discard) drafts.clear();
+    closeSession(id.current);
+    id.current = undefined;
+    leave(false);
+    title(undefined);
+    set(undefined);
+  }
+  return <>
+    <Workbench session={session} drafts={drafts} title={title}
+      disconnect={()=>draftNotice(drafts)?leave(true):end(false)}/>
+    {leaving && <Modal title="断开数据库连接？" close={()=>leave(false)}>
+      <p>{draftNotice(drafts)?.replace("关闭将丢弃草稿。","保留后可在本标签重新连接相同数据库时恢复。")}</p>
+      <p>草稿只保留在当前标签内存中。查询结果和写入权限将清除。</p>
+      <div className="modal-actions">
+        <button className="secondary" onClick={()=>leave(false)}>取消</button>
+        <button className="secondary" onClick={()=>end(true)}>丢弃草稿并断开</button>
+        <button className="primary" onClick={()=>end(false)}>保留草稿并断开</button>
+      </div>
+    </Modal>}
+  </>;
 }
 
-type Sheet = Query & { source: string; time: number; selection: boolean };
+type Sheet = Query & { source: string; statement: string; database: string; at: string; time: number; selection: boolean };
 type Mode = "data" | "structure" | "sql";
 const same = (a: Table, b?: Table) => a.name === b?.name && a.schema === b.schema;
 
-function Workbench({ session, disconnect }: { session: Session; disconnect: () => void }) {
+function Workbench({ session, drafts, title, disconnect }: Title & { session: Session; drafts: Drafts; disconnect: () => void }) {
   const { id, profile } = session;
   const [database, setDatabase] = useState(profile.database);
   const [catalog, setCatalog] = useState(session.catalog);
@@ -84,7 +102,7 @@ function Workbench({ session, disconnect }: { session: Session; disconnect: () =
   const [clipboard, setClipboard] = useState<{ target: string; sql: string }>();
   const [draft, setDraft] = useState(false);
   const [write, setWrite] = useState(false);
-  const [mode, switchMode] = useState<Mode>("data");
+  const [mode, switchMode] = useState<Mode>(()=>drafts.has(draftKey(profile,database))?"sql":"data");
   const [table, setTable] = useState<Table>();
   const [data, setData] = useState<Data>();
   const [page, setPage] = useState(startPage);
@@ -94,14 +112,29 @@ function Workbench({ session, disconnect }: { session: Session; disconnect: () =
   const [busy, setBusy] = useState("");
   const [error, setError] = useState("");
   const [notice, message] = useState("");
-  const [text, setText] = useState("");
-  const [selected, select] = useState(false);
+  const [text, setText] = useState(()=>drafts.get(draftKey(profile,database))?.text ?? "");
+  const [selected, select] = useState<string>();
+  const [attempt, attempted] = useState<{statement: string; at: string}>();
   const [result, setResult] = useState<Sheet>();
   const [collapsed, collapse] = useState(false);
   const [compact, setCompact] = useState(false);
   const [overlay, show] = useState(false);
   const root = useRef<HTMLDivElement>(null);
   const input = useRef<HTMLTextAreaElement>(null);
+  // WebKit can fire a native textarea select event without React's
+  // synthetic onSelect (for example after selecting with the keyboard).
+  useEffect(()=>{
+    const field=input.current;
+    if(!field || mode!=="sql") return;
+    const update=()=>select(field.selectionStart===field.selectionEnd ? undefined :
+      field.value.slice(field.selectionStart,field.selectionEnd).trim());
+    field.addEventListener("select",update);
+    field.addEventListener("selectionchange",update);
+    return ()=>{
+      field.removeEventListener("select",update);
+      field.removeEventListener("selectionchange",update);
+    };
+  },[mode,database]);
   const pending = !!edits.length;
   const locked = !!busy || pending || draft || !!clipboard || !!form;
   const schema = data?.schema ?? definition;
@@ -127,11 +160,14 @@ function Workbench({ session, disconnect }: { session: Session; disconnect: () =
         ? destination + " 有 " + edits.length + " 行待提交。关闭将丢弃这些更改，不会自动提交。"
         : undefined,
   );
-  useCloseWarning(
-    !busy && text.trim() && (result?.source !== text || result.selection)
-      ? target + " 中的 SQL 草稿尚未保存，关闭将丢弃草稿。"
-      : undefined,
-  );
+  const updateTitle = useEffectEvent(()=>title((env==="生产" ? "生产 · " : "") + profile.name + " / " + database));
+  useEffect(()=>{ updateTitle(); }, [profile, database]);
+  useLayoutEffect(()=>{
+    const key=draftKey(profile,database);
+    if(!text.trim()) drafts.delete(key);
+    else drafts.set(key,{text, label:profile.name+" / "+database,
+      dirty:result?.source!==text || result.selection});
+  },[database,profile,drafts,text,result]);
 
   useEffect(() => {
     const observer = new ResizeObserver(([entry]) => {
@@ -171,11 +207,14 @@ function Workbench({ session, disconnect }: { session: Session; disconnect: () =
     if (db !== database) {
       setDatabase(db);
       setWrite(false);
-      setText("");
-      select(false);
+      const saved = drafts.get(draftKey(profile,db));
+      setText(saved?.text ?? "");
+      select(undefined);
       setResult(undefined);
+      attempted(undefined);
       setDefinition(undefined);
-      switchMode("data");
+      switchMode(saved ? "sql" : "data");
+      if (saved) message("已恢复 " + db + " 的 SQL 草稿，尚未执行。");
       setTable(undefined);
       setData(undefined);
     } else if (!next.relations.some((r) => same(r, table))) {
@@ -377,10 +416,13 @@ function Workbench({ session, disconnect }: { session: Session; disconnect: () =
     void perform("正在执行 SQL", async () => {
       const start = performance.now();
       setResult(undefined);
+      const at=new Date().toLocaleTimeString();
+      attempted({statement,at});
+      select(selection || undefined);
       const response = await run<Query>({ kind: "sql", text: statement, write });
       setResult({
         ...response,
-        source: text,
+        source: text, statement, database, at,
         time: Math.round(performance.now() - start),
         selection: !!selection,
       });
@@ -395,8 +437,11 @@ function Workbench({ session, disconnect }: { session: Session; disconnect: () =
     if (next === "structure" && table) return void perform("正在读取表结构", () => readStructure(table));
     switchMode(next);
     if (next === "data" && table && !data) reload(page);
-    if (next === "sql") select(false);
+    if (mode!=="sql" && next === "sql") select(undefined);
   }
+  const changed = result && (result.source!==text || result.statement!==(selected ?? text.trim()));
+  const summary = result && (result.database+" · "+result.at+" · "+result.grid.rows.length+" 行"+
+    (result.grid.more?"（已截断）":"")+" · "+queryLabel(result.statement));
   const query = schema ? "SELECT * FROM " + schema.qualified + " LIMIT 100;" : "SELECT 1;";
   return (
     <div
@@ -555,7 +600,7 @@ function Workbench({ session, disconnect }: { session: Session; disconnect: () =
                 <button
                   disabled={locked || !result?.grid.rows.length || result.grid.binary}
                   onClick={() => files("export_result")}
-                  title="仅导出已返回的查询结果"
+                  title={summary ? "仅导出上次已返回的结果 · "+summary : "执行查询后可导出已返回的行"}
                 >
                   <Download />
                   导出结果
@@ -566,14 +611,23 @@ function Workbench({ session, disconnect }: { session: Session; disconnect: () =
                   input={input}
                   text={text}
                   busy={!!busy}
-                  select={select}
-                  change={setText}
+                  select={(hasSelection)=> {
+                    const field=input.current;
+                    select(hasSelection && field ? field.value.slice(field.selectionStart,field.selectionEnd).trim() : undefined);
+                  }}
+                  change={value=>{select(undefined); setText(value);}}
                   run={sql}
                   limit={131072}
                   placeholder="输入一条 SQL，或选中一条运行…"
                 />
+                {result && <div className="sql-provenance" role="status">
+                  <span title={summary}>上次执行 · {summary}</span>
+                  {changed && <strong>{selected !== undefined ? "当前选区尚未运行" : "当前 SQL 尚未运行"} · 导出上次结果</strong>}
+                </div>}
                 {!result ? (
-                  <p className="db-empty">每次在独立连接上执行一条 SQL，最多显示 500 行。</p>
+                  <p className="db-empty">{attempt
+                    ? database+" · "+attempt.at+" · "+queryLabel(attempt.statement)+(busy?" · 等待结果":" · 未取得可导出的结果")
+                    : "每次在独立连接上执行一条 SQL，最多显示 500 行。"}</p>
                 ) : !result.grid.rows.length ? (
                   <p className="db-empty" role="status">
                     执行成功 · 返回 0 行 · 影响 {result.grid.affected} 行 · {result.time} ms
@@ -583,7 +637,7 @@ function Workbench({ session, disconnect }: { session: Session; disconnect: () =
                     key={result.token}
                     label="查询结果"
                     caption={
-                      (result.source !== text ? "上次结果" : result.selection ? "选区结果" : "查询结果") +
+                      (changed ? "上次结果" : result.selection ? "选区结果" : "查询结果") +
                       " · " +
                       result.time +
                       " ms"

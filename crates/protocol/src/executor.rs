@@ -1,5 +1,6 @@
 //! One typed operation per forced SSH command. Intentionally independent of
 //! local socket selection, caller identities, admin requests and legacy upload.
+use crate::runbook::{Book, RunStep};
 use crate::tasks::{MAX_UPLOAD, Reply, Request, Submission};
 use serde::{Deserialize, Serialize};
 
@@ -33,6 +34,17 @@ pub struct Response {
 #[derive(Serialize, Deserialize)]
 #[serde(tag = "action", rename_all = "snake_case", deny_unknown_fields)]
 pub enum Operation {
+    Inspect {},
+    Preview {
+        book: Book,
+    },
+    RequestReview {
+        book: Book,
+        plan_id: String,
+    },
+    RunStep {
+        step: RunStep,
+    },
     Status {},
     List {},
     Check {
@@ -49,6 +61,9 @@ pub enum Operation {
         job: Submission,
         check_scope: String,
         bytes: usize,
+    },
+    ResumeDownload {
+        task_id: String,
     },
     Resume {
         task_id: String,
@@ -79,6 +94,13 @@ impl Call {
     pub fn new(name: &str, request: &Request) -> Option<Self> {
         use Operation::*;
         let operation = match request {
+            Request::Inspect {} => Inspect {},
+            Request::Preview { book } => Preview { book: book.clone() },
+            Request::RequestReview { book, plan_id } => RequestReview {
+                book: book.clone(),
+                plan_id: plan_id.clone(),
+            },
+            Request::RunStep { step } => RunStep { step: step.clone() },
             Request::Status {} => Status {},
             Request::List {} => List {},
             Request::Check { job } => Check { job: job.clone() },
@@ -96,6 +118,9 @@ impl Call {
                 job: job.clone(),
                 check_scope: check_scope.clone(),
                 bytes: *bytes,
+            },
+            Request::ResumeDownload { task_id } => ResumeDownload {
+                task_id: task_id.clone(),
             },
             Request::Resume { task_id, bytes } => Resume {
                 task_id: task_id.clone(),
@@ -130,12 +155,23 @@ impl Call {
         self.version == VERSION
             && valid_name(name)
             && self.executor == name
+            && match &self.operation {
+                Operation::Preview { book } => book.valid(),
+                Operation::RequestReview { book, plan_id } => {
+                    book.valid()
+                        && plan_id.len() == 64
+                        && plan_id.bytes().all(|c| c.is_ascii_hexdigit())
+                }
+                Operation::RunStep { step } => step.valid(),
+                _ => true,
+            }
             && self.operation.upload_size().is_none_or(|n| n <= MAX_UPLOAD)
     }
 }
 impl Operation {
     pub fn upload_size(&self) -> Option<usize> {
         match self {
+            Self::RunStep { step } => step.bytes,
             Self::Upload { bytes, .. }
             | Self::Deliver { bytes, .. }
             | Self::Resume { bytes, .. } => Some(*bytes),
@@ -144,6 +180,10 @@ impl Operation {
     }
     pub fn request(self) -> Request {
         match self {
+            Self::Inspect {} => Request::Inspect {},
+            Self::Preview { book } => Request::Preview { book },
+            Self::RequestReview { book, plan_id } => Request::RequestReview { book, plan_id },
+            Self::RunStep { step } => Request::RunStep { step },
             Self::Status {} => Request::Status {},
             Self::List {} => Request::List {},
             Self::Check { job } => Request::Check { job },
@@ -159,6 +199,7 @@ impl Operation {
                 check_scope,
                 bytes,
             },
+            Self::ResumeDownload { task_id } => Request::ResumeDownload { task_id },
             Self::Resume { task_id, bytes } => Request::Resume { task_id, bytes },
             Self::Get { task_id } => Request::Get { task_id },
             Self::Lookup { request_id } => Request::Lookup { request_id },

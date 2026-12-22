@@ -19,15 +19,16 @@ pub(super) struct Batch {
 
 #[derive(serde::Serialize)]
 pub struct Prepared {
-    id: String,
-    files: Vec<Source>,
+    pub(super) id: String,
+    pub(super) files: Vec<Source>,
 }
 
 #[derive(serde::Serialize)]
-struct Source {
-    name: String,
-    bytes: u64,
-    token: String,
+pub(super) struct Source {
+    pub(super) name: String,
+    pub(super) bytes: u64,
+    pub(super) token: String,
+    pub(super) directory: bool,
 }
 
 impl Browser {
@@ -46,7 +47,7 @@ impl Browser {
             if !path.is_absolute() || !path.symlink_metadata().is_ok_and(|m| m.is_file()) {
                 return Err(error);
             }
-            let path = path.canonicalize().map_err(|_| error)?;
+            let path = crate::local_fs::checked_path(&path).map_err(|_| error)?;
             self.allowed(&path)?;
             let name = path
                 .file_name()
@@ -65,11 +66,12 @@ impl Browser {
             items.insert(
                 token.clone(),
                 Item {
+                    stamp: Stamp::read(&path, &meta)?,
                     path,
-                    stamp: Stamp::from(&meta),
                 },
             );
             files.push(Source {
+                directory: false,
                 name,
                 bytes: meta.len(),
                 token,
@@ -86,6 +88,7 @@ impl Browser {
     }
 
     pub fn discard_uploads(&mut self, id: &str) {
+        self.discard_tree(id);
         if self.uploads.as_ref().is_some_and(|batch| batch.id == id) {
             self.uploads = None;
         }
@@ -113,14 +116,14 @@ impl Browser {
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, unix))]
 mod tests {
     use super::*;
     use std::{fs, os::unix::fs::symlink};
 
     #[test]
     fn selections_are_bound_to_one_destination_and_never_expose_paths_or_allow_editing() {
-        let (_temp, mut browser) = super::super::tests::fixture();
+        let (_temp, mut browser) = super::super::fixture();
         let home = browser.home.clone();
         let a = home.join("first.zip");
         let b = home.join("第二个");
@@ -179,7 +182,7 @@ mod tests {
 
     #[test]
     fn unsafe_members_reject_the_entire_selection() {
-        let (_temp, mut browser) = super::super::tests::fixture();
+        let (_temp, mut browser) = super::super::fixture();
         let home = browser.home.clone();
         let good = home.join("plain");
         fs::write(&good, b"data").unwrap();

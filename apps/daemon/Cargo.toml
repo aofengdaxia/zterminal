@@ -15,19 +15,27 @@ zterminal-protocol.workspace = true
 serde.workspace = true
 tokio = { workspace = true, features = ["signal", "sync", "fs"] }
 
-[target.'cfg(target_os = "linux")'.dependencies]
+[target.'cfg(any(target_os = "linux", windows))'.dependencies]
 zterminal-ssh.workspace = true
+clap = { version = "4", features = ["derive"] }
+rpassword = "7.5.5"
 ring = "0.17.14"
 russh = { version = "0.66.2", default-features = false, features = ["ring"] }
 russh-sftp = "4.0.0"
-secret-service = { version = "6.0.0", default-features = false, features = ["rt-tokio", "crypto-rust"] }
 serde_json.workspace = true
 tempfile = "3"
-rustix = { version = "1", features = ["process", "fs"] }
 zeroize = "1.9"
+
+[target.'cfg(windows)'.dependencies]
+zterminal-platform.workspace = true
+
+[target.'cfg(target_os = "linux")'.dependencies]
+secret-service = { version = "6.0.0", default-features = false, features = ["rt-tokio", "crypto-rust"] }
+rustix = { version = "1", features = ["process", "fs"] }
 
 [target.'cfg(target_os = "linux")'.dev-dependencies]
 zterminal-shell.workspace = true
 command-fds = "0.3.4"
 portable-pty = "0.9.0"
+[target.'cfg(any(target_os="linux",windows))'.dev-dependencies]
 rand = "0.10"

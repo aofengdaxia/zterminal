@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from "react";
 import { sshHost } from "./connectionFields";
 import { Channel } from "@tauri-apps/api/core";
-import { macHosts, macHostsSupported, type SavedHost } from "../owner";
+import { personalHosts, localTerminalSupported, type SavedHost } from "../owner";
 import {
   request,
   errorText,
@@ -56,7 +56,7 @@ export function useConnection(connected: (session: Session) => void) {
     try {
       const [list, ssh] = await Promise.all([
         request<Connection[]>({ op: "list" }),
-        macHostsSupported() ? macHosts({ op: "list" }) : undefined,
+        localTerminalSupported() ? personalHosts({ op: "list" }) : undefined,
       ]);
       if (turn !== listVersion.current) return;
       setSaved(list);

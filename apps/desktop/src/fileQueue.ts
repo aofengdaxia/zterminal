@@ -1,10 +1,12 @@
 import type { Side } from "./useFileDirectory";
 export type SendRequest =
+  | { op: "tree"; batch: string; token: string }
   | { op: "upload"; directory: string; token?: string; drop_token?: string }
   | { op: "download"; source: string; bytes: number; folder?: string };
 export type QueueItem = {
   name: string;
   bytes: number;
+  directory?: boolean;
   request: SendRequest;
   state:
     | "waiting"
@@ -80,6 +82,16 @@ export async function processQueue(
     publish({ ...plan, phase: "running", items: [...items] });
     const receipt = await send(items[i]);
     items[i] = { ...items[i], ...receipt };
+    if (items[i].directory && receipt.state !== "completed") {
+      // No descendant may be sent into a folder that was not created
+      // by this queue. A sibling can still proceed after explicit review.
+      const prefix = items[i].name + "/";
+      for (let j = i + 1; j < items.length; j++) {
+        if (items[j].state === "waiting" && items[j].name.startsWith(prefix))
+          items[j] = { ...items[j], state: "skipped", detail: "上级文件夹未确认创建" };
+      }
+      break;
+    }
     if (receipt.state !== "completed" && receipt.state !== "conflict") break;
   }
   return { ...plan, items, phase: items.some((i) => i.state === "waiting") ? "held" : "done" };

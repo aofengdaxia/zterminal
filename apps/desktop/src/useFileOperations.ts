@@ -24,7 +24,7 @@ type Operation =
   | { op: "remote"; directory: string; entry: DirectoryEntry; action: Action }
   | { op: "create_local"; folder: string; name: string }
   | { op: "create_remote"; directory: string; name: string };
-type Prepared = { id: string; files: { token: string; bytes: number; name: string }[] };
+type Prepared = { id: string; files: { token: string; bytes: number; name: string; directory?: boolean }[] };
 const code = (err: unknown) => (typeof err === "string" ? err : "session_closed");
 
 export function useFileOperations(session: string, host: string, local: FolderView, remote: FolderView) {
@@ -42,7 +42,8 @@ export function useFileOperations(session: string, host: string, local: FolderVi
   const [result, announce] = useState("");
   const [error, fail] = useState("");
   const planned = !!queue && queue.phase !== "done";
-  const blocked = !!busy || planned || local.loading || remote.loading;
+  const unresolved = local.unresolved || remote.unresolved;
+  const blocked = !!busy || planned || local.loading || remote.loading || unresolved;
   const uploadable = !blocked && !!remote.dir && remote.dir.path !== "/";
   const hasDestination = !!local.dir?.folder && local.dir.can_download !== false;
   const downloadable = uploadable && hasDestination;
@@ -104,7 +105,7 @@ export function useFileOperations(session: string, host: string, local: FolderVi
     };
     try {
       const run = () => invoke("mac_transfer", { id: session, request, progress: channel });
-      await (request.op === "upload" || request.op === "download" ? trackTransfer(run) : run());
+      await (request.op === "upload" || request.op === "download" || request.op === "tree" ? trackTransfer(run) : run());
       return { state: "completed", task: id };
     } catch (err) {
       const { reason, task } = transferFailure(err, id);
@@ -128,7 +129,7 @@ export function useFileOperations(session: string, host: string, local: FolderVi
     if (
       !live.current ||
       locked.current ||
-      (request.op === "local" || request.op === "create_local" ? local.loading || planned : blocked)
+      (request.op === "local" || request.op === "create_local" ? local.loading || local.unresolved || planned : blocked)
     )
       return false;
     lock(pending);
@@ -205,7 +206,7 @@ export function useFileOperations(session: string, host: string, local: FolderVi
     halt(true);
   }
   function includeItem(item: QueueItem, checked: boolean) {
-    if (locked.current) return;
+    if (locked.current || item.directory) return;
     setQueue((plan) =>
       plan?.phase === "review"
         ? {
@@ -273,6 +274,7 @@ export function useFileOperations(session: string, host: string, local: FolderVi
   async function send(side: Side, rows: Row[], elsewhere = false, batch?: string) {
     const dir = remote.dir;
     const up = side === "local";
+    const tree = !batch && !elsewhere && rows.length === 1 && rows[0].kind === "directory";
     if (
       locked.current ||
       blocked ||
@@ -281,11 +283,47 @@ export function useFileOperations(session: string, host: string, local: FolderVi
       dir.path === "/" ||
       !rows.length ||
       rows.length > 96 ||
-      rows.some((row) => !eligible(row) || (up && !row.token)) ||
+      rows.some((row) => (!tree && !eligible(row)) || (up && !row.token)) ||
       (!up && !downloadable && !elsewhere) ||
       (elsewhere && rows.length > 1)
     ) {
       discard(batch);
+      return;
+    }
+    const localPath = batch
+      ? "本机所选文件"
+      : "本机 " + (local.dir?.label ? local.dir.label + " · " : "") + (local.dir?.path ?? "");
+    const remotePath = host + " " + dir.path;
+    const route = {
+      side,
+      source: up ? localPath : remotePath,
+      destination: up ? remotePath : localPath,
+    };
+    if (tree) {
+      lock("正在核对文件夹内容和目标目录…");
+      setQueue(undefined);
+      try {
+        const manifest = await invoke<Prepared>("mac_upload_sources", {
+          id: session,
+          request: up
+            ? { op: "tree_upload", token: rows[0].token, directory: dir.path }
+            : { op: "tree_download", source: joinPath(dir.path, rows[0].name), folder: local.dir?.folder },
+        });
+        if (!live.current) return discard(manifest.id);
+        setQueue({
+          ...route,
+          phase: "review",
+          batch: manifest.id,
+          items: manifest.files.map(({ name, bytes, token, directory }) => ({
+            name, bytes, directory, state: "waiting",
+            request: { op: "tree", batch: manifest.id, token },
+          })),
+        });
+      } catch (err) {
+        fail(message(code(err)));
+      } finally {
+        unlock();
+      }
       return;
     }
     const items: QueueItem[] = rows.map((row) => ({
@@ -314,22 +352,17 @@ export function useFileOperations(session: string, host: string, local: FolderVi
       }
       return;
     }
-    const localPath = batch
-      ? "本机所选文件"
-      : "本机 " + (local.dir?.label ? local.dir.label + " · " : "") + (local.dir?.path ?? "");
-    const remotePath = host + " " + dir.path;
     clear();
     setQueue({
-      side,
+      ...route,
       phase: "review",
       items,
       batch,
-      source: up ? localPath : remotePath,
-      destination: up ? remotePath : localPath,
     });
   }
   async function upload(drop_token?: string, count?: number) {
     if (locked.current || planned) return;
+    if (unresolved) return fail("地址尚未确认，请先打开目录或选择保留原目录。");
     if (!remote.dir || !uploadable) return fail("请先打开可写的远程目录，不能上传到根目录。");
     const directory = remote.dir.path;
     if (drop_token && (count ?? 1) === 1) {

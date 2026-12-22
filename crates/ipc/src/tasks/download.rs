@@ -1,9 +1,10 @@
 //! Publish a verified download without replacement in the caller's private
-//! directory. Linux uses an anonymous file, macOS a private temporary name.
+//! directory. Linux uses an anonymous file, macOS and Windows a private temporary name.
 use super::*;
 #[cfg(target_os = "linux")]
 use rustix::fs::{AtFlags, CWD, linkat};
 use sha2::{Digest, Sha256};
+#[cfg(unix)]
 use std::os::unix::fs::MetadataExt;
 #[cfg(target_os = "linux")]
 use std::os::unix::io::AsRawFd;
@@ -11,10 +12,27 @@ use zterminal_protocol::tasks::{Output, State};
 
 struct Target {
     parent: File,
-    #[cfg(target_os = "macos")]
+    #[cfg(any(target_os = "macos", windows))]
     stage: tempfile::TempPath,
 }
 
+#[cfg(windows)]
+fn target(dir: &Path, name: &str) -> io::Result<(Target, tokio::fs::File)> {
+    if !windows_component(name) {
+        return Err(io::ErrorKind::InvalidInput.into());
+    }
+    let parent = security::private_dir(dir)?;
+    match dir.join(name).symlink_metadata() {
+        Err(e) if e.kind() == io::ErrorKind::NotFound => (),
+        Err(e) => return Err(e),
+        Ok(_) => return Err(io::ErrorKind::AlreadyExists.into()),
+    }
+    let (file, stage) = tempfile::NamedTempFile::new_in(dir)?.into_parts();
+    security::verify_private(&file)?;
+    Ok((Target { parent, stage }, tokio::fs::File::from_std(file)))
+}
+
+#[cfg(unix)]
 fn target(dir: &Path, name: &str) -> io::Result<(Target, tokio::fs::File)> {
     if matches!(name, "" | "." | "..")
         || name.len() > 255
@@ -119,7 +137,23 @@ impl Client {
         {
             return Err("invalid_download".into());
         }
-        // Both platforms refuse replacement even if a competing name arrived after target().
+        // Never replace a competing name that arrived after target().
+        #[cfg(windows)]
+        {
+            let file = dest.into_std().await;
+            let id = disk::file_id(&file).map_err(|_| "publish_failed")?;
+            if disk::identity(&target.stage).ok() != Some(id)
+                || disk::identity(dir).ok()
+                    != Some(disk::file_id(&target.parent).map_err(|_| "publish_failed")?)
+            {
+                return Err("publish_failed".into());
+            }
+            drop(file);
+            disk::publish(&target.stage, &dir.join(name)).map_err(|e| match e.kind() {
+                io::ErrorKind::AlreadyExists => "destination_exists",
+                _ => "publish_failed",
+            })?;
+        }
         #[cfg(target_os = "macos")]
         {
             let meta = dest.metadata().await.map_err(|_| "publish_failed")?;
@@ -157,6 +191,7 @@ impl Client {
                 }
             })?;
         }
+        #[cfg(unix)]
         target
             .parent
             .sync_all()

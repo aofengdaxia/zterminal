@@ -1,3 +1,4 @@
+import { accountLabel, localShell } from "./owner";
 import { useEffect, useState } from "react";
 import { ArrowLeft, RefreshCw } from "lucide-react";
 import { actionNames, stateNames, manage, message, type AuditEntry, type AuditPage, type SavedHost } from "./owner";
@@ -19,12 +20,16 @@ const eventNames: Record<string, string> = {
   finished: "本次执行结束",
   recovered: "恢复任务状态",
   publish_started: "开始发布",
+  review_requested:"提交手册审批",
+  review_approved:"批准本次手册",
+  review_rejected:"拒绝本次手册",
+  review_expired:"手册审批过期",
 };
 function RecordRow({ row, alias }: { row: AuditEntry; alias?: string }) {
   const name = row.action ? actionNames[row.action] : "";
   const info = [
     alias || (row.host_id && row.host_id.slice(0, 8)),
-    "UID " + row.uid,
+    accountLabel(row.uid),
     row.exit_code != null && "退出码 " + row.exit_code,
     row.bytes != null && row.bytes.toLocaleString() + " B",
     row.elapsed_ms != null && row.elapsed_ms + " ms",
@@ -40,6 +45,7 @@ function RecordRow({ row, alias }: { row: AuditEntry; alias?: string }) {
       <code>
         序号 #{row.sequence}
         {row.host_id && <div>主机 {row.host_id}</div>}
+        {row.review_id && <div>审批 {row.review_id}</div>}
         {row.task_id && <div>任务 {row.task_id}</div>}
         {row.grant_id && <div>授权 {row.grant_id}</div>}
         {row.reason && <div>原因 {row.reason}</div>}
@@ -129,7 +135,9 @@ export function OwnerAudit({ hosts, onBack }: { hosts: SavedHost[]; onBack: () =
           <option value="">全部主机</option>
           {hosts.map((h) => <option key={h.id} value={h.id}>{h.profile.alias}</option>)}
         </select>
-        <input name="uid" type="number" min={1} max={4294967294} placeholder="账号 UID" aria-label="账号 UID" />
+        {localShell()==="PowerShell" ? <select name="uid" aria-label="账号">
+          <option value="">所有账号</option><option value="1">维护者</option><option value="2">助手</option>
+        </select> : <input name="uid" type="number" min={1} max={4294967294} placeholder="账号 UID" aria-label="账号 UID" />}
         <input name="task" maxLength={64} placeholder="任务 ID" aria-label="任务 ID" />
         <button type="submit" disabled={busy}>筛选</button>
       </form>}

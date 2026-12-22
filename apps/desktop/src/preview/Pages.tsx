@@ -1,4 +1,5 @@
 import { liveDatabases } from "../database/client";
+import { appBuild } from "../build";
 import { CommandText } from "./CommandText";
 import { Server, HelpCircle, Settings, Keyboard, FlaskConical, Monitor } from "lucide-react";
 import { historyLimit } from "./model";
@@ -6,7 +7,7 @@ import { ModelPreferences } from "./ModelPreferences";
 import type { ModelSettings } from "./modelSettings";
 import { lazy, Suspense, useState } from "react";
 import { AuthorizedHosts } from "../AuthorizedHosts";
-import { localShell, localTerminalSupported, macHostsSupported, ownerSupported } from "../owner";
+import { localShell, localTerminalSupported, macShortcuts, ownerSupported } from "../owner";
 import { findShortcut, newTabShortcut } from "../newTabShortcut";
 
 const ExecutorSettings = lazy(() => import("../ExecutorSettings").then(m => ({default: m.ExecutorSettings})));
@@ -28,7 +29,7 @@ export function Preferences({
 }) {
   const [expanded, expand] = useState(false);
   const [section, switchTo] = useState("general");
-  const paired = localTerminalSupported() && localShell() !== "PowerShell";
+  const paired = localTerminalSupported();
   return (
     <div className="subpage utility preferences">
       <div className="page-heading">
@@ -37,7 +38,7 @@ export function Preferences({
           设置
         </h2>
         <small>
-          {section !== "general" ? "本机设置" : macHostsSupported() ? "本机配置 · 所有终端共用" : <><FlaskConical />模型设置仅供演示，刷新后重置</>}
+          {section !== "general" ? "本机设置" : localTerminalSupported() ? "本机配置 · 所有终端共用" : <><FlaskConical />模型设置仅供演示，刷新后重置</>}
         </small>
       </div>
       {paired && <nav className="settings-nav" aria-label="设置分类">
@@ -69,10 +70,10 @@ export function Preferences({
           </select>
         </div>
         <div className="preference">
-          <span>{localTerminalSupported() && localShell() !== "PowerShell" ? "连接与备份工具" : "后台版本"}</span>
+          <span>{localTerminalSupported() ? "连接与备份工具" : "后台版本"}</span>
           <button className="secondary" onClick={diagnose}>
             <Server />
-            {localTerminalSupported() && localShell() !== "PowerShell" ? "本机自检" : "本机服务"}
+            {localTerminalSupported() ? "本机自检" : "本机服务"}
           </button>
         </div>
       </div>
@@ -89,39 +90,39 @@ export function Preferences({
 
 export function Help() {
   const live = localTerminalSupported();
+  const mod = macShortcuts() ? "⌘" : "Ctrl";
+  const action = macShortcuts() ? "⌘" : "Ctrl Shift";
   return (
     <div className="subpage utility help">
       <h2>
         <HelpCircle />
         使用帮助
       </h2>
+      <small>{appBuild}</small>
       {live ? (
         <>
           <h3>本地终端</h3>
           <p>
             启动后直接进入本机 {localShell()}。点击「＋ → 本地终端」可再开一个独立会话。
             「真实终端」中提交的命令会在对应主机执行。
-            {localShell() === "zsh" && <>试着输入 <code>ls -lah ./</code>，观察命令、选项和路径的颜色。</>}
+            试着输入 <code>{localShell()==="PowerShell" ? "Get-Process" : "ls -lah ./"}</code>，观察命令和输出的颜色。
           </p>
           <p>从齿轮菜单选择「搜索终端」，检索当前窗格的滚动内容，回车和 Shift 回车切换匹配，Esc 返回。</p>
           <h3>文档编辑</h3>
-          <p>点「齿轮 → 打开本地文档」，或在本地终端按 {macHostsSupported() ? "⌘ O" : "Ctrl Shift O"}。可编辑 256 KiB 内的 UTF-8 配置文件、.sh 脚本、Markdown 和 HTML。保存不会运行脚本。选中一段后点「解读」查看本机说明，Markdown 和 HTML 可预览排版。</p>
-          {localShell() === "PowerShell" ? (
-            <p>点终端下方「打开文件」选择本机普通文件，按 Ctrl S 保存。最近 8 个版本仅保留在当前标签中，关闭标签后清除。</p>
-          ) : <>
-            <p>在本机{macHostsSupported() ? "或 SSH" : ""}终端单击文件名或完整路径即可打开，例如 <code>/etc/nginx/nginx.conf:27</code>。右键可选「在右侧打开」。会按该行输出所在的目录查找文件。无法确认目录时，点「打开文件」浏览或输入完整路径。</p>
-            {macHostsSupported() && <p>SSH 终端按 ⌘ O 打开远程文件，也可以点「浏览远程文件」。按住 Option 单击路径在右侧打开。使用「AI 问答与修改」提问，确认发送片段后查看建议，点「应用到草稿」再按 ⌘ S 保存。保存不会重载服务。</p>}
-            {macHostsSupported() && <p>解读结果旁的「引用结论并继续排查」只带入本次原问题、退出码和脱敏结论，下一条建议仍需回车确认。编辑器提问时可勾选同一主机的其他文档，按文件对比修改后应用到草稿。</p>}
-            <p>点终端底部「配置」定位 Nginx 或 PHP-FPM 的默认配置。在编辑器内先保存再点「检查」。仅在配置通过且可确定活动服务时才能单独确认重载。重载后请验证实际业务请求。</p>
-            <p>保存前会在本机加密保留最近 8 版。点击时钟可选择版本、对比并恢复到草稿。文件被其他程序修改时会停止保存，请先保留自己的修改再重新载入。</p>
-            <h3>命令历史</h3>
-            <p>点终端右上角的时钟，可按会话或主机查找、回填和清空记录。筛选后只保留最多 300 条。回填后按回车才执行。前导空格、隐藏输入和未能确认的命令不会完整保存。</p>
-            {macHostsSupported() && <p>在时钟面板选择「启用本次历史」。如果 SSH 使用普通 Shell，可新开 Bash 历史标签，原连接保持不变。需要 Bash 4.4 以上的标准单行提示符。启用历史不会打开 AI 诊断。</p>}
-            <h3>连接远程主机</h3>
-            {macHostsSupported() ? <p>从「＋ → 远程主机」或「＋ → 文件传送」新建主机。取一个容易记住的名称，
-              填写地址、端口和用户名，在系统窗口输入密码或选择私钥。两处共用已保存的主机。</p> : <p>先在「设置 → 本机自检」核对独立认证服务，然后从「＋ → 远程主机」添加主机。终端与文件传送使用同一份主机列表。</p>}
-            {localShell() === "zsh" && <p>名称留空时使用地址。「仅保存」可以稍后再连接。使用 SSH 用户证书时，
-              先选择私钥，再选择对应的 OpenSSH 证书。登录信息和模型密钥在应用数据目录中加密保存，重启后直接使用。请保护整个目录，能读取其中密钥和数据的程序也能解密凭据。</p>}
+          <p>点「齿轮 → 打开本地文档」，或在本地终端按 {macShortcuts() ? "⌘ O" : "Ctrl Shift O"}。可编辑 256 KiB 内的 UTF-8 配置文件、.sh 脚本、Markdown 和 HTML。保存不会运行脚本。选中一段后点「解读」查看本机说明，Markdown 和 HTML 可预览排版。</p>
+          {localShell() === "PowerShell" ?
+            <p>在 PowerShell 点「打开文件」，用系统窗口选择本机文件。最近 8 个本机版本仅保留在当前标签中，关闭后清除。</p> :
+            <p>在本机终端单击文件名或完整路径即可打开。最近 8 个版本加密保存在本机，点击时钟可对比和恢复。</p>}
+          <p>个人 SSH 终端按 {action} O 浏览远程文件，也可单击输出中的路径，例如 <code>/etc/nginx/nginx.conf:27</code>。右键可选「在右侧打开」。无法确认目录时请核对路径。</p>
+          <p>在「AI 问答与修改」中选择片段和同一主机的相关文件，确认发送后逐个对比，点「应用到草稿」再按 {mod} S 保存。保存不会重载服务。</p>
+          <p>点终端底部「配置」定位 Nginx 或 PHP-FPM 的默认配置。在编辑器内先保存再点「检查」。仅在检查通过且可确定活动服务时才能单独确认重载。文件被其他程序修改时会停止保存。</p>
+          <h3>命令历史</h3>
+          <p>点终端右上角的时钟，选择「启用本次历史」。可按会话或主机查找、回填和清空记录。仅保留最近 300 条，回填后按回车才执行。前导空格、隐藏输入和未能确认的命令不会完整保存。</p>
+          <p>个人 SSH 使用普通 Shell 时可新开 Bash 历史标签，原连接保持不变。需要 Bash 4.4 以上的标准单行提示符。启用历史不会打开 AI 诊断。</p>
+          <h3>连接远程主机</h3>
+          <p>从「＋ → 远程主机」或「＋ → 文件传送」新建主机。填写地址、端口和用户名，名称留空时使用地址。在系统窗口输入密码或选择私钥。使用 SSH 用户证书时，先选择私钥，再选择对应的 OpenSSH 证书。</p>
+          <p>个人主机供终端、文件传送和数据库隧道共用。登录信息和模型密钥在应用数据目录中加密保存。请保护整个目录，能读取其中密钥和数据的程序也能解密凭据。</p>
+          {ownerSupported() && <p>要向助手开放主机，请先在「本机自检」核对独立认证服务，选择「受管主机」添加主机、单独授权。受管传输使用系统文件选择器，下载需提供可信 SHA-256，可在「任务记录 → 后台任务」续传或领取。</p>}
             <p>初次连接会询问是否信任服务器。指纹是服务器的身份标识，可以向管理员确认。
               以后会自动检查，身份变化时将停止登录。</p>
             <h3>操作手册</h3>
@@ -129,36 +130,35 @@ export function Help() {
             <p>从「齿轮 → 操作手册」搜索，例如「按上次的方法巡检磁盘」。选择开启历史的同类终端，核对参数和目标后逐步填入，回车才执行。文件和后台任务须另行操作并确认。</p>
             <h3>MCP 接入与执行机</h3>
             <p>用运行 IDE 的系统账号打开「设置 → MCP 接入」。勾选检测到的客户端，点击「一键注册」，确认后重启客户端。注册只添加工具入口，不会共享本机保存的 SSH 主机或凭据。</p>
-            <p>远程操作需先用桌面账号在「设置 → 执行机与助手」配对 Linux 执行机。安装受限公钥、测试连接并启动代理后，复制 MCP 接入码。在独立助手账号的「MCP 接入」里选择「已配对执行机」并粘贴接入码。执行机维护者在 Linux 的「设置 → 主机授权」中按接收账号授权。</p>
+            <p>Linux 和 Windows 本机受管模式可由独立助手账号连接本机认证服务。在「设置 → 本机自检」查看账号和启动步骤。维护者在「设置 → 主机授权」逐项设置命令、目录、文件与有效期。</p>
+            <p>需要跨机操作时，用桌面账号在「设置 → 执行机与助手」配对 Linux 或 Windows 执行机。安装受限公钥、测试连接并启动代理后，复制 MCP 接入码。在独立助手账号的「MCP 接入」里选择「已配对执行机」并粘贴接入码。执行机维护者需要给接收账号授权。</p>
+            <p>无界面时，维护者可运行 <code>zterminald --maintain --help</code> 查看受管主机录入与审批方式。助手运行 <code>zterminal doctor --json</code> 核对可用权限。选择「逐次审批」后，须先提交计划，经维护者核对并批准，再执行原计划。</p>
             <p>关闭桌面不影响已经启动的代理。停止代理后，已受理的任务仍在执行机运行。电脑重启后需要重新启动代理。</p>
             <h3>文件传送</h3>
-            {macHostsSupported() ? <>
             <p>在「＋ → 文件传送」选择已保存的主机或新建主机。左侧是本机，右侧是远程。点击地址栏输入目录，按回车跳转。~/ 表示主目录。本机可点「选择目录」打开其他位置，@/ 表示选中的外部目录。</p>
-            <p>左栏和 Finder 的文件拖到右栏上传。点「下载」或拖回左栏都会存进左栏当前目录。要另选位置，右键选「下载到其他目录」。请使用可信的专用目录。</p>
-            <p>按住 ⌘ 或 Ctrl 点选多个文件，Shift 连选，⌘ A 全选本页普通文件。点「多选文件」可显示勾选框。单个文件直接传送，多文件先核对清单和目的地，每批最多 96 个，每个最多 1 GiB。点表头排序，右键空白处可新建文件夹。</p>
-            <p>双击远程脚本、配置文件或文档，在右侧编辑。本机栏和右侧编辑器可独立折叠、展开，草稿会保留。关闭编辑器前会提示处理未保存的修改。其他常见文件支持只读预览，最大 64 MiB。</p>
+            <p>将左栏或系统文件管理器中的文件拖到右栏上传。点「下载」或拖回左栏都会存进左栏当前目录。要另选位置，右键选「下载到其他目录」。请使用可信的专用目录。</p>
+            <p>按住 {mod} 点选多个文件，Shift 连选，{mod} A 全选本页普通文件。点「多选文件」可显示勾选框。单个文件直接传送，多文件先核对清单和目的地，每批最多 96 个，每个最多 1 GiB。点表头排序，右键空白处可新建文件夹。</p>
+            <p>右键文件夹选「上传文件夹」或「下载文件夹」，核对相对路径后开始。每次最多 96 项、12 层，包含空目录。不会合并同名目录。请先移出链接和受保护的文件。中途停止会保留已完成的项目。</p>
+            <p>双击远程脚本、配置文件或文档，在右侧编辑。本机栏和右侧编辑器可独立折叠、展开，草稿会保留。关闭编辑器前会提示处理未保存的修改。{macShortcuts() ? "其他常见文件支持只读预览，最大 64 MiB。" : "可在系统窗口只读预览小型文本文件。"}</p>
             <p>右键点击本机或远程条目，可选择打开、传送、重命名或删除。按 Shift F10 也能调出菜单。删除须在系统窗口确认，仅支持普通文件或空目录，无法撤销。</p>
             <p>同名时可「另存版本」。关闭标签会丢弃未发送项。已提交的单个任务可在「齿轮 → 任务记录」中暂停、继续或取消。退出应用前请先暂停。结果未知时先核对目标，切勿重复发布。</p>
-            </> : <p>在「＋ → 文件传送」选择主机，输入远程路径按回车跳转。点表头排序，右键可复制远程路径或发起下载。下载仍需输入可信的 SHA-256。通过系统窗口选择本地文件或保存目录。在「任务记录 → 后台任务」可继续中断的上传或领取已完成的下载。</p>}
-          </>}
-          {!macHostsSupported() && <p>下面的 AI 演示不会在真实终端运行，请勿输入真实凭据。</p>}
         </>
       ) : (
         <p>这是离线交互原型。主机、命令、文件、数据表与 AI 回答均为示例。请勿输入密码、私钥或其他敏感信息。</p>
       )}
-      {macHostsSupported() ? <>
+      {live ? <>
         <h3>在真实终端使用 AI</h3>
         <p>打开齿轮菜单 → 设置，选择提供商，填写基础地址。点击输入 API Key，在系统窗口粘贴密钥。可选择模型或手动填 ID。「测试连接」会实际调用模型，可能产生费用。点击「保存并使用」。</p>
-        <p>在本机或 SSH 的常见空提示符输入「占用了多少内存」，即使前面有空格也能提问。看到 ✦ 提问后按回车。英文或以命令名开头的问题可用 ? 开头。自定义提示符或已有命令时按 ⌘ I，或点底部 AI。</p>
-        <p>需要澄清时直接回答。看到命令和注释后，请核对目标和内容。按回车执行这一条建议，或按 Tab 填入后先编辑。直接打字可追问，按 ↑ 修改上一问，Esc 返回终端。提示符变化或 Shell 未开启括号粘贴时，只能复制。</p>
+        <p>在本机或 SSH 的常见空提示符输入「占用了多少内存」，即使前面有空格也能提问。看到 ✦ 提问后按回车。英文或以命令名开头的问题可用 ? 开头。自定义提示符或已有命令时按 {action} I，或点底部 AI。</p>
+        <p>需要澄清时直接回答。看到命令和注释后，请核对目标和内容。按回车执行这一条建议，或按 Tab 填入后先编辑。直接打字可追问，按 ↑ 修改上一问，Esc 返回终端。无法确认安全的空白提示符时，只能复制。</p>
         <h3>解释命令与解读输出</h3>
-        <p>等待时会显示当前动作和已用时间。点击建议旁的「解释命令 ⌘E」查看它如何解决问题及可能的影响。再按可收起，回车仍执行原建议。</p>
+        <p>等待时会显示当前动作和已用时间。点击建议旁的「解释命令 {action} E」查看它如何解决问题及可能的影响。再按可收起，回车仍执行原建议。</p>
         <p>自己输入的命令结束后，结果旁会显示灰绿色的「# 按 Tab 解读结果」。按一下 Tab，提示就会换成同样颜色的解读。也可以先选中几行再按 Tab。开始输入下一条命令后，Tab 仍用于 Shell 补全。</p>
         <p>用自然语言提问后，按回车采纳「执行并解读」会自动总结本次结果，先回答你的问题。经 Tab 填入后改过的命令按手动命令处理。继续打字、点击注释外或按 Esc 可以收起。注释不会写入 Shell 或问答历史。</p>
         <p>要基于刚才的结果追问，请在同一窗格选择「引用刚才的结论」，核对摘要和时间后发送。只引用一次，15 分钟内有效。更换模型或重新连接后失效。</p>
         <p>解读会将本次可见输出或选中文字（最多 80 行、6 KiB）连同能确认对应的命令、退出码一起发给当前模型。自动解读还会带上原问题和补充条件。仅有 IP 时在本地解读。选中旧输出时不会附上最新命令。内容经过筛选，请避免提交敏感信息。模型调用可能产生费用。</p>
         <h3>自动诊断</h3>
-        <p>在模型设置勾选「允许 AI 自动分析命令错误」并保存。本机 zsh 随即生效，远端需新建 SSH 会话才能使用 Bash 集成。遇到 command not found 时，AI 可根据错误摘要建议修正。若识别出查询意图，会优先回应你的问题。诊断会调用模型，无法使用 Bash 的服务器请保持关闭。</p>
+        <p>在模型设置勾选「允许 AI 自动分析命令错误」并保存。已集成的本机 Shell 随即生效，远端需新建 SSH 会话才能使用 Bash 集成。遇到 command not found 时，AI 可根据错误摘要建议修正。若识别出查询意图，会优先回应你的问题。诊断会调用模型，无法使用 Bash 的服务器请保持关闭。</p>
         <p>提问可附带系统版本、架构、Shell、权限和目录类别。开启诊断后还会提交脱敏命令摘要、退出码和可识别的错误或检查结果。模型可继续建议下一步，每一步都需要你按回车。最近六轮问答只留在当前标签，可随时清空。不要在问题中粘贴凭据或敏感日志。</p>
         <h3>命令和输出高亮</h3>
         <p>账号、主机、命令、选项、路径、端口、错误和服务状态分别着色。远端按常见提示符后的单行回显显示。程序自带颜色优先。自定义或多行提示符、全屏程序、隐藏输入可能不着色。</p>
@@ -237,21 +237,17 @@ export function Help() {
         快捷键
       </h3>
       <div className="keys">
-        {(macHostsSupported() ? [
+        {(live ? [
           ["新建标签", newTabShortcut.label],
           ["搜索终端", findShortcut.label],
           ["在空提示符提问", "中文 / ?"],
-          ["随时打开提问", "⌘ I"],
+          ["随时打开提问", action+" I"],
           ["执行可见建议", "Enter"],
-          ["解释待执行的命令", "⌘ E"],
+          ["解释待执行的命令", action+" E"],
           ["空提示符下解读结果或选区", "Tab"],
           ["编辑建议或复制", "Tab"],
           ["修改上一问", "↑"],
           ["收起助手，返回终端", "Esc"],
-        ] : live ? [
-          ["新建标签", newTabShortcut.label],
-          ["搜索终端", findShortcut.label],
-          ["交给当前 Shell 处理", "Ctrl K"],
         ] : [
           ["新建标签", newTabShortcut.label],
           ["指定提问", "? 加空格"],

@@ -1,40 +1,42 @@
-//! Local Linux or paired executor task RPC. Stream bodies only after the authenticated service accepts
+//! Local or paired executor task RPC. Stream bodies only after the authenticated service accepts
 //! the header. Paths stay in the calling account, never in the service.
 mod download;
+pub mod runbook;
 use crate::executor::Route;
-use crate::framing::{receive, separate_uid};
-#[cfg(target_os = "linux")]
-use crate::framing::{send, trusted};
+#[cfg(unix)]
+use crate::framing::separate_uid;
+use crate::framing::{Stream, receive};
+#[cfg(any(target_os = "linux", windows))]
+use crate::{
+    framing::send,
+    service::{Channel, Endpoint},
+};
 use std::{
     env,
-    fs::{File, OpenOptions},
+    fs::File,
     io,
-    os::unix::fs::OpenOptionsExt,
     path::{Path, PathBuf},
     time::Duration,
 };
+#[cfg(unix)]
+use std::{fs::OpenOptions, os::unix::fs::OpenOptionsExt};
 use tokio::{
     io::{AsyncReadExt, AsyncWriteExt},
-    net::UnixStream,
     time::timeout,
 };
 use zeroize::Zeroizing;
+#[cfg(windows)]
+use zterminal_platform::{security, windows as disk, windows_component};
 use zterminal_protocol::tasks::{CHUNK, MAX_UPLOAD, Reply, Request, Submission};
 
 const DEADLINE: Duration = Duration::from_secs(20);
 const STREAM_LIMIT: Duration = Duration::from_secs(600);
 
-#[cfg(target_os = "linux")]
-fn name(uid: u32, desktop: bool) -> String {
-    if desktop {
-        format!("\0zterminal-files-v1-{uid}")
-    } else {
-        format!("\0zterminal-tasks-v1-{uid}")
-    }
-}
-
 /// The caller must use this same handle for all reads.
 pub fn local_file(path: &Path) -> io::Result<(File, usize)> {
+    #[cfg(windows)]
+    let file = disk::open(path, false, false)?;
+    #[cfg(unix)]
     let file = OpenOptions::new()
         .read(true)
         .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
@@ -74,16 +76,18 @@ pub fn review_file(path: &Path) -> io::Result<(usize, String)> {
 
 #[derive(Clone)]
 pub struct Client {
-    #[cfg(target_os = "linux")]
+    #[cfg(any(target_os = "linux", windows))]
     desktop: bool,
     route: Option<Route>,
-    #[cfg(target_os = "linux")]
-    uid: u32,
+    #[cfg(any(target_os = "linux", windows))]
+    local: Option<Endpoint>,
+    #[cfg(unix)]
+    private_upload: bool,
     directory: Option<PathBuf>,
     downloads: Option<PathBuf>,
 }
 
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", windows))]
 impl crate::owner::OwnerClient {
     /// The native picker selects a local directory. The service gets only the
     /// reviewed rule and the file stream, never this path.
@@ -99,7 +103,12 @@ impl crate::owner::OwnerClient {
         Client {
             desktop: true,
             route: None,
-            uid: self.0,
+            #[cfg(unix)]
+            local: Some(self.0),
+            #[cfg(windows)]
+            local: Some(self.0.clone()),
+            #[cfg(unix)]
+            private_upload: false,
             directory: None,
             downloads: None,
         }
@@ -108,19 +117,43 @@ impl crate::owner::OwnerClient {
 impl Client {
     pub fn configured() -> io::Result<Option<Self>> {
         let route = Route::configured()?;
-        let local = env::var_os("ZTERMINAL_TASK_UID");
-        let uid = match (&route, local) {
-            (Some(r), None) => r.uid,
-            (None, None) => return Ok(None),
-            (None, Some(setting)) if cfg!(target_os = "linux") => setting
-                .to_str()
-                .and_then(|s| s.parse().ok())
-                .ok_or(io::ErrorKind::InvalidInput)?,
-            _ => return Err(io::ErrorKind::InvalidInput.into()),
-        };
-        if env::var_os("ZTERMINAL_CHANNEL").is_some() {
+        let uid = env::var_os("ZTERMINAL_TASK_UID");
+        let sid = env::var_os("ZTERMINAL_TASK_SID");
+        if (route.is_some() && (uid.is_some() || sid.is_some()))
+            || (uid.is_some() && !cfg!(target_os = "linux"))
+            || (sid.is_some() && !cfg!(windows))
+            || env::var_os("ZTERMINAL_CHANNEL").is_some()
+                && (uid.is_some() || sid.is_some() || route.is_some())
+        {
             return Err(io::ErrorKind::InvalidInput.into());
         }
+        if uid.is_none() && sid.is_none() && route.is_none() {
+            return Ok(None);
+        }
+        #[cfg(unix)]
+        if let Some(r) = &route {
+            separate_uid(r.uid)?;
+        }
+        #[cfg(target_os = "linux")]
+        let local = uid
+            .map(|s| {
+                Endpoint::new(
+                    s.to_str()
+                        .and_then(|v| v.parse().ok())
+                        .ok_or(io::ErrorKind::InvalidInput)?,
+                )
+            })
+            .transpose()?;
+        #[cfg(windows)]
+        let local = sid
+            .map(|s| {
+                Endpoint::new(
+                    s.into_string().map_err(|_| io::ErrorKind::InvalidInput)?,
+                    security::current_sid()?,
+                    true,
+                )
+            })
+            .transpose()?;
         let directory = env::var_os("ZTERMINAL_UPLOAD_DIR").map(PathBuf::from);
         if directory.as_ref().is_some_and(|path| !path.is_absolute()) {
             return Err(io::ErrorKind::InvalidInput.into());
@@ -129,14 +162,15 @@ impl Client {
         if downloads.as_ref().is_some_and(|p| !p.is_absolute()) {
             return Err(io::ErrorKind::InvalidInput.into());
         }
-        separate_uid(uid)?;
         Ok(Some(Self {
-            #[cfg(target_os = "linux")]
+            #[cfg(any(target_os = "linux", windows))]
             desktop: false,
+            #[cfg(unix)]
+            private_upload: route.is_some(),
             route,
             downloads,
-            #[cfg(target_os = "linux")]
-            uid,
+            #[cfg(any(target_os = "linux", windows))]
+            local,
             directory,
         }))
     }
@@ -153,7 +187,9 @@ impl Client {
     }
 
     pub fn selected() -> bool {
-        env::var_os("ZTERMINAL_TASK_UID").is_some() || Route::selected()
+        env::var_os("ZTERMINAL_TASK_UID").is_some()
+            || env::var_os("ZTERMINAL_TASK_SID").is_some()
+            || Route::selected()
     }
 
     pub async fn deliver(
@@ -173,21 +209,31 @@ impl Client {
     /// Opt-in MCP defaults are resolved by the assistant, never by the
     /// pairing desktop. The operator cannot configure arbitrary client paths.
     pub fn use_inbox(&mut self, home: &Path, mode: &str) -> io::Result<()> {
-        use std::os::unix::fs::{DirBuilderExt, MetadataExt};
-        if self.route.is_none()
-            || self.directory.is_some()
+        #[cfg(any(target_os = "linux", windows))]
+        if self.desktop {
+            return Err(io::ErrorKind::InvalidInput.into());
+        }
+        if self.directory.is_some()
             || self.downloads.is_some()
             || !home.is_absolute()
             || !matches!(mode, "upload" | "download" | "both")
         {
             return Err(io::ErrorKind::InvalidInput.into());
         }
-        let uid = rustix::process::geteuid().as_raw();
-        let meta = home.symlink_metadata()?;
-        if !meta.is_dir() || meta.uid() != uid || meta.mode() & 0o022 != 0 {
-            return Err(io::ErrorKind::PermissionDenied.into());
-        }
+        #[cfg(windows)]
         let folder = |name: &str| -> io::Result<PathBuf> {
+            let dir = disk::checked(home)?.join(name);
+            security::create_private(&dir, false)?;
+            Ok(dir)
+        };
+        #[cfg(unix)]
+        let folder = |name: &str| -> io::Result<PathBuf> {
+            use std::os::unix::fs::{DirBuilderExt, MetadataExt};
+            let uid = rustix::process::geteuid().as_raw();
+            let meta = home.symlink_metadata()?;
+            if !meta.is_dir() || meta.uid() != uid || meta.mode() & 0o022 != 0 {
+                return Err(io::ErrorKind::PermissionDenied.into());
+            }
             let dir = home.join(name);
             match std::fs::DirBuilder::new().mode(0o700).create(&dir) {
                 Ok(()) => (),
@@ -202,6 +248,10 @@ impl Client {
         };
         if mode != "download" {
             self.directory = Some(folder("zt-out")?);
+            #[cfg(unix)]
+            {
+                self.private_upload = true;
+            }
         }
         if mode != "upload" {
             self.downloads = Some(folder("zt-in")?);
@@ -227,6 +277,11 @@ impl Client {
         file: &str,
         request: impl FnOnce(usize) -> Request,
     ) -> Result<Reply, String> {
+        let (file, bytes) = self.upload_source(file)?;
+        self.rpc(request(bytes), Some((file, bytes))).await
+    }
+
+    fn upload_source(&self, file: &str) -> Result<(File, usize), String> {
         let directory = self.directory.as_ref().ok_or("upload_directory_required")?;
         if matches!(file, "" | "." | "..")
             || file.contains('/')
@@ -234,7 +289,26 @@ impl Client {
         {
             return Err("invalid_local_file".into());
         }
-        let (file, bytes) = if self.route.is_some() {
+        #[cfg(windows)]
+        let (file, bytes) = {
+            if !windows_component(file) {
+                return Err("invalid_local_file".into());
+            }
+            // A file selected and reviewed by the owner may live outside
+            // the assistant inbox. Only the distinct desktop endpoint can
+            // construct this client. Still enforce regular local files.
+            if self.desktop {
+                return local_file(&directory.join(file)).map_err(|_| "invalid_local_file".into());
+            }
+            let _parent = security::private_dir(directory)
+                .map_err(|_| "private_upload_directory_required")?;
+            let f = disk::open(&directory.join(file), false, false)
+                .map_err(|_| "invalid_local_file")?;
+            security::verify_private(&f).map_err(|_| "invalid_local_file")?;
+            checked_file(f).map_err(|_| "invalid_local_file")?
+        };
+        #[cfg(unix)]
+        let (file, bytes) = if self.private_upload {
             use rustix::fs::{Mode, OFlags, openat};
             use std::os::unix::fs::MetadataExt;
             // Check the directory and open the basename relative to the same
@@ -262,13 +336,16 @@ impl Client {
             local_file(&directory.join(file))
         }
         .map_err(|_| "invalid_local_file")?;
-        self.rpc(request(bytes), Some((file, bytes))).await
+        Ok((file, bytes))
     }
 
     pub async fn call(&self, request: Request) -> Result<Reply, String> {
         if matches!(
             request,
             Request::Upload { .. }
+                | Request::RunStep {
+                    step: zterminal_protocol::runbook::RunStep { bytes: Some(_), .. }
+                }
                 | Request::Stream { .. }
                 | Request::Deliver { .. }
                 | Request::Resume { .. }
@@ -279,19 +356,26 @@ impl Client {
         self.rpc(request, None).await
     }
 
-    async fn start(&self, request: &Request) -> Result<UnixStream, String> {
+    async fn start(&self, request: &Request) -> Result<Stream, String> {
         timeout(DEADLINE, async {
             if let Some(route) = &self.route {
                 return route.start(request).await;
             }
-            #[cfg(not(target_os = "linux"))]
+            #[cfg(target_os = "macos")]
             return Err(io::ErrorKind::PermissionDenied.into());
-            #[cfg(target_os = "linux")]
+            #[cfg(any(target_os = "linux", windows))]
             {
-                let mut stream = UnixStream::connect(name(self.uid, self.desktop)).await?;
-                if !trusted(&stream, self.uid) {
-                    return Err(io::ErrorKind::PermissionDenied.into());
-                }
+                let channel = if self.desktop {
+                    Channel::Files
+                } else {
+                    Channel::Tasks
+                };
+                let mut stream = self
+                    .local
+                    .as_ref()
+                    .ok_or(io::ErrorKind::PermissionDenied)?
+                    .connect(channel)
+                    .await?;
                 send(&mut stream, request).await?;
                 Ok::<_, io::Error>(stream)
             }
@@ -339,12 +423,22 @@ impl Client {
     }
 }
 
-#[cfg(target_os = "linux")]
-pub(crate) async fn executor_stream(uid: u32, request: &Request) -> Result<UnixStream, String> {
+#[cfg(any(target_os = "linux", windows))]
+pub(crate) async fn executor_stream(
+    #[cfg(unix)] uid: u32,
+    #[cfg(windows)] sid: String,
+    request: &Request,
+) -> Result<Stream, String> {
+    #[cfg(unix)]
+    let endpoint = Endpoint::new(uid);
+    #[cfg(windows)]
+    let endpoint = security::current_sid().and_then(|caller| Endpoint::new(sid, caller, true));
     Client {
         desktop: false,
         route: None,
-        uid: separate_uid(uid).map_err(|_| "access_denied")?,
+        #[cfg(unix)]
+        private_upload: false,
+        local: Some(endpoint.map_err(|_| "access_denied")?),
         directory: None,
         downloads: None,
     }
@@ -352,7 +446,7 @@ pub(crate) async fn executor_stream(uid: u32, request: &Request) -> Result<UnixS
     .await
 }
 
-async fn read_reply(stream: &mut UnixStream) -> Result<Reply, String> {
+async fn read_reply(stream: &mut Stream) -> Result<Reply, String> {
     match timeout(DEADLINE, receive::<Reply>(stream))
         .await
         .map_err(|_| "service_timeout")?
@@ -363,7 +457,7 @@ async fn read_reply(stream: &mut UnixStream) -> Result<Reply, String> {
     }
 }
 
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", windows))]
 mod server;
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", windows))]
 pub use server::{Incoming, serve};

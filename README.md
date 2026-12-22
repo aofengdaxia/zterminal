@@ -1,6 +1,14 @@
 # zterminal
 
-面向维护者、Codex 和 Claude Code 的跨平台终端项目。桌面、CLI 和 MCP 共用 Rust 后台。Linux 桌面另有独立的 SSH 认证服务。
+面向维护者、Codex 和 Claude Code 的跨平台终端项目。三端桌面支持个人 SSH、SFTP、文档编辑、数据库和终端 AI。Linux 与 Windows 另可运行独立认证服务，按系统账号授权无头任务。
+
+**[Build 34 · 三端桌面与无头执行机](docs/build34.md)**　只想自己连接服务器时，直接用「＋ → 远程主机 → 个人主机」。Windows 启动 `zterminal-desktop.exe`，Linux 启动 `zterminal-desktop`。需要助手在锁屏后工作时，按[无头快速上手](docs/headless-quickstart.md)启动服务、录入受管主机、批准固定操作，再从助手账号用 CLI 或 MCP 调用。
+
+[功能与平台验收](docs/implementation-status.md) · [文件、日志与审计](docs/headless-tasks.md) · [跨机配对](docs/paired-executor.md) · [数据库](docs/database.md)
+
+### 版本记录
+
+下列条目记录各版本发布时的范围。最新支持情况以 Build 34 为准。
 
 **[Build 33 · 脚本编辑、结果解读和文件分栏](docs/build33.md)**　三平台均可编辑本机 `.sh`。Mac 的远程脚本可在文件列表右边编辑，解读结果时附带对应命令。Windows x64 提供安装包和便携包，支持 PowerShell 和本机编辑器。
 
@@ -32,7 +40,7 @@
 
 Mac 版的系统窗口按钮、Logo 和标签共用一条深色顶栏。拖动 Logo 或顶栏空白处可以移动窗口，双击空白处可切换最大化。拖动标签仍可分屏。
 
-打包版用「＋」新建标签。Mac 可按 ⌘ K，Linux 和 Windows 可按 Ctrl Shift T。真实终端中的 Ctrl K 仍交给 Shell。只剩数据库标签时，向右、向下或拖动分屏会打开一个独立的本地终端。Mac 和 Linux 右上角显示「本机手册」时使用真实记录，网页原型的示例手册只显示模拟结果。
+打包版用「＋」新建标签。Mac 可按 ⌘ K，Linux 和 Windows 可按 Ctrl Shift T。真实终端中的 Ctrl K 仍交给 Shell。只剩数据库标签时，向右、向下或拖动分屏会打开一个独立的本地终端。三端打包版右上角显示「本机手册」时使用真实记录，网页原型的示例手册只显示模拟结果。
 
 点标签 ×、中键关标签或关闭应用窗口时，若有待提交的数据库更改、未执行的 SQL、未保存的手册草稿、可能仍在运行的命令或文件操作，先显示受影响的标签。关窗口还会检查隐藏标签。选「取消」可继续工作，确认关闭不会替你提交或保存。远程断线后请先核实任务结果。
 
@@ -41,18 +49,18 @@ Mac 版的系统窗口按钮、Logo 和标签共用一条深色顶栏。拖动 L
 ## 找回命令与排查安装
 
 - 终端里用 Mac 的 ⌘ F 或其他平台的 Ctrl Shift F 搜索当前窗格的滚动内容。回车找下一处，Shift 回车找上一处，Esc 回到终端。搜索不依赖历史开关。
-- Mac 本地 zsh 和 Linux 本地 Bash 可从终端右上角的时钟启用本次历史。Mac 普通 SSH 可另开 Bash 历史标签，要求服务器有 Bash 4.4 或更高版本，原连接保持不变。按会话或主机身份查找最近 300 条经过筛选的记录。`df -h /` 可回填到空提示符，须再按回车才执行。未识别的参数可能只显示省略号。不会导入 Shell 旧历史。
-- 在 Mac 或 Linux 打开「齿轮 → 设置 → 本机自检」，核对数据库备份工具和连接条件。Linux 还可在添加主机失败时展开修复指引并重试。只检查安装位置与权限，备份和恢复前仍需核对版本。
+- Mac 本地 zsh、Linux 本地 Bash 和有 PSReadLine 的 Windows PowerShell 可从终端右上角的时钟启用本次历史。个人主机的普通 SSH 可另开 Bash 历史标签，要求服务器有 Bash 4.4 或更高版本，原连接保持不变。按会话或主机身份查找最近 300 条经过筛选的记录。`df -h /` 可回填到空提示符，须再按回车才执行。未识别的参数可能只显示省略号。不会导入 Shell 旧历史。
+- 打开「齿轮 → 设置 → 本机自检」，核对数据库备份工具和连接条件。Linux 与 Windows 可绑定独立的认证服务，Linux 还可在添加主机失败时展开修复指引并重试。只检查安装位置与权限，备份和恢复前仍需核对版本。
 
 ## 连接 MySQL 和 PostgreSQL
 
-打包版 macOS 和 Linux 中点击「＋ → 数据库管理」。可在地址框粘贴 `主机:端口` 或不含密码和参数的 MySQL、PostgreSQL 连接串。核对账号、库名和环境，点「测试连接」，在系统窗口输入密码。测试成功后两分钟内，可沿用这次登录信息连接一次。测试不会保存连接。勾选加密保存后，登录成功才会写入本机。右键已保存的连接可测试、编辑、复制或移除。Mac 还可通过已配置的 SSH 主机访问内网数据库。
+打包版 macOS、Linux 和 Windows 中点击「＋ → 数据库管理」。可在地址框粘贴 `主机:端口` 或不含密码和参数的 MySQL、PostgreSQL 连接串。核对账号、库名和环境，点「测试连接」，在系统窗口输入密码。测试成功后两分钟内，可沿用这次登录信息连接一次。测试不会保存连接。勾选加密保存后，登录成功才会写入本机。右键已保存的连接可测试、编辑、复制或移除。三端均可通过已配置的个人 SSH 主机访问内网数据库。
 
 右键左侧的库、模式或表名，也可点旁边的「…」打开菜单。右侧可以浏览和编辑数据、修改结构或运行选中的 SQL。新连接默认只读，第一次修改时提示开启写入。支持 CSV 导入、整表和查询结果导出、单表和整库逻辑备份、空库恢复。备份和恢复依赖官方客户端工具，详见[数据库操作与限制](docs/database.md)。
 
-## macOS 主机与文件传送
+## 个人主机与文件传送
 
-Build 23 打包版启动后进入本地 zsh。「＋」只有本地终端、远程主机、文件传送和数据库管理四个入口。默认显示远程主机。数据库管理可连接真实的 MySQL 和 PostgreSQL。
+「＋」提供本地终端、远程主机、文件传送和数据库管理四个入口。Linux 和 Windows 请选「个人主机」。受管主机走独立认证服务，文件操作范围见[下文](#linux-真实终端和文件)。
 
 1. 从「远程主机」或「文件传送」点「新建 SSH 主机」。名称可留空，默认用地址。填写 IP 或域名、端口（默认 22）和用户名。建议给常用服务器取易记的名字。
 2. 选择密码、SSH 私钥或 SSH 用户证书。在系统窗口中输入或粘贴密码，或选择私钥文件。加密私钥会提示输入口令。使用 OpenSSH 用户证书时还需要选择与私钥对应的 `*-cert.pub` 文件。
@@ -64,11 +72,12 @@ Build 23 打包版启动后进入本地 zsh。「＋」只有本地终端、远�
 | --- | --- |
 | 直接跳转 | 点击地址栏输入目录，按回车进入，Esc 放弃。可输入远程绝对路径 `/srv/web-api`、本机 `~/Downloads`、相对路径 `../logs`。每栏可独立前进、后退、返回上级和起始目录。无法进入时保留原列表，点「重试」重新读取。点列标题可按名称、大小和修改时间排列本页 |
 | 浏览本机 | 默认从主目录开始。输入本机主目录下的绝对路径也能跳转。其他位置请点「选择目录」，标题显示目录名，`@/` 代表本次选中的外部目录。每页最多 96 项，可筛选本页、切换隐藏项。不会列出应用凭据目录和常见密钥文件 |
-| 上传和下载 | 从左栏或 Finder 拖到右栏上传，从右栏拖到左栏下载。点「上传文件」也可多选。行内「下载」默认保存到左栏目录，右键单个文件可选「下载到其他目录…」 |
+| 上传和下载 | 从左栏或 系统文件管理器 拖到右栏上传，从右栏拖到左栏下载。点「上传文件」也可多选。行内「下载」默认保存到左栏目录，右键单个文件可选「下载到其他目录…」 |
 | 批量传送 | 默认隐藏勾选框。⌘ 或 Ctrl 点选，Shift 连选，⌘ A 全选本页可传文件，也可点表头「多选」显示勾选框。核对两侧路径、文件名和总大小后开始。「暂停后续」会等当前文件结束，「继续剩余」只处理还没发送的文件 |
+| 文件夹传送 | 右键目录上传或下载，先审阅相对路径。含根目录最多 96 项、12 层，单个文件最多 1 GiB。创建新目录，保留空目录，不合并同名目录，不复制链接或权限。各条目单独处理，失败后不回滚已成功的条目 |
 | 同名文件 | 选择「另存版本」自动追加随机编号，例如 `app-4fe8a912.jar`，原文件保持不变。先核对目录和文件名 |
 | 传输任务 | 文件窗口底部可暂停或取消当前文件。关闭文件标签后，在「齿轮 → 任务记录」按主机、文件名或任务 ID 查询，继续传输或取消并清理暂存 |
-| 双击打开 | `.sh` 脚本、常见配置、Markdown、HTML 和纯文本进入[文档编辑器](docs/build33.md)，限 256 KiB。远程文档默认在右侧打开。本机文档按住 Option 双击也可以在右侧打开。其他支持的日志、图片、PDF 等使用 macOS 快速查看，上限 64 MiB |
+| 双击打开 | `.sh` 脚本、常见配置、Markdown、HTML 和纯文本进入[文档编辑器](docs/build33.md)，限 256 KiB。远程文档默认在右侧打开。Windows 本机文档需通过系统选择器打开。Linux 和 Windows 可只读预览 1 MiB 以内的文本。Mac 本机文档按住 Option 双击也可以在右侧打开。其他支持的日志、图片、PDF 等使用 macOS 快速查看，上限 64 MiB |
 | 调整分栏 | 点击本机栏左上角的折叠按钮，远程栏会显示下载目的地。右侧编辑器可以折叠和关闭。折叠保留草稿，关闭未保存的文档会先询问 |
 | 右键菜单 | 右键本机或远程条目，直接打开、分屏、传送、复制名称或管理文件。远程还可复制完整路径。空白处可新建文件夹、刷新或切换隐藏文件。也可在当前栏按 ⇧ ⌘ N 新建文件夹 |
 | 重命名 | 选中本机或远程的文件或文件夹，点「重命名」或按 F2，回车保存，Esc 取消。只能修改当前目录内的名称，不能覆盖同名项 |
@@ -92,15 +101,15 @@ Build 23 打包版启动后进入本地 zsh。「＋」只有本地终端、远�
 - 主机记录、密码、私钥、证书和模型 API Key 使用 AES-256-GCM 加密。随机主密钥单独保存在同一私有目录，只有当前账号有读写权限。能读取完整目录的程序或备份持有者也能解密数据。请勿分享该目录或将其提供给助手，建议启用 FileVault 并加密备份。
 - 本地密钥缺失或校验失败时，会保留原文件并报错。恢复时需使用同一份可信备份中的完整目录。删除新版主机会移除对应记录，原始私钥和旧版记录不受影响，已打开的 SSH 终端需要手动断开。
 
-Mac 可配对 Linux 执行机。Mac 本机保存的 SSH 登录身份与助手配对相互独立。测试包使用临时签名，未做 Apple 公证，原生对话框及重启后登录仍待真机复核。
+三端个人 SSH 与[助手配对](docs/paired-executor.md)相互独立。Mac 测试包使用临时签名，未做 Apple 公证。Windows 测试包无 Authenticode 签名，原生 WebView2、不同账号及重启后登录仍需真机复核。
 
-### macOS 命令高亮与 AI
+### 终端高亮与 AI
 
-本地 zsh 直接给正在编辑的命令着色，能标出当前找不到的程序。SSH 按常见提示符后的单行回显着色。可以试着输入 `docker compose -f ./infra/compose.yml ps --all` 或 `curl -s http://127.0.0.1:8080/health | grep -i 'status'` 观察配色，无需执行。账号、主机、路径、选项、端口、字符串和管道各有区分。常见错误、服务状态、地址和容量会在输出中着色，保留程序自带的颜色。多行或自定义提示符、正在输入的密码和全屏程序可能没有高亮。
+Mac 本地 zsh 直接给正在编辑的命令着色，能标出当前找不到的程序。Linux 本地 Bash、Windows PowerShell 和个人 SSH 可按提示符后的单行回显着色。可以试着输入 `docker compose -f ./infra/compose.yml ps --all` 或 `curl -s http://127.0.0.1:8080/health | grep -i 'status'` 观察配色，无需执行。账号、主机、路径、选项、端口、字符串和管道各有区分。常见错误、服务状态、地址和容量会在输出中着色，保留程序自带的颜色。多行或自定义提示符、正在输入的密码和全屏程序可能没有高亮。
 
 1. 打开「齿轮 → 设置」，选提供商和接口格式，确认服务地址。在系统安全输入框粘贴 API Key。远程模型地址要求 HTTPS，本机回环地址可用 HTTP 并可不填密钥。
 2. 从自动获取的列表选择模型或手动输入 ID。「测试连接」会让模型回复一次，可能产生费用。点「保存并使用」后，所有终端共用此配置。
-3. 在常见的空提示符输入「看看磁盘还剩多少空间」。看到行尾「✦ 提问」后按回车。先输入空格再打「占用了多少内存」或粘贴带前导空格的问题也可以直接提问。英文或以命令名开头的问题可用 `? docker ps 是什么意思`。如果没出现提问提示，回车仍属于 Shell。自定义提示符或已有输入时可按 `⌘ I` 或点底部 AI。
+3. 在常见的空提示符输入「看看磁盘还剩多少空间」。看到行尾「✦ 提问」后按回车。先输入空格再打「占用了多少内存」或粘贴带前导空格的问题也可以直接提问。英文或以命令名开头的问题可用 `? docker ps 是什么意思`。如果没出现提问提示，回车仍属于 Shell。自定义提示符或已有输入时可按 `Ctrl Shift I`（Mac 用 `⌘ I`）或点底部 AI。建议出现后可按 `Ctrl Shift E`（Mac 用 `⌘ E`）单独解释。
 4. 如果 AI 追问，直接回答。操作建议一次一条，命令下方显示解释。**看到「↵ 执行并解读」后核对主机、命令及输出是否适合交给模型，再按回车。** 按 `Tab` 可以先放回原 Shell 编辑。直接补一句「只看根目录」会改写建议，按 ↑ 修改上一问，Esc 收起。
 5. 提示符变化、已有输入或不支持括号粘贴时，Tab 只复制。建议超出当前可见宽度时先编辑核对。普通 Shell 命令仍直接执行。运行中文文件可用 `./工具`。
 
@@ -128,7 +137,7 @@ Mac 可配对 Linux 执行机。Mac 本机保存的 SSH 登录身份与助手配
 
 普通命令先由 Shell 执行。遇到 `command not found` 时，自动诊断可以把脱敏摘要交给 AI。对于 Shell 历史中调出的「占用了多少内存」，若返回 127 且提示未找到命令，模型会收到「查询内存占用」这一类别。它可以结合上文询问要看哪个进程或给出一条建议，执行前仍需你按回车。能直接识别的提问无需开启自动诊断。
 
-打开「齿轮 → 设置 → AI 模型」，勾选「允许 AI 自动分析命令错误」并点「保存并使用」。**默认关闭。** 本地 zsh 随即生效。请新建 SSH 连接，底栏显示「自动诊断」后可试试将 `docker ps` 误写成 `doker ps`。开启后新 SSH 终端会请求启动 Bash，加载远端 `~/.bashrc`，不改写远端配置。仅支持普通交互式 Bash 的主机适合此选项。若服务器不允许 SSH exec、需要其他登录 Shell 或没有 Bash，请关闭该选项再重连。
+打开「齿轮 → 设置 → 模型与终端」，勾选「允许 AI 自动分析命令错误」并点「保存并使用」。**默认关闭。** 需要本地 Shell 集成能识别本次命令与退出状态。请新建个人 SSH 连接，底栏显示「自动诊断」后可试试将 `docker ps` 误写成 `doker ps`。开启后新 SSH 终端会请求启动 Bash，加载远端 `~/.bashrc`，不改写远端配置。仅支持普通交互式 Bash 的主机适合此选项。若服务器不允许 SSH exec、需要其他登录 Shell 或没有 Bash，请关闭该选项再重连。
 
 - 提问会附带可用的系统、架构、Shell 版本、权限和目录类别。未开启集成的 SSH 会话只能提供连接类型。最近六轮问答限当前终端和同一模型配置，随时可以清空。
 - 开启诊断后，应用根据你刚提交的命令和退出码选择是否请求 AI。它发送已识别的程序与常见参数、退出码、匹配到的错误类别。其他参数隐藏。比如「权限不足」，不会附上包含用户名和完整路径的原始报错。敏感命令、用户中断、部分正常的非零结果会跳过。
@@ -205,6 +214,8 @@ ORDER BY d.deployed_at DESC;
 | 地址用 `https://offline.invalid/v1` | 模拟获取列表与连接测试超时 |
 
 ## 运行无头程序
+
+[无头快速上手](docs/headless-quickstart.md)介绍 Linux 和 Windows 上用 `zterminald --headless` 启动认证服务、用 `zterminald --maintain` 在可信系统终端管理主机和批准手册，以及给助手配置 CLI 和 MCP。下方无参数示例仅检查版本。
 
 使用稳定版 [Rust](https://rustup.rs/) 和系统链接器。在仓库根目录打开两个终端。无头程序不需要 Node.js、Tauri 或图形环境。
 
@@ -287,6 +298,8 @@ cargo test --locked -p zterminald --test ssh
 
 ## Linux 桌面 SSH 主机管理
 
+本节专指受管主机。个人 SSH 不需要另启服务。Windows 的 SID 配置与无桌面录入方式见[无头快速上手](docs/headless-quickstart.md)。
+
 **先用一次性账号验证。** 在装有 Rust 和 Docker 的 Linux 开发机上运行 `bash tests/openssh/run.sh`。脚本建立内部网络，用两个临时容器运行 OpenSSH 和客户端。在客户端容器内用独立系统账号验证桌面授权、助手拒绝、GNOME Keyring 和重启恢复。无需提供服务器、密钥或密码。结束时自动清理容器和网络。
 
 要在桌面试用，按[桌面开发环境](#启动桌面开发环境)安装依赖，打包本地前端。浏览器、离线版和 Vite 开发页面无法管理真实主机。
@@ -301,16 +314,16 @@ npm --prefix apps/desktop run tauri -- build --debug --no-bundle
 
 | 运行身份 | 启动方式 |
 | --- | --- |
-| 独立认证账号，示例 UID 12001 | 在该账号自己的 D-Bus 会话中解锁 Secret Service 默认密钥库，启动 `zterminald --owner-service 12002`。参数是允许管理主机的桌面 UID |
+| 独立认证账号，示例 UID 12001 | 新环境启动 `zterminald --headless 12002`。旧版用户要访问 Secret Service 保护的数据时，在自己的 D-Bus 会话解锁密钥库并启动 `zterminald --owner-service 12002`。参数为维护者 UID，两个模式使用不同的主机库 |
 | 维护者桌面账号，示例 UID 12002 | 从可信启动环境运行 `ZTERMINAL_AUTH_UID=12001 zterminal-desktop`。环境变量固定认证服务的 UID |
 | 助手账号 | 使用第三个受限账号，不共享桌面、会话总线、凭据文件、启动配置和管理员权限。助手与维护者共用同一 UID 时，上述隔离不成立 |
 
-1. 打开「＋ → 远程主机 → 新建 SSH 主机」，输入名称、环境、地址、端口和登录账号，选择密码或 Ed25519 私钥。
+1. 打开「＋ → 远程主机 → 受管主机 → 新建 SSH 主机」，输入名称、环境、地址、端口和登录账号，选择密码或 Ed25519 私钥。
 2. 选「保存并连接」或「验证并保存」。原生窗口会询问是否信任这台服务器。可向管理员确认 SHA-256 指纹，或在可信的服务器控制台运行 `ssh-keygen -l -E sha256 -f /etc/ssh/ssh_host_ed25519_key.pub` 查看 Ed25519 主机指纹。无法确认时请选择取消。
 3. 在同一窗口输入密码或选择未加密的 OpenSSH Ed25519 私钥。重新握手匹配且登录成功才保存。编辑也需重新验证。
 4. 可以按名称、地址、账号或环境查找主机。「测试连接」使用已保存的指纹与凭据，登录完成即断开。若指纹变化，停止登录并独立核实原因。「删除」会一并删除该记录中的凭据，导入时选取的原始私钥文件仍由维护者保管。
 
-认证账号在 `$XDG_DATA_HOME/zterminal/hosts-<桌面 UID>.zt` 保存加密快照，未设置数据目录时使用 `~/.local/share`。主密钥保存在该账号的系统密钥库中。锁定后需要在认证账号解锁，主密钥丢失时单凭快照无法恢复。详见[认证适配器](apps/daemon/src/adapters/README.md)。
+新模式把主密钥与加密快照保存在认证账号自己的 `~/.zterminal-headless/12002`，不依赖图形界面或密钥库。旧模式下认证账号在 `$XDG_DATA_HOME/zterminal/hosts-<桌面 UID>.zt` 保存加密快照，未设置数据目录时使用 `~/.local/share`。主密钥保存在该账号的系统密钥库中。锁定后需要在认证账号解锁，主密钥丢失时单凭快照无法恢复。详见[认证适配器](apps/daemon/src/adapters/README.md)。
 
 **保存主机不会授权助手。** 在「齿轮 → 设置 → 主机授权」选择目标并新建授权。也可在「＋ → 远程主机」找到目标，点「助手授权 → 新建授权」。同机时选择助手账号，跨机时选择执行机的 SSH 接收账号。设置操作和有效期，再在系统窗口核对并确认。也可继续使用 `zterminal access`。编辑并保存、轮换凭据或删除主机都会撤销该主机的所有助手权限。
 
@@ -321,16 +334,16 @@ npm --prefix apps/desktop run tauri -- build --debug --no-bundle
 | 系统 | 启动程序 | 验证范围 |
 | --- | --- | --- |
 | Linux x86_64 | `/bin/bash` | 打包版已在隔离桌面实测。Bash 5 默认高亮，应用历史按会话开启，另支持 SSH 与 SFTP |
-| Windows x64 | 系统自带的 Windows PowerShell | [安装包及便携版](docs/build33.md)需要 Windows 10 1809 或更高版本的 ConPTY 及 WebView2 运行时。解压后将 `WebView2Loader.dll` 保留在程序旁边 |
+| Windows x64 | 系统自带的 Windows PowerShell | [安装包及便携版](docs/build34.md)需要 Windows 10 1809 或更高版本的 ConPTY 及 WebView2 运行时。从 `zterminal-desktop.exe` 打开桌面，`zterminal.exe` 用于 CLI。解压后将 `WebView2Loader.dll` 保留在程序旁边 |
 | macOS Apple 芯片与 Intel | `/bin/zsh -l -i` | 已交叉构建通用测试包。使用 ZLE 为正在编辑的命令着色 |
 
 在 macOS 输入 `ls -lah ./`，可观察命令、选项和路径的不同颜色。zsh 使用临时启动文件接入行编辑器，不改写用户配置，不需要安装插件。已有 zsh-syntax-highlighting 或 fast-syntax-highlighting 插件时优先使用原有配色。高亮只用于阅读，不向应用历史或模型发送输入。zsh 自身的历史设置仍然生效。
 
-Windows 支持本地终端和本机文档编辑，macOS 另支持[SSH 主机与文件传送](#macos-主机与文件传送)。Windows 和 Mac 新版仍需在真机测试系统选择器、中文、复制粘贴、窗口缩放、Ctrl+C 和多会话关闭。
+三端都能使用[个人 SSH 与文件传送](#个人主机与文件传送)。Windows 使用 PSReadLine 和提示符集成。若宿主不保留命令边界，自动历史和结果解读会受限。Windows 和 Mac 新版仍需在真机测试系统选择器、中文、复制粘贴、窗口缩放、Ctrl+C 和多会话关闭。
 
 ## Linux 真实终端和文件
 
-按上文构建并打开 Linux 桌面安装版。网页、离线 HTML 和 `tauri dev` 不提供真实终端。请先用隔离的测试账号和非生产主机试用。
+按上文构建并打开 Linux 桌面安装版。网页、离线 HTML 和 `tauri dev` 不提供真实终端。请先用隔离的测试账号和非生产主机试用。下表中的 SSH、文件和任务指受管主机。个人文件双栏与目录传送见[个人主机](#个人主机与文件传送)。
 
 | 入口 | 试用步骤 |
 | --- | --- |
@@ -341,7 +354,7 @@ Windows 支持本地终端和本机文档编辑，macOS 另支持[SSH 主机与�
 | 文件 → 下载 | 输入事先从可信来源获得的 64 位 SHA-256，确认后暂存。成功后点「保存到本地」，选择当前账号独占、权限为 `0700` 的目录和新文件名。暂存最多保留 15 分钟，领取一次后失效 |
 | 齿轮 → 任务记录 → 后台任务 | 文件标签关闭后可查看已接收的传输、取消运行中的任务、续传或领取。单文件最多 1 GiB，双向均禁止覆盖。连接异常时先核对原任务，避免重复提交 |
 
-拖动标签到另一个窗格的边缘分屏，在两边分别输入 `whoami`、`pwd` 和 `stty size` 检查身份与窗口尺寸。切换标签保留原会话，关闭标签或退出应用会释放交互连接。断开不保证远端作业已停止。右上角的「真实终端」和底栏的 SSH 或 PTY 标记用于区分真实目标与示例。键盘输入直接交给 Shell，Ctrl+K 等快捷键也由 Shell 处理。请勿在真实提示符直接输入自然语言。应用不会将按键和输出正文发给 AI 或写进手册。主动开启本次历史后，可从筛选后的命令记录整理[本机操作手册](docs/build23.md)。
+拖动标签到另一个窗格的边缘分屏，在两边分别输入 `whoami`、`pwd` 和 `stty size` 检查身份与窗口尺寸。切换标签保留原会话，关闭标签或退出应用会释放交互连接。断开不保证远端作业已停止。右上角的「真实终端」和底栏的 SSH 或 PTY 标记用于区分真实目标与示例。键盘输入直接交给 Shell，Ctrl+K 等快捷键也由 Shell 处理。输入自然语言时，请在看到「✦ 提问」后按回车，或按 Ctrl Shift I 主动提问。按键不会写进手册。采纳 AI 命令后自动解读或手动请求解读时，应用会发送[筛选后的片段](#结果旁的灰绿色注释)。主动开启本次历史后，可从筛选后的命令记录整理[本机操作手册](docs/build23.md)。
 
 ### 命令历史、高亮与重连
 
@@ -352,21 +365,22 @@ Windows 支持本地终端和本机文档编辑，macOS 另支持[SSH 主机与�
 
 **记录范围。** 仅记录由 Bash 标记、可确认提交且已回到提示符的单行命令。前导空格、禁用 Bash 历史、交互程序内部输入、缺少边界、跨行及重排后坐标不可靠的内容会跳过。没有返回提示符的命令可能缺失。保留常用查询命令及限定形式的参数，其他内容显示 `…` 并禁用回填。该筛选不能识别所有路径中的秘密，处理私密内容时请使用未启用本机历史的会话。Shell 本身的历史策略仍由用户管理。
 
-每个目标和登录身份最多保留 300 条。Linux 桌面数据目录 `$XDG_DATA_HOME/io.github.aofengdaxia.zterminal/history-v1` 默认位于 `~/.local/share` 下，目录仅桌面账号可访问。记录使用 AES-256-GCM 加密，独立的本机密钥也在该目录中。此保护不能抵御获得整个桌面账号或数据目录的程序。SSH 凭据仍在独立的认证账号下。历史功能不向 CLI、MCP 或模型开放。
+每个目标和登录身份最多保留 300 条。Linux 桌面数据目录 `$XDG_DATA_HOME/io.github.aofengdaxia.zterminal/history-v1` 默认位于 `~/.local/share` 下，目录仅桌面账号可访问。记录使用 AES-256-GCM 加密，独立的本机密钥也在该目录中。此保护不能抵御获得整个桌面账号或数据目录的程序。受管 SSH 凭据在独立的认证账号下。历史功能不向 CLI、MCP 或模型开放。
 
-## Linux 无头任务
+## Linux 和 Windows 无头任务
 
-助手与执行机在同一台 Linux 上时，先阅读[试用指南](docs/headless-tasks.md)，按账号分别设置认证服务和暂存目录。如果助手在另一台机器上，使用[桌面设置](docs/build22.md)或[命令行配对](docs/paired-executor.md)。从源码自行构建时，另安装根工作区 `cargo build --release --locked -p zterminal-mcp` 生成的程序到助手可执行、不可写的可信位置，如 `/usr/local/bin/zterminal-mcp`。
+先阅读[无头快速上手](docs/headless-quickstart.md)。助手与执行机在同一台机器时，按账号分别设置服务和暂存目录。如果助手在另一台机器上，使用[跨机配对](docs/paired-executor.md)。部署各组件时请选择助手可执行、不可写的可信位置。
 
 | 入口 | 操作 |
 | --- | --- |
 | 维护者桌面 | 「＋ → 远程主机 → 助手授权」按主机查看、创建和撤销权限。「齿轮 → 任务记录 → 后台任务」查看真实执行结果 |
 | 维护者 CLI | `zterminal access list` 核对目标，`grant-check`、`grant-logs`、`grant-upload` 和 `grant-download` 分开授权，`revoke` 撤销。`tasks`、`output`、`stop` 管理任务，`archive` 归档，`audit` 查询[审计记录](docs/headless-tasks.md#6-维护者查看审计) |
-| 助手 CLI | `zterminal hosts list` 查看范围。`zterminal tasks check` 提交检查，`read-logs` 读取日志，`output --follow` 跟随输出，`upload` 上传，`deliver` 上传并检查，`resume` 续传，`download` 下载，`fetch` 领取，`get` 或 `lookup` 查询，`cancel` 请求取消 |
-| 助手 MCP | 设置 `ZTERMINAL_TASK_UID` 后可提交检查、读取指定日志、按游标读取输出、查询及取消任务。`ZTERMINAL_UPLOAD_DIR` 启用上传、交付和续传，`ZTERMINAL_DOWNLOAD_DIR` 启用下载与领取 |
+| 助手 CLI | `zterminal hosts list` 查看范围。`zterminal tasks check` 提交检查，`read-logs` 读取日志，`output --follow` 跟随输出，`upload` 上传，`deliver` 上传并检查，`resume` 续传上传，`resume-download` 续传下载，`download` 下载，`fetch` 领取，`get` 或 `lookup` 查询，`cancel` 请求取消 |
+| 助手 MCP | 设置 `ZTERMINAL_TASK_UID` 或 Windows 的 `ZTERMINAL_TASK_SID` 后可提交检查、读取指定日志、按游标读取输出、查询及取消任务。`ZTERMINAL_UPLOAD_DIR` 启用上传、交付和续传，`ZTERMINAL_DOWNLOAD_DIR` 启用下载与领取 |
+| 受管手册 | 助手用 `zterminal doctor` 和 `zterminal runbook preview` 核对计划。若需要批准，用 `request` 提交，再由维护者 `zterminald --maintain review` 核对。执行用 `run`。MCP 对应 `zterminal_inspect` 和 `zterminal_runbook` |
 | 隔离验证 | `bash tests/openssh/run.sh` 测试真实 OpenSSH、SFTP、UID 隔离与重启。可选用 Codex 和 Claude Code 原生客户端在锁定的虚拟桌面下验证 |
 
-助手仅可运行批准的无参数脚本、[读取指定日志](docs/headless-tasks.md#读取指定日志)，以及按摘要、大小和远端路径批准的双向单文件传输。上限为 1 GiB，禁止覆盖。[下载](docs/headless-tasks.md#下载与领取)需在暂存到期前领取。[断线后先查原任务](docs/headless-tasks.md#断线后先查原任务)，仅对发布前中断且未进入清理的上传续传。结果未知时人工核实。锁屏时机器需保持唤醒，认证服务和密钥库仍需可用。详见[验收记录](docs/roadmap.md#p02-无头任务验收)。
+助手仅可运行维护者批准的程序和固定参数、[读取指定日志](docs/headless-tasks.md#读取指定日志)，以及按摘要、大小和远端路径批准的双向单文件传输。上限为 1 GiB，禁止覆盖。[下载](docs/headless-tasks.md#下载与领取)需在暂存到期前领取。[断线后先查原任务](docs/headless-tasks.md#断线后先查原任务)，续传上传需在发布前中断且尚未进入清理。下载可在保留期内核对前缀后继续，重启丢失暂存时从头下载。结果未知时人工核实。锁屏时机器需保持唤醒，认证服务需保持运行。详见[验收记录](docs/roadmap.md#p02-无头任务验收)。
 
 ## 试用真实本地终端
 
@@ -396,19 +410,43 @@ Tauri 会启动 Vite 并打开交互原型。要验证真实通信，另行启�
 
 只检查前端可运行 `npm --prefix apps/desktop run build`。构建本机调试版可运行 `npm --prefix apps/desktop run tauri -- build --debug --no-bundle`。其他检查与代码归属见 [AGENTS.md](AGENTS.md)。
 
+### 制作 Linux x86_64 包
+
+安装桌面构建依赖、`desktop-file-utils`、`dpkg-dev` 与 `binutils`。在仓库根目录完成 `npm --prefix apps/desktop ci` 后，准备与本次依赖版本匹配的桌面完整声明和无头程序第三方声明，替换下面示例中的两个路径。
+
+```sh
+npm --prefix apps/desktop run build
+cargo build --workspace --locked --release
+cargo build --manifest-path apps/desktop/src-tauri/Cargo.toml --locked --release --features tauri/custom-protocol
+bash apps/desktop/scripts/linux-package.sh /tmp/zterminal-out /path/to/desktop-notices.txt /path/to/headless-notices.txt
+```
+
+[打包脚本](apps/desktop/scripts/linux-package.sh)生成桌面 `.deb`、含桌面的压缩包与只含无头工具的压缩包。默认取两个 Cargo 项目的 `target/release`，自定义目录可设置 `ZT_HEADLESS_BIN` 和 `ZT_DESKTOP_BIN`。脚本检查架构与 glibc 符号版本，生成启动器和二进制校验清单。只需无头程序时，可单独运行根工作区的 `cargo build --workspace --locked --release`，不需要 GTK、Node.js 或 WebKitGTK。
+
 ### 制作 Windows x64 包
 
 Windows 本机构建可运行 `npm --prefix apps/desktop run tauri -- build --no-bundle`。本次交叉构建使用 Rust 的 `x86_64-pc-windows-gnu` 目标、MinGW-w64 和 NSIS 3.11。完成前端构建后，从仓库根目录运行以下命令。
 
 ```sh
+cargo build --workspace --locked --release --target x86_64-pc-windows-gnu
 cargo build --manifest-path apps/desktop/src-tauri/Cargo.toml --locked --release \
   --target x86_64-pc-windows-gnu --features tauri/custom-protocol
 ```
 
-将目标目录下的 `zterminal-desktop.exe` 改名为 `zterminal.exe` 放入独立的打包目录，同时放入同版本的 `WebView2Loader.dll` 和对应 Microsoft.Web.WebView2 SDK 的 `LICENSE.txt`、`NOTICE.txt`（分别重命名为 `WebView2-LICENSE.txt`、`WebView2-NOTICE.txt`）。将仓库根目录的 `LICENSE` 复制为 `LICENSE.txt`，加入使用说明 `README.txt` 与第三方声明 `THIRD_PARTY_NOTICES.txt`。检查这七个文件后，将整个目录压缩为便携包。安装版使用相同内容。以指向打包目录的绝对路径 `PAYLOAD` 和输出文件路径 `SETUP` 为例，在 Bash 下运行以下命令。
+使用 Python 3.10 或更新版本和 NSIS 可一次生成桌面安装版、便携版与无头压缩包。准备与构建版本匹配的 Microsoft.Web.WebView2 SDK 原始 `.nupkg`、完整第三方声明及无头程序声明，替换下面三个示例路径。脚本按文件名收集程序，核对 x64 和加载器原始字节，压缩后复核每项内容。
 
 ```sh
-makensis -INPUTCHARSET UTF8 -DVERSION=0.1.0 -DBUILD=33 \
+python3 apps/desktop/scripts/windows-package.py \
+  --bin target/x86_64-pc-windows-gnu/release \
+  --desktop apps/desktop/src-tauri/target/x86_64-pc-windows-gnu/release \
+  --webview2-sdk /path/to/sdk.nupkg --notices /path/to/desktop-notices.txt \
+  --headless-notices /path/to/headless-notices.txt --output /tmp/zterminal-out
+```
+
+如需手工打包，将桌面目标目录的 `zterminal-desktop.exe` 与根工作区生成的 `zterminal.exe`、`zterminald.exe`、`zterminal-bridge.exe`、`zterminal-mcp.exe` 放到独立的打包目录。保留五个程序原名。同时放入同版本的 `WebView2Loader.dll` 和对应 Microsoft.Web.WebView2 SDK 的 `LICENSE.txt`、`NOTICE.txt`（分别重命名为 `WebView2-LICENSE.txt`、`WebView2-NOTICE.txt`）。将仓库根目录的 `LICENSE` 复制为 `LICENSE.txt`，加入使用说明 `README.txt` 与第三方声明 `THIRD_PARTY_NOTICES.txt`。检查这十一个文件后，将整个目录压缩为便携包。安装版使用相同内容。以指向打包目录的绝对路径 `PAYLOAD` 和输出文件路径 `SETUP` 为例，在 Bash 下运行以下命令。
+
+```sh
+makensis -INPUTCHARSET UTF8 -DVERSION=0.1.0 -DBUILD=34 \
   -DSIZE_KB="$(du -sk "$PAYLOAD" | cut -f1)" \
   -DAPP_ICON="$PWD/apps/desktop/src-tauri/icons/icon.ico" \
   -DPAYLOAD="$PAYLOAD" -DOUTPUT="$SETUP" apps/desktop/scripts/windows-installer.nsi

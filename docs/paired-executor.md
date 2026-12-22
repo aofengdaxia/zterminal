@@ -1,14 +1,14 @@
 # 用 Codex 或 Claude Code 交付文件到远程服务器
 
-电脑锁屏后，助手可以上传已核对的文件、运行固定检查、查询结果和读取获准的日志。文件和任务交给执行机后，提交端可以断网。执行机需保持开机、网络可用，认证服务和密钥库也要可用。
+电脑锁屏后，助手可以上传已核对的文件、运行固定检查、查询结果和读取获准的日志。文件和任务交给执行机后，提交端可以断网。执行机需保持开机、网络可用，认证服务需要能访问自己的加密目录。
 
-如果助手已经运行在 Linux 执行机上，直接使用[同机任务通道](headless-tasks.md)。如果助手运行在 Mac 或另一台 Linux 上，按下文配对。每个 CLI 或 MCP 进程选择一个执行身份。可用 [Build 22 桌面设置](build22.md)或命令行管理配对。Mac 桌面中保存的 SSH 主机不会自动共享给助手。
+如果助手已经运行在 Linux 或 Windows 执行机上，直接使用[同机任务通道](headless-tasks.md)。如果助手运行在另一台 Mac、Linux 或 Windows 上，按下文配对。每个 CLI 或 MCP 进程选择一个执行身份。可用 [Build 22 桌面设置](build22.md)或命令行管理配对。桌面中保存的个人 SSH 主机不会自动共享给助手。
 
 | 位置 | 运行什么 | 保存什么 |
 | --- | --- | --- |
-| 提交端，助手账号 | Codex 或 Claude Code 启动 `zterminal-mcp`，也可运行 `zterminal` | 私有收发目录、执行机别名、本地代理 UID 和套接字地址 |
+| 提交端，助手账号 | Codex 或 Claude Code 启动 `zterminal-mcp`，也可运行 `zterminal` | 私有收发目录、执行机别名、本地代理 UID 或 SID 及通信地址 |
 | 提交端，独立于助手的桌面或专用代理账号 | 桌面托管代理或 `zterminal-bridge listen` | 执行机公钥指纹、受限登录身份及本机加密的配对私钥 |
-| Linux 执行机 | OpenSSH 强制命令 `zterminal-bridge receive` 和独立的 `zterminald` | 主机凭据、授权、任务和审计。每个 SSH 接收账号对应一个助手身份 |
+| Linux 或 Windows 执行机 | OpenSSH 强制命令 `zterminal-bridge receive` 和独立的 `zterminald` | 主机凭据、授权、任务和审计。每个 SSH 接收账号对应一个助手身份 |
 | 目标服务器 | SSH、SFTP、管理员预装的检查程序 | 交付文件、服务和受限日志 |
 
 ## 先做一次隔离验证
@@ -31,13 +31,13 @@ bash tests/openssh/paired.sh
 
 ## 1. 准备执行机
 
-构建时在仓库根目录运行 `cargo build --release --locked`。也可以使用对应系统的无头工具包。把所需二进制装入管理员控制、助手不可写的目录。下例使用 `/usr/local/bin`，OpenSSH 强制命令固定使用此目录。
+构建时在仓库根目录运行 `cargo build --release --locked`。也可以使用对应系统的无头工具包。把所需二进制装入管理员控制、助手不可写的目录。下例使用 `/usr/local/bin`，生成的 Linux OpenSSH 强制命令默认使用此目录。若使用 Debian 安装包，管理员应先确认 `/usr/bin/zterminal-bridge` 属于可信安装，再将公钥行里程序的绝对路径改为该路径，保留其余限制和参数。
 
-执行机需要 `zterminald`、`zterminal`、`zterminal-bridge` 和 OpenSSH 服务。按[账号与主机准备](headless-tasks.md#2-准备主机和账号)配置 Linux 原生桌面、独立服务以及目标主机。示例采用以下身份，请替换为实际的系统账号和 UID。
+执行机需要 `zterminald`、`zterminal`、`zterminal-bridge` 和 OpenSSH 服务。按[无头快速上手](headless-quickstart.md)配置独立服务和目标主机。以下示例为 Linux。示例采用以下身份，请替换为实际的系统账号和 UID。
 
-- 认证服务 UID 为 `12001`，运行 `zterminald --owner-service 12002`。维护者 UID 为 `12002`，负责保存主机和审批。
+- 认证服务 UID 为 `12001`，运行 `zterminald --headless 12002`。维护者 UID 为 `12002`，负责保存主机和审批。
 - `ztdeploy` 的执行机 UID 为 `12003`，供交付助手使用。`ztlogs` 的执行机 UID 为 `12005`，供只读日志助手使用。两个账号均无 sudo、Docker、桌面或服务目录权限。它们需要可执行强制命令的登录 Shell。
-- 执行机和目标服务器是两个 SSH 端点。维护者先核对执行机的主机指纹，例如从执行机可信控制台执行 `ssh-keygen -lf /etc/ssh/ssh_host_ed25519_key.pub -E sha256`。目标服务器的身份仍在 Linux 桌面中单独确认。
+- 执行机和目标服务器是两个 SSH 端点。维护者先核对执行机的主机指纹，例如从执行机可信控制台执行 `ssh-keygen -lf /etc/ssh/ssh_host_ed25519_key.pub -E sha256`。目标服务器的身份仍需由维护者单独确认。
 
 只给专用接收账号安装下一节生成的公钥行。授权文件由管理员管理，禁止这些账号修改它、Shell 启动文件、接收程序及其依赖。OpenSSH 的账号限制可参照下例。修改前按现有环境核对配置，保留独立的管理员登录方式。
 
@@ -54,6 +54,33 @@ Match all
 ```
 
 保持全局 `PermitUserEnvironment no`，不要通过 `AcceptEnv` 允许客户端注入启动脚本或加载相关变量。使用前在执行机用 `sshd -t` 校验配置，检查是否另有全局公钥来源、证书登录或覆盖强制命令的配置。接收账号不得有其他登录方式。授权文件需能被相应用户读取，示例为 root 拥有的目录 0755 和文件 0644。
+
+### Windows 执行机或提交端
+
+Windows x64 的本机认证、配对与执行机支持采用系统 SID。Windows 的 OpenSSH 强制命令仍需在目标机联调，先用隔离的普通账号测试，保留独立的管理登录方式。可以优先使用 Windows 提交、Linux 执行。
+
+**以 Windows 为执行机时**，将完整无头工具包安装到管理员控制、助手不可改写的 `C:\ProgramData\zterminal\bin`，确认依赖、父目录和登录启动脚本同样可信。服务账号启动 `zterminald.exe --headless 维护者SID --assistant-sid 接收账号SID`。SSH 接收账号须独立且没有管理员权限。维护者为这个账号授予目标上的固定操作。每组 Windows 服务身份只绑定一个接收账号，不在同一 SID 下区分 IDE。生成配对时改用 `--service-sid` 指定 Windows 服务 SID。公钥行应包含 `restrict,command="C:/ProgramData/zterminal/bin/zterminal-bridge.exe receive --name deploy --service-sid …"`。必须使用程序生成的完整公钥，禁止省略限制。接收端只接受无 PTY 的 `zterminal-task-v1` 原命令。若 OpenSSH 不支持所需限制或无法确认来源，请停用该配对。
+
+**以 Windows 为提交端时**，代理与助手用不同账号，分别运行 `zterminal-bridge.exe identity` 查看 SID。下面是代理账号连接 Linux 执行机的示例。
+
+```powershell
+$assistant = Read-Host '本机助手账号 SID'
+$pin = Read-Host '已独立核对的执行机 SHA256 指纹'
+zterminal-bridge.exe pair --name deploy --address runner.example.org --port 22 --login ztdeploy --pin $pin --assistant-account $assistant --service-uid 12001
+# 待管理员安装受限公钥后，启动并保持运行
+zterminal-bridge.exe listen --name deploy
+```
+
+在助手账号的独立 PowerShell 中自检。只配对一个目标，不要同时传 `ZTERMINAL_TASK_SID`、`ZTERMINAL_TASK_UID` 或 `ZTERMINAL_AUTH_*`。
+
+```powershell
+$env:ZTERMINAL_EXECUTOR = 'deploy'
+$env:ZTERMINAL_BRIDGE_SID = Read-Host '本机代理账号 SID'
+$env:ZTERMINAL_BRIDGE_SOCKET = "\\.\pipe\zterminal-v1-$($env:ZTERMINAL_BRIDGE_SID)-tasks-deploy"
+zterminal.exe doctor --json
+```
+
+MCP 使用同样三个环境变量和可信位置的 `zterminal-mcp.exe`。可在助手账号的桌面设置中检测并注册。确认显示的执行机、主机、权限、有效期与预期一致，再提交任务。Windows 的监听地址由代理账号 SID 和配对名确定，不接收 Unix 的自定义套接字。
 
 ## 2. 从 Mac 或 Linux 配对
 
@@ -207,4 +234,4 @@ ZTERMINAL_UPLOAD_DIR = "/Users/codex/zt-out"
 
 在执行机上用 `zterminal access list --json` 查看当前授权标识，`zterminal access revoke <授权ID>` 撤销，`zterminal access audit --task <任务ID> --json` 查审计。上传和检查分别记账，已开始的检查有独立的授权和任务 ID。要停止全部操作，应分别撤销相关授权并核对任务终态。删除公钥会阻止新登录，已受理的任务仍需单独处理。变更主机身份或轮换目标凭据会撤销该主机旧授权。
 
-当前每个 MCP 进程只连接一个配对。远程审批、任意 Shell 和 Windows 代理未开放。Mac 真机锁屏、休眠唤醒待验证。
+当前每个 MCP 进程只连接一个配对。需要逐次审批的手册通过维护者在执行机的可信终端核对。没有移动审批推送或任意 Shell 权限。Mac 休眠唤醒和 Windows OpenSSH 真机流程待验证。

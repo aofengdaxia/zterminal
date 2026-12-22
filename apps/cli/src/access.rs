@@ -1,4 +1,5 @@
-//! Linux owner only. No credential operations are exposed here.
+//! Non-secret management by the authenticated owner. Interactive decisions
+//! and credential entry live exclusively in the native maintenance console.
 use clap::{Args, Subcommand};
 use serde_json::{Value, json};
 use std::path::PathBuf;
@@ -12,8 +13,19 @@ use zterminal_protocol::{
 pub struct Options {
     #[arg(long)]
     host: String,
+    #[cfg(unix)]
     #[arg(long)]
     uid: u32,
+    /// Windows assistant account bound to the local service.
+    #[cfg(windows)]
+    #[arg(long)]
+    assistant_sid: String,
+    /// Refuse the approval if the saved target has changed since access list.
+    #[arg(long)]
+    if_revision: Option<String>,
+    /// Require a separate owner decision for each exact runbook. No direct submissions.
+    #[arg(long)]
+    review_required: bool,
     #[arg(long)]
     scope: String,
     /// Grant lifetime in seconds (1..86400).
@@ -25,11 +37,19 @@ pub struct Options {
 }
 
 impl Options {
-    fn approve(self, rule: Rule) -> OwnerRequest {
-        OwnerRequest::Grant {
+    fn approve(self, _owner: &OwnerClient, rule: Rule) -> Result<OwnerRequest, String> {
+        #[cfg(windows)]
+        if _owner.assistant_sid() != self.assistant_sid {
+            return Err("invalid_assistant".into());
+        }
+        Ok(OwnerRequest::Grant {
+            #[cfg(unix)]
             uid: self.uid,
+            #[cfg(windows)]
+            uid: zterminal_ipc::service::ASSISTANT,
             host_id: self.host,
-            if_revision: None,
+            if_revision: self.if_revision,
+            review_required: self.review_required,
             scope: self.scope,
             ttl_seconds: self.ttl,
             timeout_seconds: self.timeout.unwrap_or(match rule {
@@ -37,12 +57,14 @@ impl Options {
                 Rule::Upload { .. } | Rule::Download { .. } => 600,
             }),
             rule,
-        }
+        })
     }
 }
 
 #[derive(Subcommand)]
 pub enum Access {
+    /// List plans awaiting a decision in the owner's separate maintenance console.
+    Reviews,
     /// List current tasks across the owner's active approvals.
     Tasks,
     /// Request cancellation of a running task as the owner.
@@ -70,8 +92,12 @@ pub enum Access {
     Audit {
         #[arg(long)]
         archive: bool,
+        #[cfg(unix)]
         #[arg(long)]
         uid: Option<u32>,
+        #[cfg(windows)]
+        #[arg(long,value_parser=["owner","assistant"])]
+        role: Option<String>,
         #[arg(long)]
         host: Option<String>,
         #[arg(long)]
@@ -92,12 +118,18 @@ pub enum Access {
         #[arg(long, default_value_t = 30)]
         max_lines: u16,
     },
-    /// Permit one fixed, argument-free remote executable.
+    /// Approve one remote executable, an optional literal argument list and a working directory.
     GrantCheck {
         #[command(flatten)]
         options: Options,
         #[arg(long)]
         program: String,
+        /// Repeat for each non-secret fixed argument. Use --arg=-h for flags.
+        #[arg(long = "arg", value_name = "ARG")]
+        args: Vec<String>,
+        /// Absolute POSIX working directory. Defaults to the account's login directory.
+        #[arg(long)]
+        cwd: Option<String>,
     },
     /// Approve one exact upload from a reviewed file or independently verified size and digest.
     GrantUpload {
@@ -127,6 +159,7 @@ pub async fn run(command: Access) -> Result<Value, String> {
         reply => Ok(reply),
     };
     let request = match command {
+        Access::Reviews => OwnerRequest::Reviews {},
         Access::Tasks => OwnerRequest::Tasks {},
         Access::Stop { task_id } => OwnerRequest::StopTask { task_id },
         Access::Output { task_id, after } => OwnerRequest::TaskOutput { task_id, after },
@@ -136,19 +169,33 @@ pub async fn run(command: Access) -> Result<Value, String> {
             source,
             bytes,
             sha256,
-        } => options.approve(Rule::Download {
-            source,
-            bytes,
-            sha256: sha256.to_ascii_lowercase(),
-        }),
+        } => options.approve(
+            &owner,
+            Rule::Download {
+                source,
+                bytes,
+                sha256: sha256.to_ascii_lowercase(),
+            },
+        )?,
         Access::Audit {
             archive,
+            #[cfg(unix)]
             uid,
+            #[cfg(windows)]
+            role,
             host,
             task,
             after,
             limit,
         } => {
+            #[cfg(windows)]
+            let uid = role.map(|role| {
+                if role == "owner" {
+                    zterminal_ipc::service::OWNER
+                } else {
+                    zterminal_ipc::service::ASSISTANT
+                }
+            });
             let query = zterminal_protocol::audit::Query {
                 archive,
                 uid,
@@ -170,15 +217,28 @@ pub async fn run(command: Access) -> Result<Value, String> {
             let OwnerReply::Grants { grants } = send(OwnerRequest::Grants {}).await? else {
                 return Err("incompatible_protocol".into());
             };
-            let hosts=hosts.into_iter().map(|h|json!({"id":h.id,"alias":h.profile.alias,"environment":h.profile.environment})).collect::<Vec<_>>();
-            return Ok(json!({"hosts":hosts,"grants":grants}));
+            let hosts=hosts.into_iter().map(|h|json!({"id":h.id,"alias":h.profile.alias,"environment":h.profile.environment,"revision":h.revision})).collect::<Vec<_>>();
+            let result = json!({"hosts":hosts,"grants":grants});
+            #[cfg(windows)]
+            let result = {
+                let mut v = result;
+                v["roles"] = json!({"1":"owner","2":"assistant"});
+                v["assistant_sid"] = json!(owner.assistant_sid());
+                v
+            };
+            return Ok(result);
         }
         Access::GrantLogs {
             options,
             source,
             max_lines,
-        } => options.approve(Rule::ReadLogs { source, max_lines }),
-        Access::GrantCheck { options, program } => options.approve(Rule::Check { program }),
+        } => options.approve(&owner, Rule::ReadLogs { source, max_lines })?,
+        Access::GrantCheck {
+            options,
+            program,
+            args,
+            cwd,
+        } => options.approve(&owner, Rule::Check { program, args, cwd })?,
         Access::GrantUpload {
             options,
             file,
@@ -191,11 +251,14 @@ pub async fn run(command: Access) -> Result<Value, String> {
                 (None, Some(len), Some(digest)) => (len, digest),
                 _ => return Err("invalid_grant".into()),
             };
-            options.approve(Rule::Upload {
-                destination,
-                bytes,
-                sha256,
-            })
+            options.approve(
+                &owner,
+                Rule::Upload {
+                    destination,
+                    bytes,
+                    sha256,
+                },
+            )?
         }
         Access::Revoke { grant_id } => OwnerRequest::Revoke { grant_id },
     };

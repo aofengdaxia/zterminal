@@ -4,15 +4,19 @@ pub use discovery::{HostClient, HostError};
 #[cfg(target_os = "linux")]
 pub mod controlled;
 mod endpoint;
-#[cfg(any(target_os = "linux", target_os = "macos"))]
+#[cfg(any(target_os = "linux", target_os = "macos", windows))]
 pub mod executor;
-#[cfg(any(target_os = "linux", target_os = "macos"))]
+#[cfg(any(target_os = "linux", target_os = "macos", windows))]
 mod framing;
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", windows))]
 pub mod owner;
-#[cfg(any(target_os = "linux", target_os = "macos"))]
+#[cfg(windows)]
+pub mod pipe;
+#[cfg(any(target_os = "linux", windows))]
+pub mod service;
+#[cfg(any(target_os = "linux", target_os = "macos", windows))]
 pub mod tasks;
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", windows))]
 pub mod terminal;
 
 use interprocess::local_socket::{
@@ -85,7 +89,7 @@ async fn exchange(operation: Operation) -> io::Result<Response> {
 }
 
 pub async fn status() -> io::Result<Status> {
-    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    #[cfg(any(target_os = "linux", target_os = "macos", windows))]
     if let Some(client) = tasks::Client::configured()? {
         use zterminal_protocol::tasks::{Reply, Request};
         return match client.call(Request::Status {}).await {

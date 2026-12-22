@@ -1,6 +1,6 @@
 import { invoke } from "@tauri-apps/api/core";
 import { createContext } from "react";
-import { localShell, localTerminalSupported, macHostsSupported, message, type SavedHost } from "../owner";
+import { localShell, localTerminalSupported, macShortcuts, message, type SavedHost } from "../owner";
 
 export type DraftFile = { id: string; name: string; text: string; crlf: boolean; location?: string; demo?: boolean };
 export type Origin =
@@ -19,7 +19,7 @@ export const FileEditorPanel = createContext<{
 } | undefined>(undefined);
 export const supported = localTerminalSupported;
 export { editable } from "./paths";
-export const shortcut = macHostsSupported() ? "⌘ O" : "Ctrl Shift O";
+export const shortcut = macShortcuts() ? "⌘ O" : "Ctrl Shift O";
 export const request = <T = void>(request: object) => invoke<T>("document", { request });
 
 export const samples: Record<string, string> = {

@@ -1,7 +1,7 @@
 import { type Channel, invoke } from "@tauri-apps/api/core";
-import { macHostsSupported, terminalSupported } from "../owner";
+import { localTerminalSupported } from "../owner";
 
-export const liveDatabases = () => macHostsSupported() || terminalSupported();
+export const liveDatabases = () => localTerminalSupported();
 export const engines = { mysql: "MySQL", postgres: "PostgreSQL" };
 export const environments = { development: "开发", test: "测试", production: "生产" } as const;
 export type Profile = {

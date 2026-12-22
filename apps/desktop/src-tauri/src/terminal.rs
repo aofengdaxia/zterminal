@@ -1,15 +1,15 @@
 //! Only the packaged main window may start or drive a real shell.
 //! PTY bytes go to xterm. Optional diagnostics use bounded categories only.
-#[cfg(any(target_os = "macos", all(test, unix)))]
+
 mod directory;
-#[cfg(unix)]
+
 pub mod history;
-#[cfg(target_os = "linux")]
-mod linux;
 mod local;
-#[cfg(any(target_os = "macos", target_os = "linux"))]
+#[cfg(any(target_os = "linux", windows))]
+mod managed;
+
 pub mod manuals;
-#[cfg(any(target_os = "macos", all(test, target_os = "linux")))]
+
 pub mod quick;
 use zterminal_protocol::terminal::Target;
 
@@ -26,11 +26,10 @@ use tokio::sync::{mpsc, oneshot};
 use zterminal_protocol::terminal::{Event, Input, Size};
 
 struct Session {
-    #[cfg(target_os = "macos")]
     target: Option<Target>,
-    #[cfg(target_os = "macos")]
+
     directories: Option<Mutex<directory::Directories>>,
-    #[cfg(unix)]
+
     recording: Option<history::Recording>,
     input: mpsc::Sender<Input>,
     output: Arc<tokio::sync::Mutex<mpsc::Receiver<Event>>>,
@@ -44,7 +43,6 @@ pub struct Sessions {
 }
 
 impl Sessions {
-    #[cfg(target_os = "macos")]
     pub(crate) fn document_path(
         &self,
         id: u32,
@@ -85,6 +83,21 @@ pub struct Opened {
     tag: Option<String>,
 }
 
+fn managed_target(t: &Target) -> bool {
+    cfg!(any(target_os = "linux", windows)) && !t.host_id.starts_with("personal-")
+}
+
+fn integration(
+    window: &WebviewWindow,
+    target: Option<&Target>,
+    history_shell: bool,
+) -> Result<Option<[u8; 16]>, String> {
+    if target.is_none() || history_shell || quick::model::bridge::diagnostics(window) {
+        return Ok(Some(history::random()?));
+    }
+    Ok(None)
+}
+
 #[tauri::command]
 pub async fn open_terminal(
     window: WebviewWindow,
@@ -97,45 +110,31 @@ pub async fn open_terminal(
     packaged(&window)?;
     let compatible = compatible.unwrap_or(false);
     let history_shell = history_shell.unwrap_or(false);
-    if history_shell && (!cfg!(target_os = "macos") || target.is_none()) {
+    let managed = target.as_ref().is_some_and(managed_target);
+    if !size.valid() || ((history_shell || compatible) && (target.is_none() || managed)) {
         return Err("invalid_frame".into());
     }
-    if !size.valid() || (compatible && (!cfg!(target_os = "macos") || target.is_none())) {
-        return Err("invalid_frame".into());
-    }
-    #[cfg(target_os = "linux")]
-    let linux::Plan {
-        remote,
-        scope,
-        bash,
-    } = linux::prepare(&window, target).await?;
-    #[cfg(target_os = "linux")]
+    #[cfg(any(target_os = "linux", windows))]
+    let (remote, scope, bash) = if managed {
+        let plan = managed::prepare(&window, target.clone()).await?;
+        (plan.remote, plan.scope, plan.bash)
+    } else {
+        #[cfg(target_os = "linux")]
+        if let Some(t) = target.as_ref() {
+            quick::bridge::confirm_linux_terminal(&window, t).await?;
+        }
+        (
+            None,
+            String::new(),
+            integration(&window, target.as_ref(), history_shell)?,
+        )
+    };
+    #[cfg(not(any(target_os = "linux", windows)))]
+    let (scope, bash) = (
+        String::new(),
+        integration(&window, target.as_ref(), history_shell)?,
+    );
     let tag = bash.map(zterminal_shell::tag);
-    #[cfg(target_os = "macos")]
-    let (bash, tag) = {
-        use ring::rand::{SecureRandom, SystemRandom};
-        // Local zsh always reports coarse context. SSH runs the fixed Bash
-        // launcher for explicit history tabs or opted-in diagnostics.
-        if target.is_none() || history_shell || quick::model::bridge::diagnostics(&window) {
-            let mut marker = [0; 16];
-            SystemRandom::new()
-                .fill(&mut marker)
-                .map_err(|_| "local_unavailable")?;
-            (
-                Some(marker),
-                Some(format!("{:032x}", u128::from_be_bytes(marker))),
-            )
-        } else {
-            (None, None)
-        }
-    };
-    #[cfg(windows)]
-    let (bash, tag) = {
-        if target.is_some() {
-            return Err("access_denied".into());
-        }
-        (None, None)
-    };
     packaged(&window)?;
     let id = state.next.fetch_add(1, Ordering::Relaxed);
     let (input, keys) = mpsc::channel(16);
@@ -149,43 +148,33 @@ pub async fn open_terminal(
         live.insert(
             id,
             Session {
-                #[cfg(target_os = "macos")]
-                target: target.as_ref().map(|t| Target {
-                    host_id: t.host_id.clone(),
-                    revision: t.revision.clone(),
-                }),
-                #[cfg(target_os = "macos")]
+                target: target.clone(),
                 directories: tag
                     .as_deref()
                     .map(|t| Mutex::new(directory::Directories::new(t))),
-                #[cfg(target_os = "macos")]
                 recording: tag
                     .clone()
-                    .map(|tag| history::Recording::new(String::new(), tag, false)),
-                #[cfg(target_os = "linux")]
-                recording: tag
-                    .clone()
-                    .map(|t| history::Recording::new(scope, t, remote.is_some())),
+                    .map(|t| history::Recording::new(scope, t, managed)),
                 input,
                 output: Arc::new(tokio::sync::Mutex::new(output)),
                 _stop: stop,
             },
         );
     }
-    #[cfg(target_os = "linux")]
+    #[cfg(any(target_os = "linux", windows))]
     if let Some((owner, target)) = remote {
         let open = zterminal_protocol::terminal::Open { target, size, bash };
         tokio::spawn(async move {
             tokio::select! {
                 _ = closed => (),
-                result = linux::forward(owner,open,keys,&events) => {
+                result = managed::forward(owner,open,keys,&events) => {
                     if let Err(code)=result {let _=events.send(Event::Error{code:code.into()}).await;}
                 }
             }
         });
         return Ok(Opened { id, tag });
     }
-    #[cfg(target_os = "macos")]
+
     if let Some(target) = target {
         tokio::spawn(async move {
             let remote =
@@ -241,9 +230,7 @@ pub async fn terminal_read(
     packaged(&window)?;
     let output = state.with(id, |s| s.output.clone())?;
     let mut reader = output.try_lock().map_err(|_| "busy")?;
-    #[cfg(not(target_os = "macos"))]
-    return reader.recv().await.ok_or("session_closed");
-    #[cfg(target_os = "macos")]
+
     loop {
         let mut event = reader.recv().await.ok_or("session_closed")?;
         if let Event::Data { bytes } = &mut event {

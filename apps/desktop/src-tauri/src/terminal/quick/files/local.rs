@@ -1,15 +1,17 @@
 //! Each SFTP tab has a home-relative local view. A native folder selection
 //! can also grant a different root. Only the current page has valid handles.
-use super::{IO, Result, UNSAFE, component, store};
+use super::{IO, Result, UNSAFE, store};
+use crate::local_fs::{self, checked_path, component};
+#[cfg(unix)]
 use rustix::fs::{self as rfs, AtFlags, Mode, OFlags, RenameFlags};
 use std::{
     collections::{BTreeMap, HashMap},
     fs::{self, Metadata},
-    os::unix::fs::MetadataExt,
     path::{Path, PathBuf},
 };
 use zterminal_protocol::owner::{DirectoryCursor, DirectoryEntry, EntryKind};
 
+pub mod tree;
 pub mod uploads;
 
 const INVALID: &str = "directory_unavailable";
@@ -49,15 +51,21 @@ struct Stamp {
     directory: bool,
 }
 
-impl From<&Metadata> for Stamp {
-    fn from(m: &Metadata) -> Self {
-        Self {
-            dev: m.dev(),
-            ino: m.ino(),
+impl Stamp {
+    fn read(path: &Path, m: &Metadata) -> Result<Self> {
+        let (dev, ino) = local_fs::identity(path, m)?;
+        let time = m
+            .modified()
+            .ok()
+            .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+            .unwrap_or_default();
+        Ok(Self {
+            dev,
+            ino,
             size: m.len(),
-            modified: (m.mtime(), m.mtime_nsec()),
+            modified: (time.as_secs() as i64, time.subsec_nanos() as i64),
             directory: m.is_dir(),
-        }
+        })
     }
 }
 
@@ -65,8 +73,8 @@ impl Item {
     fn check(&self) -> Result<()> {
         let m = self.path.symlink_metadata().map_err(|_| STALE)?;
         if !(m.is_dir() || m.is_file())
-            || Stamp::from(&m) != self.stamp
-            || self.path.canonicalize().map_err(|_| STALE)? != self.path
+            || Stamp::read(&self.path, &m)? != self.stamp
+            || checked_path(&self.path).map_err(|_| STALE)? != self.path
         {
             return Err(STALE);
         }
@@ -87,6 +95,29 @@ impl Item {
 
     // Pin the parent before mutating a single component. Never follow a
     // replacement symlink or use recursive deletion / overwriting rename.
+    #[cfg(windows)]
+    pub fn change(&self, rename: Option<&str>) -> Result<()> {
+        self.check()?;
+        if let Some(new) = rename {
+            if !component(new) || protected(Path::new(new)) {
+                return Err("invalid_filename");
+            }
+            return local_fs::publish(&self.path, &self.path.with_file_name(new));
+        }
+        if self.stamp.directory {
+            fs::remove_dir(&self.path).map_err(|e| {
+                if e.kind() == std::io::ErrorKind::DirectoryNotEmpty {
+                    "directory_not_empty"
+                } else {
+                    IO
+                }
+            })
+        } else {
+            fs::remove_file(&self.path).map_err(|_| IO)
+        }
+    }
+
+    #[cfg(unix)]
     pub fn change(&self, rename: Option<&str>) -> Result<()> {
         let parent = self.path.parent().ok_or(UNSAFE)?;
         let name = self.path.file_name().ok_or(UNSAFE)?;
@@ -129,21 +160,25 @@ impl Item {
 fn protected(path: &Path) -> bool {
     path.iter().any(|part| {
         let name = part.to_string_lossy().to_ascii_lowercase();
-        matches!(
-            name.as_str(),
-            ".ssh"
-                | ".aws"
-                | ".gnupg"
-                | ".kube"
-                | ".netrc"
-                | ".keychains"
-                | "keychains"
-                | "io.github.aofengdaxia.zterminal"
-                | "master.key"
-                | "id_rsa"
-                | "id_ed25519"
-                | "id_ecdsa"
-        ) || name.ends_with(".pem")
+        (cfg!(windows) && matches!(name.as_str(), "appdata" | "ntuser.dat" | "ntuser.ini"))
+            || matches!(
+                name.as_str(),
+                ".ssh"
+                    | ".zterminal-headless"
+                    | ".zterminal-bridge"
+                    | ".aws"
+                    | ".gnupg"
+                    | ".kube"
+                    | ".netrc"
+                    | ".keychains"
+                    | "keychains"
+                    | "io.github.aofengdaxia.zterminal"
+                    | "master.key"
+                    | "id_rsa"
+                    | "id_ed25519"
+                    | "id_ecdsa"
+            )
+            || name.ends_with(".pem")
             || name.ends_with(".key")
             || name.ends_with(".p12")
     })
@@ -156,17 +191,19 @@ pub struct Browser {
     current: Option<(String, Item)>,
     items: HashMap<String, Item>,
     uploads: Option<uploads::Batch>,
+    tree: Option<tree::Batch>,
 }
 
 impl Browser {
     pub fn new(home: PathBuf, private: PathBuf) -> Result<Self> {
         Ok(Self {
-            home: home.canonicalize().map_err(|_| INVALID)?,
-            private: private.canonicalize().map_err(|_| INVALID)?,
+            home: checked_path(&home).map_err(|_| INVALID)?,
+            private: checked_path(&private).map_err(|_| INVALID)?,
             extra: None,
             current: None,
             items: HashMap::new(),
             uploads: None,
+            tree: None,
         })
     }
 
@@ -188,8 +225,12 @@ impl Browser {
         if path.len() > 4096 || after.as_ref().is_some_and(|a| !component(&a.name)) {
             return Err(INVALID);
         }
+        #[cfg(windows)]
+        let normalized = path.replace('\\', "/");
+        #[cfg(windows)]
+        let path = normalized.as_str();
         let (root, relative) = if let Some(dir) = choice {
-            (dir.canonicalize().map_err(|_| INVALID)?, "")
+            (checked_path(&dir).map_err(|_| INVALID)?, "")
         } else if path == "~" || path.starts_with("~/") {
             (self.home.clone(), path[1..].trim_start_matches('/'))
         } else if path == "@" || path.starts_with("@/") {
@@ -217,7 +258,7 @@ impl Browser {
             return Err(INVALID);
         }
         let dir = root.join(relative);
-        let canonical = dir.canonicalize().map_err(|_| INVALID)?;
+        let canonical = checked_path(&dir).map_err(|_| INVALID)?;
         if canonical != dir || canonical.starts_with(&self.private) || protected(&canonical) {
             return Err(INVALID);
         }
@@ -232,6 +273,8 @@ impl Browser {
             .and_then(Path::to_str)
             .ok_or(INVALID)?;
         let display = format!("{alias}/{suffix}");
+        #[cfg(windows)]
+        let display = display.replace('\\', "/");
         let meta = dir.metadata().map_err(|_| INVALID)?;
         let mut rows = BTreeMap::new();
         let mut truncated = false;
@@ -295,13 +338,11 @@ impl Browser {
             };
             let token = store::id()?;
             if (m.is_dir() || m.is_file()) && self.allowed(&path).is_ok() {
-                items.insert(
-                    token.clone(),
-                    Item {
-                        path,
-                        stamp: Stamp::from(&m),
-                    },
-                );
+                let Ok(stamp) = Stamp::read(&path, &m) else {
+                    truncated = true;
+                    continue;
+                };
+                items.insert(token.clone(), Item { path, stamp });
             }
             entries.push(Row {
                 token,
@@ -309,7 +350,11 @@ impl Browser {
                     name: key.name,
                     kind,
                     bytes: m.is_file().then_some(m.len()),
-                    modified: m.mtime().try_into().ok(),
+                    modified: m
+                        .modified()
+                        .ok()
+                        .and_then(|v| v.duration_since(std::time::UNIX_EPOCH).ok())
+                        .and_then(|v| v.as_secs().try_into().ok()),
                 },
             });
         }
@@ -328,8 +373,8 @@ impl Browser {
         self.current = Some((
             folder.clone(),
             Item {
+                stamp: Stamp::read(&canonical, &meta)?,
                 path: canonical,
-                stamp: Stamp::from(&meta),
             },
         ));
         self.items = items;
@@ -337,7 +382,7 @@ impl Browser {
             label,
             path: display,
             folder,
-            can_download: meta.mode() & 0o022 == 0,
+            can_download: local_fs::directory(&meta),
             entries,
             next,
             truncated,
@@ -351,17 +396,38 @@ impl Browser {
     }
 
     pub fn create_folder(&self, token: &str, name: &str) -> Result<()> {
-        super::operations::check_name(name)?;
         let path = self.folder(token)?;
+        self.mkdir(&path, self.current.as_ref().ok_or(STALE)?.1.stamp, name)
+    }
+
+    #[cfg(windows)]
+    fn mkdir(&self, parent: &Path, stamp: Stamp, name: &str) -> Result<()> {
+        check_directory(parent, stamp)?;
+        if !component(name) {
+            return Err("invalid_filename");
+        }
+        let path = parent.join(name);
+        self.allowed(&path)?;
+        fs::create_dir(path).map_err(|e| {
+            if e.kind() == std::io::ErrorKind::AlreadyExists {
+                super::EXISTS
+            } else {
+                "directory_change_failed"
+            }
+        })
+    }
+
+    #[cfg(unix)]
+    fn mkdir(&self, path: &Path, stamp: Stamp, name: &str) -> Result<()> {
+        super::operations::check_name(name)?;
         self.allowed(&path.join(name))?;
         let directory = rfs::open(
-            &path,
+            path,
             OFlags::RDONLY | OFlags::DIRECTORY | OFlags::NOFOLLOW | OFlags::CLOEXEC,
             Mode::empty(),
         )
         .map_err(|_| STALE)?;
         let stat = rfs::fstat(&directory).map_err(|_| STALE)?;
-        let stamp = self.current.as_ref().ok_or(STALE)?.1.stamp;
         if stat.st_ino != stamp.ino || i128::from(stat.st_dev) != i128::from(stamp.dev) {
             return Err(STALE);
         }
@@ -377,31 +443,68 @@ impl Browser {
             .as_ref()
             .filter(|(key, _)| key == token)
             .ok_or(STALE)?;
-        let m = folder.path.symlink_metadata().map_err(|_| STALE)?;
-        if !m.is_dir()
-            || m.ino() != folder.stamp.ino
-            || m.dev() != folder.stamp.dev
-            || folder.path.canonicalize().map_err(|_| STALE)? != folder.path
-        {
-            return Err(STALE);
-        }
+        check_directory(&folder.path, folder.stamp)?;
         Ok(folder.path.clone())
     }
 }
 
+fn check_directory(path: &Path, stamp: Stamp) -> Result<()> {
+    let m = path.symlink_metadata().map_err(|_| STALE)?;
+    if !m.is_dir()
+        || local_fs::identity(path, &m)? != (stamp.dev, stamp.ino)
+        || checked_path(path).map_err(|_| STALE)? != path
+    {
+        return Err(STALE);
+    }
+    Ok(())
+}
+
 #[cfg(test)]
+fn fixture() -> (tempfile::TempDir, Browser) {
+    // The standard Windows temp folder lives in AppData, which must never
+    // be a browseable root. The isolated OpenSSH fixture owns its workdir.
+    #[cfg(windows)]
+    let base = tempfile::tempdir_in(std::env::current_dir().unwrap()).unwrap();
+    #[cfg(unix)]
+    let base = tempfile::tempdir().unwrap();
+    let home = base.path().join("home");
+    let private = home.join("protected");
+    fs::create_dir_all(&private).unwrap();
+    let browser = Browser::new(home, private).unwrap();
+    (base, browser)
+}
+
+#[test]
+fn local_listing_never_exports_the_service_or_pairing_store() {
+    let (_base, mut browser) = fixture();
+    let home = browser.home.clone();
+    let mut names = vec![".zterminal-headless", ".zterminal-bridge", ".SSH"];
+    if cfg!(windows) {
+        names.push("AppData");
+    }
+    for name in names {
+        let folder = home.join(name);
+        fs::create_dir(&folder).unwrap();
+        let path = folder.join("profile.json");
+        fs::write(&path, b"fixture").unwrap();
+        assert!(browser.list(&format!("~/{name}"), None, None).is_err());
+        assert!(browser.prepare("/tmp".into(), vec![path]).is_err());
+    }
+    fs::create_dir(home.join("project")).unwrap();
+    fs::write(home.join("project/run.sh"), b"true").unwrap();
+    let root = browser.list("~/", None, None).unwrap();
+    assert_eq!(root.entries.len(), 1);
+    let sub = browser.list("~/project", None, None).unwrap();
+    assert_eq!(sub.entries.len(), 1);
+    assert_eq!(sub.entries[0].entry.name, "run.sh");
+    assert!(browser.item(&sub.entries[0].token).is_ok());
+}
+
+#[cfg(all(test, unix))]
 mod tests {
     use super::*;
     use crate::terminal::quick::files::operations::Preview;
-    use std::os::unix::fs::symlink;
-    pub(super) fn fixture() -> (tempfile::TempDir, Browser) {
-        let base = tempfile::tempdir().unwrap();
-        let home = base.path().join("home");
-        let private = home.join("protected");
-        fs::create_dir_all(&private).unwrap();
-        let browser = Browser::new(home, private).unwrap();
-        (base, browser)
-    }
+    use std::os::unix::fs::{MetadataExt, symlink};
     #[test]
     fn local_browse_scopes_actions_to_current_page_and_native_roots() {
         let (base, mut browser) = fixture();

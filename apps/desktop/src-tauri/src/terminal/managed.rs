@@ -1,5 +1,6 @@
 use super::history;
 use crate::owner::{client, native_dialog};
+#[cfg(unix)]
 use gtk::{Dialog, DialogFlags, ResponseType, prelude::*};
 use std::time::Duration;
 use tauri::WebviewWindow;
@@ -10,6 +11,14 @@ use zterminal_protocol::{
     terminal::{Event, Input, Open, Target},
 };
 
+#[cfg(windows)]
+fn confirm(_: &WebviewWindow, details: &str) -> Result<bool, &'static str> {
+    super::quick::native::confirm_terminal(&format!(
+        "{details}\n\n键盘输入会直接发送至该终端。请核对目标。\n高亮与历史记录需要远端 /bin/bash。"
+    ))
+}
+
+#[cfg(unix)]
 fn confirm(parent: &gtk::ApplicationWindow, details: &str) -> Result<bool, &'static str> {
     let dialog = Dialog::with_buttons(
         Some("打开真实终端"),

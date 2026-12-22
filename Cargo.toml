@@ -13,6 +13,7 @@ license = "MIT"
 unsafe_code = "forbid"
 
 [workspace.dependencies]
+zterminal-platform = { path = "crates/platform" }
 zterminal-ssh = { path = "crates/ssh" }
 zterminal-shell = { path = "crates/shell" }
 zterminal-protocol = { path = "crates/protocol" }

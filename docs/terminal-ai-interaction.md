@@ -1,6 +1,6 @@
 # 终端内怎样向 AI 提问
 
-2026-12-19 · macOS Build 19 · [使用说明](../README.md#macos-命令高亮与-ai) · [架构边界](architecture.md#macos-远程高亮与终端内提问)
+2026-12-19 · macOS Build 19 · [使用说明](../README.md#终端高亮与-ai) · [架构边界](architecture.md#三端远程高亮与终端内提问)
 
 ## 从一条实际命令开始
 

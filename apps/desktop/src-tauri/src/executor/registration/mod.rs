@@ -2,8 +2,9 @@
 //! A paired IDE must run this page as the enrolled assistant, never as its broker.
 mod catalog;
 mod format;
+#[cfg_attr(windows, path = "storage_windows.rs")]
 mod storage;
-#[cfg(test)]
+#[cfg(all(test, unix))]
 mod tests;
 
 use super::{confirm, home, mcp};
@@ -14,8 +15,8 @@ use serde_json::{Value, json};
 use std::{collections::BTreeMap, path::Path, process::Stdio, time::Duration};
 use tauri::WebviewWindow;
 use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
-use zterminal_bridge::{Result, uid};
-use zterminal_protocol::executor::valid_name;
+use zterminal_bridge::{LocalId, Result, principal};
+use zterminal_protocol::{PROTOCOL_VERSION, executor::valid_name, runbook::Access};
 
 const INVALID: &str = "invalid_mcp_request";
 const PROBE: &str = "mcp_unavailable";
@@ -60,42 +61,91 @@ struct Entry {
     env: BTreeMap<&'static str, String>,
 }
 
+impl Entry {
+    fn local_service(&self) -> bool {
+        self.env.contains_key("ZTERMINAL_TASK_UID") || self.env.contains_key("ZTERMINAL_TASK_SID")
+    }
+}
+
 impl Request {
-    fn entry(&self, command: &'static str, me: u32) -> Result<Entry> {
+    fn entry(&self, command: &'static str, me: LocalId) -> Result<Entry> {
         let mut env = BTreeMap::new();
-        if !self.code.is_empty() {
-            let mut parts = self.code.split(':');
-            let broker = parts
-                .next()
-                .and_then(|s| s.parse::<u32>().ok())
-                .ok_or(INVALID)?;
-            let assistant = parts
-                .next()
-                .and_then(|s| s.parse::<u32>().ok())
-                .ok_or(INVALID)?;
-            let name = parts.next().ok_or(INVALID)?;
-            if parts.next().is_some()
-                || !valid_name(name)
-                || matches!(broker, 0 | u32::MAX)
-                || matches!(assistant, 0 | u32::MAX)
-                || broker == assistant
+        if let Some(raw) = self.code.strip_prefix("linux:") {
+            #[cfg(not(target_os = "linux"))]
             {
+                let _ = raw;
                 return Err(INVALID);
             }
-            if me != assistant {
-                return Err("mcp_wrong_account");
+            #[cfg(target_os = "linux")]
+            {
+                let uid = raw.parse::<u32>().map_err(|_| INVALID)?;
+                if uid.to_string() != raw || matches!(uid, 0 | u32::MAX) || uid == me {
+                    return Err(INVALID);
+                }
+                env.insert("ZTERMINAL_TASK_UID", raw.to_owned());
             }
-            let tmp = if cfg!(target_os = "macos") {
-                "/private/tmp"
-            } else {
-                "/tmp"
-            };
+        } else if let Some(sid) = self.code.strip_prefix("windows:") {
+            #[cfg(unix)]
+            {
+                let _ = sid;
+                return Err(INVALID);
+            }
+            #[cfg(windows)]
+            {
+                if !zterminal_platform::security::is_account_sid(sid) || sid == me {
+                    return Err(INVALID);
+                }
+                env.insert("ZTERMINAL_TASK_SID", sid.to_owned());
+            }
+        } else if !self.code.is_empty() {
+            let mut parts = self.code.split(':');
+            let broker = parts.next().ok_or(INVALID)?;
+            let assistant = parts.next().ok_or(INVALID)?;
+            let name = parts.next().ok_or(INVALID)?;
+            if parts.next().is_some() || !valid_name(name) || broker == assistant {
+                return Err(INVALID);
+            }
             env.insert("ZTERMINAL_EXECUTOR", name.into());
-            env.insert("ZTERMINAL_BRIDGE_UID", broker.to_string());
-            env.insert(
-                "ZTERMINAL_BRIDGE_SOCKET",
-                format!("{tmp}/zterminal-bridge-{broker}/{name}.sock"),
-            );
+            #[cfg(windows)]
+            {
+                use zterminal_platform::security::is_account_sid;
+                if !is_account_sid(broker) || !is_account_sid(assistant) {
+                    return Err(INVALID);
+                }
+                if me != assistant {
+                    return Err("mcp_wrong_account");
+                }
+                let pipe = zterminal_ipc::pipe::path(broker, name, false).map_err(|_| INVALID)?;
+                env.insert("ZTERMINAL_BRIDGE_SID", broker.to_owned());
+                env.insert(
+                    "ZTERMINAL_BRIDGE_SOCKET",
+                    pipe.into_os_string().into_string().map_err(|_| INVALID)?,
+                );
+            }
+            #[cfg(unix)]
+            {
+                let broker = broker.parse::<u32>().map_err(|_| INVALID)?;
+                let assistant = assistant.parse::<u32>().map_err(|_| INVALID)?;
+                if matches!(broker, 0 | u32::MAX)
+                    || matches!(assistant, 0 | u32::MAX)
+                    || broker == assistant
+                {
+                    return Err(INVALID);
+                }
+                if me != assistant {
+                    return Err("mcp_wrong_account");
+                }
+                let tmp = if cfg!(target_os = "macos") {
+                    "/private/tmp"
+                } else {
+                    "/tmp"
+                };
+                env.insert("ZTERMINAL_BRIDGE_UID", broker.to_string());
+                env.insert(
+                    "ZTERMINAL_BRIDGE_SOCKET",
+                    format!("{tmp}/zterminal-bridge-{broker}/{name}.sock"),
+                );
+            }
         }
         match self.files.as_str() {
             "none" => (),
@@ -142,16 +192,44 @@ fn report(home: &Path, selected: &[&Client], entry: &Entry, action: Action) -> V
 // Exercise only the fixed, trusted helper. The selected IDE and any command in
 // its existing profile are never started. No shell, inherited task env or files.
 async fn probe(entry: &Entry) -> Result<()> {
+    probe_access(entry, false).await.map(|_| ())
+}
+
+fn parse_access(result: &Value, paired: Option<&String>) -> Result<Access> {
+    let mut data = result["structuredContent"].clone();
+    if result["isError"] == true || data["executor"].as_str() != paired.map(String::as_str) {
+        return Err(PAIR);
+    }
+    let object = data.as_object_mut().ok_or(PAIR)?;
+    for key in ["executor", "ready", "upload_enabled", "download_enabled"] {
+        object.remove(key);
+    }
+    let access: Access = serde_json::from_value(data).map_err(|_| PAIR)?;
+    if access.status.protocol_version != PROTOCOL_VERSION {
+        return Err(PAIR);
+    }
+    Ok(access)
+}
+
+async fn probe_access(entry: &Entry, inspect: bool) -> Result<Option<Access>> {
     let paired = entry.env.get("ZTERMINAL_EXECUTOR");
-    let mut child = tokio::process::Command::new(entry.command)
-        .env_clear()
+    let managed = paired.is_some() || entry.local_service();
+    if inspect && !managed {
+        return Err(INVALID);
+    }
+    let mut cmd = tokio::process::Command::new(entry.command);
+    cmd.env_clear();
+    #[cfg(windows)]
+    super::windows_child(&mut cmd).map_err(|_| PROBE)?;
+    #[cfg(unix)]
+    cmd.current_dir("/");
+    let mut child = cmd
         .envs(
             entry
                 .env
                 .iter()
                 .filter(|(k, _)| **k != "ZTERMINAL_MCP_FILES"),
         )
-        .current_dir("/")
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::null())
@@ -174,7 +252,9 @@ async fn probe(entry: &Entry) -> Result<()> {
             return Err(PROBE);
         }
         let ready = json!({"jsonrpc":"2.0","method":"notifications/initialized"});
-        let call = if paired.is_some() {
+        let call = if inspect || entry.local_service() {
+            json!({"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"zterminal_inspect","arguments":{}}})
+        } else if paired.is_some() {
             json!({"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"zterminal_status","arguments":{}}})
         } else {
             json!({"jsonrpc":"2.0","id":2,"method":"tools/list","params":{}})
@@ -189,6 +269,9 @@ async fn probe(entry: &Entry) -> Result<()> {
         if reply["id"] != 2 {
             return Err(PROBE);
         }
+        if inspect || entry.local_service() {
+            return parse_access(result, paired).map(Some);
+        }
         if let Some(name) = paired {
             if result["isError"] == true
                 || result["structuredContent"]["executor"].as_str() != Some(name)
@@ -201,7 +284,7 @@ async fn probe(entry: &Entry) -> Result<()> {
         {
             return Err(PROBE);
         }
-        Ok(())
+        Ok(None)
     };
     let result = tokio::time::timeout(
         Duration::from_secs(if paired.is_some() { 25 } else { 5 }),
@@ -210,7 +293,27 @@ async fn probe(entry: &Entry) -> Result<()> {
     .await;
     drop(input);
     let _ = child.kill().await;
-    result.map_err(|_| if paired.is_some() { PAIR } else { PROBE })?
+    result.map_err(|_| if managed { PAIR } else { PROBE })?
+}
+
+#[tauri::command]
+pub async fn mcp_diagnostics(window: WebviewWindow, code: String) -> Result<Access> {
+    crate::packaged(&window)?;
+    let _lock = CHANGES.try_lock().map_err(|_| "executor_busy")?;
+    let (command, installed) = mcp();
+    if !installed {
+        return Err(PROBE);
+    }
+    let entry = Request {
+        action: Action::Scan,
+        clients: Vec::new(),
+        code,
+        files: "none".into(),
+    }
+    .entry(command, principal()?)?;
+    let access = probe_access(&entry, true).await?.ok_or(PAIR)?;
+    crate::packaged(&window)?;
+    Ok(access)
 }
 
 #[tauri::command]
@@ -223,7 +326,7 @@ pub async fn mcp_clients(window: WebviewWindow, request: Request) -> Result<Valu
     };
     let base = home()?;
     let (command, installed) = mcp();
-    let entry = request.entry(command, uid())?;
+    let entry = request.entry(command, principal()?)?;
     let action = request.action;
     if action != Action::Scan {
         if action == Action::Install && !installed {
@@ -238,8 +341,20 @@ pub async fn mcp_clients(window: WebviewWindow, request: Request) -> Result<Valu
             .join("、");
         let mode = match entry.env.get("ZTERMINAL_EXECUTOR") {
             Some(name) => format!(
-                "已配对执行机 {name} · 代理 UID {}",
-                entry.env["ZTERMINAL_BRIDGE_UID"]
+                "已配对执行机 {name} · 代理账号 {}",
+                entry.env[if cfg!(windows) {
+                    "ZTERMINAL_BRIDGE_SID"
+                } else {
+                    "ZTERMINAL_BRIDGE_UID"
+                }]
+            ),
+            None if entry.env.contains_key("ZTERMINAL_TASK_SID") => format!(
+                "本机受管服务 · 服务 SID {}",
+                entry.env["ZTERMINAL_TASK_SID"]
+            ),
+            None if entry.env.contains_key("ZTERMINAL_TASK_UID") => format!(
+                "本机受管服务 · 服务 UID {}",
+                entry.env["ZTERMINAL_TASK_UID"]
             ),
             None => "本机服务（不授予主机访问权限）".into(),
         };
@@ -266,8 +381,8 @@ pub async fn mcp_clients(window: WebviewWindow, request: Request) -> Result<Valu
             &window,
             title,
             format!(
-                "当前系统账号 UID {}\n{names}\n{mode}\n文件工具  {files}\n\n{detail}",
-                uid()
+                "当前系统账号 {}\n{names}\n{mode}\n文件工具  {files}\n\n{detail}",
+                principal()?
             ),
             button,
         )
@@ -284,7 +399,38 @@ pub async fn mcp_clients(window: WebviewWindow, request: Request) -> Result<Valu
         let candidates = catalog(&base);
         let selected = request.selected(&candidates)?;
         let clients = report(&base,&selected,&entry,action);
-        Ok(json!({"clients":clients,"uid":uid(),"installed":installed,
+        let entry=Entry { command:super::hint(entry.command), ..entry };
+        Ok(json!({"clients":clients,"uid":principal()?,"installed":installed,
             "json":entry.snippet(Format::Json),"toml":entry.snippet(Format::Codex),"vscode":entry.snippet(Format::VsCode)}))
     }).await.map_err(|_|"mcp_scan_failed")?
+}
+
+#[cfg(all(windows, test))]
+#[test]
+fn local_sids_never_grant_owner_or_bridge_access() {
+    let me = "S-1-5-21-1-2-3-2204";
+    let request = |code: &str| {
+        Request {
+            action: Action::Install,
+            clients: vec!["cursor".into()],
+            code: code.into(),
+            files: "both".into(),
+        }
+        .entry("zterminal-mcp.exe", me.into())
+    };
+    for code in [
+        "linux:42",
+        "windows:",
+        "windows:BA",
+        "windows:S-1-5-21-1-2-3-2204",
+        "windows:S-1-5-21-1-2-3-2205:fake",
+        "windows:S-1-5-21-1-2-3-02205",
+    ] {
+        assert!(request(code).is_err());
+    }
+    let entry = request("windows:S-1-5-21-1-2-3-2205").unwrap();
+    assert!(entry.local_service());
+    assert_eq!(entry.env.len(), 2);
+    assert_eq!(entry.env["ZTERMINAL_TASK_SID"], "S-1-5-21-1-2-3-2205");
+    assert_eq!(entry.env["ZTERMINAL_MCP_FILES"], "both");
 }

@@ -37,6 +37,7 @@ impl Journal {
             host_id: None,
             grant_id: None,
             task_id: None,
+            review_id: None,
             action: None,
             state: None,
             exit_code: None,
@@ -70,6 +71,11 @@ impl Journal {
         entry.host_id = Some(g.host_id.clone());
         entry.grant_id = Some(g.id.clone());
         entry.action = Some(g.rule.action());
+    }
+    pub fn review(&mut self, now: u64, event: Event, review: &zterminal_protocol::runbook::Review) {
+        let e = self.push(now, event, review.uid);
+        e.host_id = Some(review.book.host_id.clone());
+        e.review_id = Some(review.id.clone());
     }
 
     pub fn task(&mut self, now: u64, event: Event, uid: u32, grant_id: &str, task: &Task) {

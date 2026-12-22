@@ -36,6 +36,28 @@ pub fn project(line: &str) -> String {
     let Some(program) = words.next() else {
         return "…".into();
     };
+    // Fixed PowerShell read-only forms only. No variable, provider path,
+    // pipeline, script block, credential or arbitrary parameter values.
+    if matches!(
+        line.to_ascii_lowercase().as_str(),
+        "get-location"
+            | "get-date"
+            | "get-process"
+            | "get-service"
+            | "get-childitem"
+            | "get-netipaddress"
+            | "get-volume"
+            | "get-psdrive"
+            | "get-computerinfo"
+            | "get-ciminstance win32_operatingsystem"
+            | "get-ciminstance win32_processor"
+            | "get-netadapter"
+            | "get-nettcpconnection"
+            | "ipconfig"
+            | "ipconfig /all"
+    ) {
+        return line.to_owned();
+    }
     let allowed = match program {
         "pwd" | "whoami" | "id" | "uptime" | "date" | "hostname" | "true" | "false" | "clear"
         | "history" | "top" | "exit" | "reset" => words.next().is_none(),
@@ -170,6 +192,9 @@ mod tests {
     #[test]
     fn sensitive_and_unknown_values_are_never_reusable() {
         for line in [
+            "Get-ChildItem Env:",
+            "Get-CimInstance -Credential secret",
+            "Get-Service | Format-List",
             "echo hello",
             "sudo -S something",
             "export NAME=value",
@@ -196,6 +221,9 @@ mod tests {
             assert_eq!(project(&projected), projected);
         }
         for line in [
+            "Get-Location",
+            "Get-CimInstance Win32_OperatingSystem",
+            "get-service",
             "pwd",
             "df -h /",
             "df -hi /var/log",

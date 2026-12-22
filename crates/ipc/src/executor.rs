@@ -1,26 +1,29 @@
-//! A local, UID-checked broker terminates the assistant connection. The
-//! remote end is a forced SSH command under an unprivileged Linux user.
+//! A local, OS-identity-checked broker terminates the assistant connection. The
+//! remote end is a forced SSH command under a dedicated unprivileged account.
 //! Both ends decode and re-encode every message. No socket forwarding.
 use crate::{
-    framing::{receive, send, trusted},
+    framing::{Stream, receive, send},
     invalid_frame,
 };
 use std::{env, io, path::PathBuf, time::Duration};
 use tokio::{
     io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt},
-    net::UnixStream,
     time::timeout,
 };
 use zeroize::Zeroizing;
 use zterminal_protocol::{
-    executor::{Call, Operation, Response, VERSION, valid_name},
+    executor::{Call, Operation, Response, VERSION},
     tasks::{CHUNK, MAX_UPLOAD, Reply, Request},
 };
 
 #[derive(Clone)]
 pub(crate) struct Route {
     pub name: String,
+    #[cfg(unix)]
     pub uid: u32,
+    #[cfg(windows)]
+    pub sid: String,
+    #[cfg(unix)]
     path: PathBuf,
 }
 
@@ -29,6 +32,7 @@ impl Route {
         [
             "ZTERMINAL_EXECUTOR",
             "ZTERMINAL_BRIDGE_UID",
+            "ZTERMINAL_BRIDGE_SID",
             "ZTERMINAL_BRIDGE_SOCKET",
         ]
         .iter()
@@ -40,21 +44,42 @@ impl Route {
             return Ok(None);
         }
         let name = env::var("ZTERMINAL_EXECUTOR").map_err(|_| invalid_frame())?;
-        let uid = env::var("ZTERMINAL_BRIDGE_UID")
-            .ok()
-            .and_then(|v| v.parse().ok())
-            .ok_or_else(invalid_frame)?;
         let path = PathBuf::from(env::var_os("ZTERMINAL_BRIDGE_SOCKET").ok_or_else(invalid_frame)?);
-        if !valid_name(&name) || !path.is_absolute() {
-            return Err(invalid_frame());
+        #[cfg(windows)]
+        {
+            let sid = env::var("ZTERMINAL_BRIDGE_SID").map_err(|_| invalid_frame())?;
+            if env::var_os("ZTERMINAL_BRIDGE_UID").is_some()
+                || path != crate::pipe::path(&sid, &name, false)?
+                || zterminal_platform::security::current_sid()? == sid
+            {
+                return Err(invalid_frame());
+            }
+            Ok(Some(Self { name, sid }))
         }
-        Ok(Some(Self { name, uid, path }))
+        #[cfg(unix)]
+        {
+            let uid = env::var("ZTERMINAL_BRIDGE_UID")
+                .ok()
+                .and_then(|v| v.parse().ok())
+                .ok_or_else(invalid_frame)?;
+            if env::var_os("ZTERMINAL_BRIDGE_SID").is_some()
+                || !zterminal_protocol::executor::valid_name(&name)
+                || !path.is_absolute()
+            {
+                return Err(invalid_frame());
+            }
+            Ok(Some(Self { name, uid, path }))
+        }
     }
 
-    pub async fn start(&self, request: &Request) -> io::Result<UnixStream> {
+    pub async fn start(&self, request: &Request) -> io::Result<Stream> {
         let call = Call::new(&self.name, request).ok_or_else(invalid_frame)?;
-        let mut stream = UnixStream::connect(&self.path).await?;
-        if !trusted(&stream, self.uid) {
+        #[cfg(windows)]
+        let mut stream = crate::pipe::connect(&self.sid, &self.name, false).await?;
+        #[cfg(unix)]
+        let mut stream = Stream::connect(&self.path).await?;
+        #[cfg(unix)]
+        if !crate::framing::trusted(&stream, self.uid) {
             return Err(io::ErrorKind::PermissionDenied.into());
         }
         send(&mut stream, &call).await?;
@@ -71,7 +96,7 @@ pub async fn read_call(stream: &mut (impl AsyncRead + Unpin), name: &str) -> io:
     Ok(call)
 }
 
-pub async fn reject(stream: &mut UnixStream, code: &'static str) {
+pub async fn reject(stream: &mut Stream, code: &'static str) {
     let _ = timeout(IDLE, send(stream, &Reply::Error { code: code.into() })).await;
 }
 
@@ -80,7 +105,7 @@ pub async fn reject(stream: &mut UnixStream, code: &'static str) {
 #[derive(Clone, Copy)]
 enum Hop<'a> {
     Bridge(&'a str),
-    #[cfg(target_os = "linux")]
+    #[cfg(any(target_os = "linux", windows))]
     Receiver(&'a str),
 }
 impl Hop<'_> {
@@ -93,14 +118,14 @@ impl Hop<'_> {
                 }
                 Ok(r.reply)
             }
-            #[cfg(target_os = "linux")]
+            #[cfg(any(target_os = "linux", windows))]
             Hop::Receiver(_) => timeout(IDLE, receive(s)).await?,
         }
     }
     async fn write(self, s: &mut (impl AsyncWrite + Unpin), reply: Reply) -> io::Result<()> {
         match self {
             Hop::Bridge(_) => send(s, &reply).await?,
-            #[cfg(target_os = "linux")]
+            #[cfg(any(target_os = "linux", windows))]
             Hop::Receiver(name) => {
                 send(
                     s,
@@ -203,7 +228,7 @@ pub async fn visible_hosts(
 }
 
 pub async fn forward(
-    caller: &mut UnixStream,
+    caller: &mut Stream,
     remote: &mut (impl AsyncRead + AsyncWrite + Unpin),
     call: &Call,
 ) -> io::Result<()> {
@@ -219,18 +244,19 @@ pub async fn forward(
     .await
 }
 
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", windows))]
 pub async fn receive_job(
     caller: &mut (impl AsyncRead + AsyncWrite + Unpin),
     name: &str,
-    uid: u32,
+    #[cfg(unix)] service: u32,
+    #[cfg(windows)] service: String,
 ) -> io::Result<()> {
     let call = read_call(caller, name).await?;
     let upload = call.operation.upload_size();
     let fetch = matches!(call.operation, Operation::Fetch { .. });
     let request = call.operation.request();
     let hop = Hop::Receiver(name);
-    let Ok(mut service) = crate::tasks::executor_stream(uid, &request).await else {
+    let Ok(mut service) = crate::tasks::executor_stream(service, &request).await else {
         return hop
             .write(
                 caller,

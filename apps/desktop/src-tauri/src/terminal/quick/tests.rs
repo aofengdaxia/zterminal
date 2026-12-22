@@ -1,5 +1,5 @@
-//! Exercise the same saved login used on Mac, replacing only the AppKit prompt.
-//! Unit tests use ephemeral keys. Only tests/openssh/desktop.sh uses a disposable OS account.
+//! Exercise the shared saved login, replacing only the native confirmation.
+//! Unit tests use ephemeral keys. The OpenSSH fixture uses a disposable OS account.
 use super::*;
 use russh::{
     Channel, ChannelId, Pty,
@@ -203,6 +203,12 @@ fn serve_with_forward(
 
 // Test runners can use a permissive umask. Match the application's owned
 // directory instead of implicitly trusting a shared temporary parent.
+#[cfg(windows)]
+fn private_root() -> tempfile::TempDir {
+    tempfile::tempdir().unwrap()
+}
+
+#[cfg(unix)]
 fn private_root() -> tempfile::TempDir {
     use std::os::unix::fs::PermissionsExt;
     tempfile::Builder::new()
@@ -291,8 +297,27 @@ async fn desktop_openssh_login() {
         Ok("reopen") => false,
         _ => panic!("run this test via tests/openssh/desktop.sh"),
     };
-    let load = || book(Path::new("."));
-    let host_key = fs::read_to_string("/run/test-host.pub").unwrap();
+    // On Windows the disposable test launcher places the fixture files
+    // beside a per-kex vault. Only permit a loopback SSH endpoint.
+    #[cfg(windows)]
+    let (config, password_file, port) = {
+        let dir = std::env::current_dir().unwrap();
+        let port = fs::read_to_string(dir.join("port")).unwrap();
+        (
+            dir.clone(),
+            dir.join("test-password"),
+            port.trim().parse::<u16>().unwrap(),
+        )
+    };
+    #[cfg(unix)]
+    let (config, password_file, port) = (
+        Path::new("/run").to_owned(),
+        Path::new("/home/desktop/test-password").to_owned(),
+        22222,
+    );
+    let base = std::env::current_dir().unwrap();
+    let load = || book(&base);
+    let host_key = fs::read_to_string(config.join("test-host.pub")).unwrap();
     let pin = russh::keys::PublicKey::from_openssh(&host_key)
         .unwrap()
         .fingerprint(HashAlg::Sha256)
@@ -300,7 +325,7 @@ async fn desktop_openssh_login() {
     let id = if first {
         assert!(load().unwrap().hosts().is_empty());
         load().unwrap().save_model(&"local-fixture").unwrap();
-        let password = Zeroizing::new(fs::read_to_string("/home/desktop/test-password").unwrap());
+        let password = Zeroizing::new(fs::read_to_string(password_file).unwrap());
         target(
             load()
                 .unwrap()
@@ -308,7 +333,7 @@ async fn desktop_openssh_login() {
                     None,
                     Profile {
                         login: "sshtrial".into(),
-                        ..endpoint(22222)
+                        ..endpoint(port)
                     },
                     Some(Secret::password(password.trim_end().to_owned()).unwrap()),
                 )
@@ -325,10 +350,10 @@ async fn desktop_openssh_login() {
         let host = hosts.pop().unwrap();
         assert_eq!(host.fingerprint, pin);
         assert_eq!(host.profile.address, "127.0.0.1");
-        assert_eq!(host.profile.port, 22222);
+        assert_eq!(host.profile.port, port);
         target(host)
     };
-    let compatibility = Path::new("/run/test-compat").exists();
+    let compatibility = config.join("test-compat").exists();
     if first && compatibility {
         // This fixture only accepts NIST ECDH. The primary transport cannot
         // negotiate it and must not save a pin or attempt authentication.
@@ -357,9 +382,14 @@ async fn desktop_openssh_login() {
         tokio::spawn(async move { shell.forward(keys, &events).await })
     } else {
         let connection = login(load, &id, |_| {}, confirm).await.unwrap();
+        #[cfg(target_os = "linux")]
         if std::env::var_os("ZT_DESKTOP_SERVICES").is_some() {
             crate::editor::openssh_trial(connection).await;
             return;
+        }
+        if first && std::env::var_os("ZT_DESKTOP_TREE").is_some() {
+            let host = load().unwrap().hosts().pop().unwrap();
+            files::local::tree::roundtrip(&connection, &host).await;
         }
         let shell = match tag {
             Some(marker) => Shell::with_diagnostics(connection, SIZE, marker).await,
@@ -499,6 +529,7 @@ async fn refused_tcp_port_does_not_ask_for_trust() {
 
 #[test]
 fn local_credentials_survive_reopen_and_each_installation_has_a_private_key() {
+    #[cfg(unix)]
     use std::os::unix::fs::MetadataExt;
     let root = private_root();
     let base = root.path();
@@ -520,7 +551,9 @@ fn local_credentials_survive_reopen_and_each_installation_has_a_private_key() {
             Some("private-test-credential")
         );
     }
+    #[cfg(unix)]
     assert_eq!(fs::metadata(&dir).unwrap().mode() & 0o777, 0o700);
+    #[cfg(unix)]
     for name in [
         vault::KEY,
         "vault.lock",
@@ -573,6 +606,7 @@ fn missing_invalid_and_incorrect_keys_preserve_host_or_model_only_data() {
     }
 }
 
+#[cfg(unix)]
 #[test]
 fn rejects_exposed_or_linked_credentials_and_does_not_follow_directory_links() {
     use std::os::unix::fs::{PermissionsExt, symlink};
@@ -593,6 +627,7 @@ fn rejects_exposed_or_linked_credentials_and_does_not_follow_directory_links() {
     fs::set_permissions(&dir, fs::Permissions::from_mode(0o755)).unwrap();
     assert!(matches!(book(base), Err("storage_permissions")));
     fs::set_permissions(&dir, fs::Permissions::from_mode(0o700)).unwrap();
+    #[cfg(unix)]
     for name in [
         vault::KEY,
         "vault.lock",
@@ -892,6 +927,7 @@ async fn key_and_user_certificate_work_and_mismatched_key_is_rejected() {
 
 // Exercise the real OpenSSH SFTP server over a private socket pair without
 // network, user accounts or a persistent SSH daemon.
+#[cfg(unix)]
 #[tokio::test]
 async fn sftp_roundtrip_rejects_overwrite_links_and_unverified_files() {
     use std::{
@@ -1235,6 +1271,7 @@ async fn sftp_roundtrip_rejects_overwrite_links_and_unverified_files() {
 
 // Exercise the handles the UI actually receives over IPC, including a skipped
 // item, a collision between successes and two downloads to the same left pane.
+#[cfg(unix)]
 async fn transfer_native_selection(
     sftp: &russh_sftp::client::SftpSession,
     remote: &Path,

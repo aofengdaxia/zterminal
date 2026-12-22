@@ -24,13 +24,13 @@ for kex in curve25519-sha256 diffie-hellman-group14-sha256 ecdh-sha2-nistp256; d
     if [[ "$kex" == ecdh-sha2-nistp256 ]]; then docker exec "$container" touch /run/test-compat; fi
     docker exec "$container" /usr/sbin/sshd -f /dev/null -h /run/test-host -p 22222 \
         -o ListenAddress=127.0.0.1 -o AllowUsers=sshtrial -o DisableForwarding=yes \
-        -o PermitTTY=yes -o PermitRootLogin=no -o PasswordAuthentication=yes -o UsePAM=no \
+        -o "Subsystem=sftp internal-sftp" -o PermitTTY=yes -o PermitRootLogin=no -o PasswordAuthentication=yes -o UsePAM=no \
         -o "KexAlgorithms=$kex" -o PidFile=/run/desktop-sshd.pid
     root="/home/desktop/$kex"
     docker exec -u desktop "$container" mkdir -m 0700 "$root"
     for phase in save reopen; do
         echo "Testing $phase in a fresh desktop process"
-        output=$(docker exec -u desktop -w "$root" -e "ZT_DESKTOP_PHASE=$phase" "$container" \
+        output=$(docker exec -u desktop -w "$root" -e ZT_DESKTOP_TREE=1 -e "ZT_DESKTOP_PHASE=$phase" "$container" \
             /usr/local/bin/desktop-test --ignored --exact \
             terminal::quick::tests::desktop_openssh_login) || { echo "$output"; exit 1; }
         echo "$output"

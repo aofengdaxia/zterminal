@@ -99,7 +99,7 @@ pub async fn exercise(rpc: OwnerClient, host: &SavedHost) {
         rule,
     };
     assert!(
-        matches!(call(prepare(Rule::Check{program:"/usr/bin/id".into()})).await,OwnerReply::Error{code} if code=="invalid_grant")
+        matches!(call(prepare(Rule::Check {args:Vec::new(),cwd:None,program:"/usr/bin/id".into()})).await,OwnerReply::Error{code} if code=="invalid_grant")
     );
     let job = async |rule| {
         let OwnerReply::Granted { grant } = call(prepare(rule)).await else {
