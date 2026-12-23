@@ -30,7 +30,7 @@ d="$root/bundle"
 mkdir -p "$d/bin" "$d/docs"
 install -m 755 "$bin"/{zterminal,zterminal-bridge,zterminal-mcp,zterminald} "$d/bin/"
 install -m 644 LICENSE "$d/"
-install -m 644 docs/{headless-quickstart,headless-tasks,paired-executor,build22,build25}.md "docs/build$build.md" "$d/docs/"
+install -m 644 docs/{headless-quickstart,headless-tasks,paired-executor,build22,build25,build37}.md "docs/build$build.md" "$d/docs/"
 # The old Build 22 source link is only meaningful in a source checkout.
 sed -i 's|\[界面测试\](../apps/desktop/lab/discovery.test.mjs)|界面测试（仓库 `apps/desktop/lab/discovery.test.mjs`）|' "$d/docs/build22.md"
 
@@ -99,12 +99,11 @@ cat >"$doc/README.md" <<'EOF'
 在应用菜单启动 zterminal 或运行 `/usr/bin/zterminal-desktop`。命令行客户端是
 `/usr/bin/zterminal`。使用[个人主机](docs/build34.md)不需要启动服务。
 
-通过[个人主机接入](docs/build@BUILD@.md)即可在 Codex、Claude Code 中使用保存的 SSH 主机。
+通过[个人主机接入](docs/build37.md)即可在 Codex、Claude Code 中使用保存的 SSH 主机。
 如需独立账号或执行机，另见[无头快速上手](docs/headless-quickstart.md)。
 本包使用 `/usr/bin/zterminal-bridge`。跨机配对时，请管理员核对并按实际位置
 修改受限公钥行中的程序路径，保留全部限制。
 EOF
-sed -i "s/@BUILD@/$build/g" "$doc/README.md"
 install -m 644 LICENSE "$doc/copyright"
 cp -r "$d/docs" "$doc/"
 cat >"$share/applications/zterminal.desktop" <<'EOF'

@@ -6,6 +6,7 @@ import type { Toolset } from "./executorConfig";
 import { RunbookBuilder } from "./RunbookBuilder";
 import { localShell } from "./owner";
 import { PersonalMcp } from "./PersonalMcp";
+import { MacMcpNotice } from "./MacMcpNotice";
 import "./mcpSettings.css";
 
 const captions = {
@@ -15,7 +16,7 @@ const captions = {
   changed: "配置正在使用或已变化，请重新检测", failed: "写入未确认，请重新检测",
 };
 type Client = { id: string; name: string; state: keyof typeof captions };
-type Report = { clients: Client[]; uid: number | string; installed: boolean; json: string; toml: string; vscode: string };
+type Report = { clients: Client[]; uid: number | string; installed: boolean; issue?: string|null; json: string; toml: string; vscode: string };
 type Action = "scan" | "install" | "remove";
 const ready = (c: Client) => c.state === "available" || c.state === "removed";
 const registered = (c: Client) => c.state === "registered" || c.state === "added";
@@ -23,7 +24,7 @@ const errors: Record<string, string> = {
   invalid_mcp_request: "接入码格式不正确。请从「执行机与助手」复制完整的 MCP 接入码。",
   mcp_wrong_account: "接入码属于其他系统账号。请用接入码指定的助手账号打开 zterminal 和 IDE。",
   mcp_scan_changed: "检测到的客户端已变化，请重新检测。",
-  mcp_unavailable: "未能启动或验证 zterminal-mcp。请检查安装位置和版本。",
+  mcp_unavailable: "未能启动或验证 zterminal-mcp。请重新检测，若检测正常，请检查系统是否阻止了组件启动。",
   mcp_pair_unavailable: "执行机验证失败，尚未写入。请核对接入码，并检查代理和执行机是否在线。",
   executor_busy: "另一项注册操作尚未结束，请稍后重新检测。",
   dedicated_non_root_account_required: "请使用运行 IDE 的普通系统账号打开 zterminal。",
@@ -149,9 +150,10 @@ function AdvancedMcp() {
       </div>
       {scanning && <p role="status">正在检测已安装的客户端…</p>}
       {report && <>
-        {!report.installed && <p className="exec-warning">未找到可信的 zterminal-mcp。
-          {windows ? "请用同一安装包中的 zterminal-mcp.exe，检查程序目录写入权限。" : localShell()==="zsh" ? "请将 zterminal.app 移到「应用程序」文件夹后重新打开。" : "请将同版 zterminal-mcp 安装到 /usr/local/bin 或 /opt/zterminal/bin。"}
-        </p>}
+        {!report.installed && (localShell()==="zsh" ? <MacMcpNotice issue={report.issue}/> :
+          <p className="exec-warning">未找到可信的 zterminal-mcp。
+            {windows ? "请用同一安装包中的 zterminal-mcp.exe，检查程序目录写入权限。" : "请将同版 zterminal-mcp 安装到 /usr/local/bin 或 /opt/zterminal/bin。"}
+          </p>)}
         {visible.length === 0 ? <p>没有检测到已支持的客户端。请先启动一次 IDE 后重新检测，或在下方复制配置。</p> :
           <div className="mcp-list">
             {visible.map(c => <div key={c.id} className="mcp-client">
@@ -162,7 +164,8 @@ function AdvancedMcp() {
                   : registered(c) ? <Check className="exec-live"/> : <CircleAlert className="exec-warning"/>}
                 {c.name}
               </label>
-              <span className={registered(c) ? "exec-live" : ready(c) ? "exec-muted" : "exec-warning"}>{captions[c.state]}</span>
+              <span className={registered(c) ? "exec-live" : ready(c) ? "exec-muted" : "exec-warning"}>
+                {ready(c) && !report.installed ? "等待 MCP 恢复" : captions[c.state]}</span>
               {registered(c) && <button className="mcp-remove" disabled={pending} aria-label={"移除 "+c.name}
                 onClick={()=>void change("remove",[c.id])}><Unplug/>移除</button>}
             </div>)}
@@ -185,6 +188,7 @@ function AdvancedMcp() {
     {error && <p role="alert">{error}</p>}
     {valid && report && <details className="exec-card mcp-more">
       <summary>其他客户端与手动配置</summary>
+      {localShell()==="zsh" && <p>如示例中的 command 只有 zterminal-mcp，手动配置时请填写当前应用内 Contents/MacOS/zterminal-mcp 的完整路径。一键注册会自动填写。</p>}
       {localShell()==="Bash" && <p>解压版手动配置时，将 command 改为助手账号可访问的 zterminal-mcp 绝对路径。一键注册会使用经校验的本机程序。</p>}
       {windows && <p>手动配置时将 command 替换为已安装 zterminal-mcp.exe 的绝对路径。一键注册会自动写入安装路径。</p>}
       {missing.length>0 && <p>未检测到 {missing.map(c=>c.name).join("、")}。</p>}

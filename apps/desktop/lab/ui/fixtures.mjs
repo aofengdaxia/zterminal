@@ -560,6 +560,7 @@ export async function pairingPage(t, platform) {
           ],
         };
         report.installed=!window.noHelper;
+        report.issue=window.helperIssue??null;
         if(r.action==="scan")return structuredClone(report);
         if(window.blocked)throw "cancelled";
         if(r.revision!==report.revision)throw "desktop_access_changed";
@@ -597,7 +598,7 @@ export async function pairingPage(t, platform) {
           const state={cursor:"registered",gemini:"missing",desktop:"missing",trae_cn:"missing",vscode:"conflict"}[id]??"available";
           return {id,name,state};
         });
-        return {uid:502,installed:!window.noHelper, json:'{"mcpServers":{"zterminal":{"command":"zterminal-mcp"}}}',
+        return {uid:502,installed:!window.noHelper,issue:window.helperIssue??null, json:'{"mcpServers":{"zterminal":{"command":"zterminal-mcp"}}}',
           toml:"[mcp_servers.zterminal]",vscode:'{"servers":{"zterminal":{}}}',
           clients:r.action==="scan"?clients:clients.filter(c=>r.clients.includes(c.id)).map(c=>({...c,
             state:r.action==="remove"?"removed":c.id==="trae"?"changed":"added"}))};

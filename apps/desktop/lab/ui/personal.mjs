@@ -98,6 +98,49 @@ test("personal MCP upgrades old scopes once without selecting or re-registering 
   assert.equal(await button("升级登记").count(),0);
 });
 
+test("Mac MCP distinguishes an old launch, missing files and failed permissions on both registration pages",async t=>{
+  const {page,button,check,latest} = await open(t,"Macintosh");
+  await page.setViewportSize({width:560,height:560});
+  const notice=page.locator(".mac-mcp-notice");
+  const rescan=async issue=>{
+    await page.evaluate(value=>{
+      window.noHelper=!!value;
+      window.helperIssue=value;
+    },issue);
+    await button("重新检测").click();
+  };
+  for (const [code,title] of [
+    ["mac_translocated","临时隔离副本"],["mac_location","当前打开的副本"],
+    ["mac_not_executable","无法执行"],["mac_unsafe","不安全的权限"],
+    ["mac_owner","归属异常"],["mac_missing","缺少 zterminal-mcp"],
+  ]) {
+    await rescan(code);
+    await notice.getByText(new RegExp(title)).waitFor();
+    assert.match(await notice.locator("code").innerText(),new RegExp("Build [0-9]+ · "+code+"$"));
+    assert.ok(await check("Codex").isDisabled());
+    assert.ok(await button("一键登记").isDisabled());
+    assert.equal(await page.getByText("等待 MCP 恢复",{exact:true}).count(),2);
+    assert.deepEqual(await latest(),{action:"scan"});
+    assert.ok(await page.locator(".preferences").evaluate(el=>el.scrollWidth<=el.clientWidth+1));
+  }
+  if(process.env.ZT_SCREEN_DIR)await page.screenshot({path:process.env.ZT_SCREEN_DIR+"/mac-missing.png"});
+  await button("高级接入").click();
+  await notice.getByText(/缺少 zterminal-mcp/).waitFor();
+  await rescan("/Users/private-test/unsafe");
+  await notice.getByText(/mac_unknown/).waitFor();
+  assert.doesNotMatch(await notice.innerText(),/private-test/);
+  await rescan("mac_translocated");
+  await notice.getByText(/⌘Q/).waitFor();
+  assert.equal(await page.getByRole("button",{name:/一键注册/}).count(),0);
+  await button("返回个人主机接入").click();
+  await notice.getByText(/临时隔离副本/).waitFor();
+  await rescan(null);
+  await notice.waitFor({state:"hidden"});
+  assert.ok(await button("一键登记").isEnabled());
+  await button("一键登记").click();
+  await page.getByText(/已启用 Codex、Claude Code/).waitFor();
+});
+
 test("personal MCP still allows revocation without helper and shows recent operations in a narrow window",async t=>{
   const {page,button,check} = await open(t,"Linux");
   await page.setViewportSize({width:590,height:530});

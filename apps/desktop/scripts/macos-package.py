@@ -62,7 +62,7 @@ def package_client(args, folder, label, build):
                      for f in sorted(bin_dir.iterdir()))
     (client / "BIN-SHA256SUMS").write_text(checks, encoding="ascii")
     (client / "docs").mkdir()
-    for name in ["headless-quickstart", "headless-tasks", "paired-executor", "build22", "build25", f"build{build}"]:
+    for name in ["headless-quickstart", "headless-tasks", "paired-executor", "build22", "build25", "build37", f"build{build}"]:
         body = (ROOT / f"docs/{name}.md").read_text(encoding="utf-8")
         body = body.replace("[界面测试](../apps/desktop/lab/discovery.test.mjs)",
                             "界面测试（仓库 `apps/desktop/lab/discovery.test.mjs`）")
@@ -114,6 +114,16 @@ def package_desktop(args, folder, label, cfg, build):
     common_binaries(args.client_target, "zterminal-mcp", helper)
     sign(helper, args.identity)
     sign(app, args.identity)
+    # A ZIP can faithfully preserve broken modes left behind by a signing
+    # tool. Verify the signed bundle as well as the encoded ZIP attributes.
+    main = executables / info["CFBundleExecutable"]
+    for path in (app, contents, executables, main, helper):
+        metadata = path.lstat()
+        correct_kind = stat.S_ISREG if path in (main, helper) else stat.S_ISDIR
+        if not correct_kind(metadata.st_mode) or stat.S_IMODE(metadata.st_mode) != 0o755:
+            raise ValueError(f"Unsafe packaged type or permissions for {path.name}")
+    if main.samefile(helper) or main.stat().st_uid != helper.stat().st_uid:
+        raise ValueError("Invalid desktop and MCP executable pair")
     archive = folder / f"{label}.zip"
     entries = [app, *sorted(app.rglob("*"))]
     with zipfile.ZipFile(archive, "w", zipfile.ZIP_DEFLATED, compresslevel=9) as out:

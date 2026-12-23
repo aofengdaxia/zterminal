@@ -1,6 +1,7 @@
-"""Exercise a packaged Linux MCP + desktop pair in a disposable HOME without any GUI or service.
+"""Exercise a packaged Linux or macOS MCP + desktop in a disposable HOME, without a GUI or service.
 
 Needs Python cryptography for an isolated encrypted test catalog. The default test is offline.
+On macOS pass the installed .app, including any spaces or Finder copy suffix in its name.
 Pass --openssh to also exercise SSH and SFTP against a disposable loopback Docker container.
 """
 import argparse
@@ -30,7 +31,7 @@ def client(exe, home, name):
             if ident:
                 assert select.select([process.stdout], [], [], 15)[0], method
                 line = process.stdout.readline()
-                assert line, "Check the program directory and installed GTK/WebKit libraries"
+                assert line, "Check the program directory and desktop runtime dependencies"
                 response = json.loads(line)
                 assert response["id"] == ident and "result" in response, method
                 return response["result"]
@@ -128,10 +129,11 @@ def round_trip(call, home, record, save):
 def check(exe, home, live):
     cfg = home / ".codex/config.toml"
     cfg.parent.mkdir()
-    registration = (f'[mcp_servers.zterminal]\ncommand={json.dumps(str(exe))}\n'
+    registration = (f'[mcp_servers.zterminal]\ncommand={json.dumps(str(exe), ensure_ascii=False)}\n'
                     '[mcp_servers.zterminal.env]\nZTERMINAL_DESKTOP_CLIENT="codex"\n')
     cfg.write_text(registration)
-    vault = home / ".local/share/io.github.aofengdaxia.zterminal/credentials"
+    support = "Library/Application Support" if sys.platform == "darwin" else ".local/share"
+    vault = home / support / "io.github.aofengdaxia.zterminal/credentials"
     basic = {"zterminal_list_hosts", "zterminal_status", "zterminal_connect", "zterminal_check"}
     with client(exe, home, "codex") as (call, tools):
         assert tools == basic
@@ -247,13 +249,20 @@ def check(exe, home, live):
 
 
 if __name__ == "__main__":
-    assert sys.platform == "linux" and os.geteuid() != 0
+    assert sys.platform in ("linux", "darwin") and os.geteuid() != 0
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("mcp", type=Path)
     parser.add_argument("--openssh", action="store_true")
     args = parser.parse_args()
     program = args.mcp.resolve(strict=True)
-    assert program.name == "zterminal-mcp" and program.with_name("zterminal-desktop").is_file()
+    if sys.platform == "darwin":
+        assert program.suffix.lower() == ".app"
+        subprocess.run(["/usr/bin/codesign", "--verify", "--deep", "--strict", program], check=True)
+        program = program / "Contents/MacOS/zterminal-mcp"
+        assert program.with_name("zterminal").is_file()
+    else:
+        assert program.name == "zterminal-mcp" and program.with_name("zterminal-desktop").is_file()
+    assert program.is_file() and not program.is_symlink() and os.access(program, os.X_OK)
     os.umask(0o077)
     with tempfile.TemporaryDirectory() as temporary:
-        check(program, Path(temporary), args.openssh)
+        check(program, Path(temporary).resolve(strict=True), args.openssh)

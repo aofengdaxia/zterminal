@@ -3,6 +3,7 @@ import { useEffect, useRef, useState } from "react";
 import { ArrowLeft, Check, Copy, KeyRound, Pause, Play, Plus, RefreshCw, Server, ShieldCheck, Unplug } from "lucide-react";
 import { actionNames, localShell, manage, message, type SavedHost } from "./owner";
 import { OwnerAccess } from "./OwnerAccess";
+import { MacMcpNotice } from "./MacMcpNotice";
 import type { VisibleHost } from "./service";
 import { mcpConfig, type Route, type Toolset, type Client } from "./executorConfig";
 import "./executor.css";
@@ -10,7 +11,7 @@ import "./executor.css";
 type Pair = Route & {
   address: string; port: number; login: string; pin: string;
   assistant_uid: number | string; service_uid: number | string; revision: string; public_line: string;
-  installed: boolean; running: boolean; hosts?: VisibleHost[];
+  installed: boolean; issue?: string|null; running: boolean; hosts?: VisibleHost[];
 };
 type Catalog = { names: string[]; uid: number | string };
 const empty = { name: "", address: "", port: "22", login: "", account: "", service_uid: "12001" };
@@ -121,7 +122,9 @@ function Configuration({ pair }: { pair: Pair }) {
       {client === "Codex" ? <>将以下段落合并到 <code>~/.codex/config.toml</code>，重新打开 Codex。</>
         : <>将以下内容合并到可信 MCP 配置，或单独保存为 <code>zt.json</code>，用 <code>claude --mcp-config zt.json</code> 启动。</>}
     </p>
-    {!pair.installed && <p className="exec-warning">未发现可供助手运行的 MCP 程序。请将同版程序安装到 <code>{pair.command}</code>，或把配置中的 command 改为可信安装路径。</p>}
+    {!pair.installed && (localShell()==="zsh" ? <MacMcpNotice issue={pair.issue}/> :
+      <p className="exec-warning">未发现可供助手运行的 MCP 程序。请将同版程序安装到 <code>{pair.command}</code>，或把配置中的 command 改为可信安装路径。</p>)}
+    {localShell()==="zsh" && pair.installed && pair.command==="zterminal-mcp" && <p>手动配置时请填写助手账号可访问的应用包内 Contents/MacOS/zterminal-mcp 完整路径，也可在助手账号下使用一键注册。</p>}
     {localShell()==="Bash" && pair.command==="zterminal-mcp" && <p>请将 command 改为助手账号可访问的 zterminal-mcp 绝对路径。也可在助手账号下使用一键注册。</p>}
     {windows && <p>手动配置时，请将 command 改为助手账号可访问的 zterminal-mcp.exe 的绝对路径。一键注册会自动使用本机安装路径。</p>}
     <CopyBlock key={client + files} label={client + " 配置"} text={mcpConfig(pair,client,files)}/>

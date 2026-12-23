@@ -1,5 +1,7 @@
 //! Native, packaged desktop only. The assistant never runs under the
 //! desktop/broker UID. There is no generic SSH, shell or administrator RPC.
+#[cfg(any(target_os = "macos", all(test, unix)))]
+mod macos_mcp;
 pub mod registration;
 #[cfg(unix)]
 use nix::unistd::{Uid, User};
@@ -217,8 +219,32 @@ fn select(base: &Path, s: &Selection) -> Result<Pair> {
     Ok(pair)
 }
 
+// Only a verified command is ever launched. Scan reports expose a short
+// diagnostic, never an arbitrary local path or an OS error string.
+#[derive(Clone, Copy, PartialEq, Eq)]
+struct McpProgram {
+    command: &'static str,
+    issue: Option<&'static str>,
+}
+
+impl McpProgram {
+    fn ready(command: &'static str) -> Self {
+        Self {
+            command,
+            issue: None,
+        }
+    }
+
+    fn unavailable(command: &'static str, reason: &'static str) -> Self {
+        Self {
+            command,
+            issue: Some(reason),
+        }
+    }
+}
+
 #[cfg(windows)]
-fn mcp() -> (&'static str, bool) {
+fn mcp() -> McpProgram {
     // Resolve the helper only next to this executable. No PATH lookup or
     // executable path supplied by the renderer or read from an IDE profile.
     static PATH: std::sync::OnceLock<Option<String>> = std::sync::OnceLock::new();
@@ -230,8 +256,9 @@ fn mcp() -> (&'static str, bool) {
         path.to_str().map(str::to_owned)
     });
     match path {
-        Some(path) => (path, security::trusted_program(Path::new(path)).is_ok()),
-        None => ("zterminal-mcp.exe", false),
+        Some(path) if security::trusted_program(Path::new(path)).is_ok() => McpProgram::ready(path),
+        Some(path) => McpProgram::unavailable(path, "mcp_unavailable"),
+        None => McpProgram::unavailable("zterminal-mcp.exe", "mcp_unavailable"),
     }
 }
 
@@ -240,14 +267,13 @@ fn mcp() -> (&'static str, bool) {
 fn hint(command: &str) -> &str {
     if cfg!(windows) {
         "zterminal-mcp.exe"
-    } else if cfg!(target_os = "linux")
-        && !matches!(
-            command,
-            "/usr/local/bin/zterminal-mcp"
-                | "/opt/zterminal/bin/zterminal-mcp"
-                | "/usr/bin/zterminal-mcp"
-        )
-    {
+    } else if !matches!(
+        command,
+        "/Applications/zterminal.app/Contents/MacOS/zterminal-mcp"
+            | "/usr/local/bin/zterminal-mcp"
+            | "/opt/zterminal/bin/zterminal-mcp"
+            | "/usr/bin/zterminal-mcp"
+    ) {
         "zterminal-mcp"
     } else {
         command
@@ -284,7 +310,7 @@ fn trusted_linux_helper(path: &Path) -> bool {
 }
 
 #[cfg(target_os = "linux")]
-fn mcp() -> (&'static str, bool) {
+fn mcp() -> McpProgram {
     static SIBLING: std::sync::OnceLock<Option<String>> = std::sync::OnceLock::new();
     let local = SIBLING.get_or_init(|| {
         std::env::current_exe()
@@ -300,45 +326,29 @@ fn mcp() -> (&'static str, bool) {
     ];
     for path in local.as_deref().into_iter().chain(standard) {
         if trusted_linux_helper(Path::new(path)) {
-            return (path, true);
+            return McpProgram::ready(path);
         }
     }
-    (standard[0], false)
+    McpProgram::unavailable(standard[0], "mcp_unavailable")
 }
 
 #[cfg(target_os = "macos")]
-fn mcp() -> (&'static str, bool) {
-    use std::os::unix::fs::MetadataExt;
-    // An assistant account can run a Mac bundle installed by the desktop
-    // account. Trust its sibling only in the very bundle we are running.
-    let bundled_owner = |path: &str, owner: u32| {
-        cfg!(target_os = "macos")
-            && std::env::current_exe().is_ok_and(|exe| {
-                exe == Path::new(path).with_file_name("zterminal")
-                    && path.starts_with("/Applications/zterminal.app/Contents/MacOS/")
-                    && exe
-                        .symlink_metadata()
-                        .is_ok_and(|m| m.is_file() && m.uid() == owner)
-            })
-    };
-    let default = "/usr/local/bin/zterminal-mcp";
+fn mcp() -> McpProgram {
+    // Only advanced mode supports older, separately installed clients.
+    let app = macos_mcp::bundled();
+    if app.issue.is_none() {
+        return app;
+    }
     for path in [
-        #[cfg(target_os = "macos")]
-        "/Applications/zterminal.app/Contents/MacOS/zterminal-mcp",
-        default,
+        "/usr/local/bin/zterminal-mcp",
         "/opt/zterminal/bin/zterminal-mcp",
         "/usr/bin/zterminal-mcp",
     ] {
-        if Path::new(path).symlink_metadata().is_ok_and(|m| {
-            m.is_file()
-                && (m.uid() == 0 || m.uid() == uid() || bundled_owner(path, m.uid()))
-                && m.mode() & 0o022 == 0
-                && m.mode() & 0o001 != 0
-        }) {
-            return (path, true);
+        if macos_mcp::standalone(Path::new(path)) {
+            return McpProgram::ready(path);
         }
     }
-    (default, false)
+    app
 }
 
 async fn upload_digest(window: WebviewWindow) -> Result<Value> {
@@ -363,13 +373,13 @@ async fn upload_digest(window: WebviewWindow) -> Result<Value> {
 
 async fn detail(pair: &Pair) -> Result<Value> {
     let c = pair.config();
-    let (command, installed) = mcp();
+    let program = mcp();
     let running = managed::running(pair).await?;
     Ok(json!({
         "name":c.name,"address":c.address,"port":c.port,"login":c.login,"pin":c.pin,
         "assistant_uid":c.assistant_uid,"service_uid":c.service_uid,"revision":pair.revision(),
         "public_line":pair.authorized_key()?,"running":running,"broker_uid":principal()?,
-        "socket":managed::socket(&c.name)?,"command":hint(command),"installed":installed
+        "socket":managed::socket(&c.name)?,"command":hint(program.command),"installed":program.issue.is_none(),"issue":program.issue
     }))
 }
 

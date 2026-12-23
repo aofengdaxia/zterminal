@@ -95,7 +95,7 @@ def main():
         headless["README.txt"] = guide("headless-quickstart", "paired-executor")
         headless["THIRD_PARTY_NOTICES.txt"] = notices(args.headless_notices)
     desktop["zterminal-desktop.exe"] = read_executable(args.desktop / "zterminal-desktop.exe")
-    desktop["README.txt"] = guide("build" + build, "build34", "headless-quickstart", "paired-executor", "database")
+    desktop["README.txt"] = guide("build" + build, "build37", "build34", "headless-quickstart", "paired-executor", "database")
     desktop["THIRD_PARTY_NOTICES.txt"] = notices(args.notices)
     dll = "WebView2Loader.dll"
     desktop[dll] = read_executable(args.desktop / dll)

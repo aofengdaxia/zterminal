@@ -8,7 +8,7 @@ mod storage;
 #[cfg(all(test, unix))]
 mod tests;
 
-use super::{confirm, home, mcp};
+use super::{McpProgram, confirm, home, mcp};
 use catalog::{Client, catalog};
 use format::Format;
 use serde::{Deserialize, Serialize};
@@ -327,8 +327,8 @@ async fn probe_access(entry: &Entry, inspect: bool) -> Result<Option<Access>> {
 pub async fn mcp_diagnostics(window: WebviewWindow, code: String) -> Result<Access> {
     crate::packaged(&window)?;
     let _lock = CHANGES.try_lock().map_err(|_| "executor_busy")?;
-    let (command, installed) = mcp();
-    if !installed {
+    let McpProgram { command, issue } = mcp();
+    if issue.is_some() {
         return Err(PROBE);
     }
     let entry = Request {
@@ -352,11 +352,11 @@ pub async fn mcp_clients(window: WebviewWindow, request: Request) -> Result<Valu
         None
     };
     let base = home()?;
-    let (command, installed) = mcp();
+    let McpProgram { command, issue } = mcp();
     let entry = request.entry(command, principal()?)?;
     let action = request.action;
     if action != Action::Scan {
-        if action == Action::Install && !installed {
+        if action == Action::Install && issue.is_some() {
             return Err(PROBE);
         }
         let clients = catalog(&base);
@@ -415,10 +415,13 @@ pub async fn mcp_clients(window: WebviewWindow, request: Request) -> Result<Valu
         )
         .await?;
         if action == Action::Install {
-            if mcp() != (command, true) {
+            if mcp() != McpProgram::ready(command) {
                 return Err(PROBE);
             }
             probe(&entry).await?;
+            if mcp() != McpProgram::ready(command) {
+                return Err(PROBE);
+            }
         }
     }
     crate::packaged(&window)?;
@@ -427,7 +430,7 @@ pub async fn mcp_clients(window: WebviewWindow, request: Request) -> Result<Valu
         let selected = request.selected(&candidates)?;
         let clients = report(&base,&selected,&entry,action);
         let entry=Entry { command:super::hint(entry.command), ..entry };
-        Ok(json!({"clients":clients,"uid":principal()?,"installed":installed,
+        Ok(json!({"clients":clients,"uid":principal()?,"installed":issue.is_none(),"issue":issue,
             "json":entry.snippet(Format::Json),"toml":entry.snippet(Format::Codex),"vscode":entry.snippet(Format::VsCode)}))
     }).await.map_err(|_|"mcp_scan_failed")?
 }

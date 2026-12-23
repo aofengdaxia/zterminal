@@ -4,7 +4,7 @@
 
 ## 从哪里开始
 
-- [README](README.md) 说明当前能运行的内容、依赖和启动方法。现版复现路径与验收点见 [Build 37](docs/build37.md)。
+- [README](README.md) 说明当前能运行的内容、依赖和启动方法。个人 MCP 的登记流程见 [Build 37](docs/build37.md)，Mac 应用定位和验收见 [Build 38](docs/build38.md)。
 - [系统架构](docs/architecture.md) 定义进程、信任边界、依赖和开发顺序。
 - [功能清单](docs/features.md) 中 C01–C23 代表开发项，S01–S12 是使用场景。[需求文档](docs/requirements.md#6-试点验收清单)中的 A1–A10 是验收依据。旧 F 编号见[对照表](docs/feature-reuse.md)。
 - [技术选型](docs/tech-stack.md) 区分确定的架构和待验证的依赖。引入第三方实现前核对版本、许可与平台支持。
@@ -81,6 +81,8 @@ npm --prefix apps/desktop run test:pty
 涉及 Linux 或 Windows 认证服务时，先看[无头快速上手](docs/headless-quickstart.md)。`--headless` 仅使用独立账号的私有目录，旧 `--owner-service` 单独保留。Windows 管道分别校验所有者、访问控制、实际调用者 SID 和会话用途。手册必须绑定原账号、目标版本、授权内容、文件和有效期，不能将获批检查扩展为任意 Shell。协议与桌面行为有改动时，按 [Build 34](docs/build34.md) 在 Linux 回归并复核 Windows 的打包版与原生行为。
 
 修改个人 MCP 时，先在有 GTK 和 WebKitGTK 运行库及 Python `cryptography` 的 Linux 环境执行 `python3 tests/desktop-mcp.py /可信安装目录/zterminal-mcp`，同一目录内须有同版打包的 `zterminal-desktop`。测试仅使用临时主目录，覆盖先登记再添加主机、旧版兼容和实时撤销。在有本地 Docker 的测试机上追加 `--openssh`，用一次性容器和回环端口验证指纹拒绝、登录、巡检、执行、脱敏和 SFTP 往返。
+
+在 macOS 上使用 `python3 tests/desktop-mcp.py '/Applications/zterminal 2.app'` 验证安装后的应用。保留包内二进制原名，以运行中的主程序为准定位相邻 MCP。覆盖 Finder 自动改名、同机多副本、个人应用目录、权限变化和临时隔离路径。用户目录和自定义安装路径不得传给 Webview。
 
 涉及跨机任务、助手配对或交付时，另运行 `bash tests/openssh/paired.sh`。修改托管代理时，打包后运行 `python3 tests/desktop-listener.py apps/desktop/src-tauri/target/debug/zterminal-desktop target/debug/zterminal-bridge`。按[单执行机指南](docs/paired-executor.md)用隔离账号验证身份、锁屏、断网、分步结果和撤权。真实客户端仅用隔离虚拟桌面和本地测试响应。
 

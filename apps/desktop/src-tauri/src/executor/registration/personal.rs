@@ -1,7 +1,10 @@
 //! Desktop registration is opt-in. Approval belongs to this OS account
 //! and covers the live personal catalog. An IDE label is never an OS identity.
+#[cfg(target_os = "macos")]
+use super::super::macos_mcp::bundled;
 use super::{
-    Action, CHANGES, Client, Entry, PROBE, State, catalog, confirm, home, mcp, probe, storage,
+    Action, CHANGES, Client, Entry, McpProgram, PROBE, State, catalog, confirm, home, probe,
+    storage,
 };
 use crate::terminal::quick::personal as access;
 use serde::Deserialize;
@@ -28,25 +31,28 @@ pub enum Request {
     },
 }
 
-fn bundled() -> (&'static str, bool) {
-    let (command, installed) = mcp();
+#[cfg(not(target_os = "macos"))]
+fn bundled() -> McpProgram {
+    let program = super::mcp();
     let adjacent = std::env::current_exe().is_ok_and(|exe| {
         let name = if cfg!(windows) {
             "zterminal-mcp.exe"
         } else {
             "zterminal-mcp"
         };
-        let desktop = if cfg!(target_os = "macos") {
-            "zterminal"
-        } else if cfg!(windows) {
+        let desktop = if cfg!(windows) {
             "zterminal-desktop.exe"
         } else {
             "zterminal-desktop"
         };
         exe.file_name().is_some_and(|v| v == desktop)
-            && exe.with_file_name(name) == Path::new(command)
+            && exe.with_file_name(name) == Path::new(program.command)
     });
-    (command, installed && adjacent)
+    if adjacent {
+        program
+    } else {
+        McpProgram::unavailable(program.command, PROBE)
+    }
 }
 
 fn entry(command: &'static str, id: &str) -> Entry {
@@ -67,8 +73,8 @@ fn process(base: &Path, c: &Client, command: &'static str, action: Action) -> St
 // Removed, repointed and unreadable registrations do not inherit this access.
 pub(crate) fn registered(id: &str) -> bool {
     let Ok(base) = home() else { return false };
-    let (command, installed) = bundled();
-    installed
+    let McpProgram { command, issue } = bundled();
+    issue.is_none()
         && catalog(&base)
             .iter()
             .any(|c| c.id == id && process(&base, c, command, Action::Scan) == State::Registered)
@@ -104,12 +110,12 @@ pub async fn personal_mcp(window: WebviewWindow, request: Request) -> Result<Val
         Some(CHANGES.try_lock().map_err(|_| "executor_busy")?)
     };
     let base = home()?;
-    let (command, installed) = bundled();
+    let McpProgram { command, issue } = bundled();
     let mut results = Vec::<Value>::new();
     match request {
         Request::Scan {} => (),
         Request::Install { clients, revision } => {
-            if !installed {
+            if issue.is_some() {
                 return Err(PROBE);
             }
             let items = catalog(&base);
@@ -131,12 +137,15 @@ pub async fn personal_mcp(window: WebviewWindow, request: Request) -> Result<Val
             )
             .await?;
             crate::packaged(&window)?;
-            if bundled() != (command, true) {
+            if bundled() != McpProgram::ready(command) {
                 return Err(PROBE);
             }
             // Verify the actual MCP → windowless native command path, not just
             // an initialize response. Status never initiates a network login.
             probe(&entry(command, selected[0].id)).await?;
+            if bundled() != McpProgram::ready(command) {
+                return Err(PROBE);
+            }
             crate::packaged(&window)?;
             access::check_revision(&window, &revision)?;
             let fresh = catalog(&base);
@@ -190,7 +199,8 @@ pub async fn personal_mcp(window: WebviewWindow, request: Request) -> Result<Val
     crate::packaged(&window)?;
     tauri::async_runtime::spawn_blocking(move || {
         let mut settings = access::settings(&window)?;
-        settings["installed"] = json!(installed);
+        settings["installed"] = json!(issue.is_none());
+        settings["issue"] = json!(issue);
         settings["clients"] = json!(inspect(&base, command));
         settings["results"] = json!(results);
         Ok(settings)

@@ -26,6 +26,17 @@
 .exec-panel [role="alert"], .exec-panel .exec-remove { color: var(--red); }
 .exec-panel .exec-live { color: var(--green); }
 .exec-panel .exec-warning { color: #f5c287; }
+.mac-mcp-notice {
+  display: flex;
+  align-items: flex-start;
+  gap: 9px;
+  padding: 11px 13px;
+  background: #f5c2870d;
+  border-radius: 8px;
+  user-select: text;
+}
+.mac-mcp-notice svg { flex: none; margin-top: 2px; }
+.mac-mcp-notice p { margin: 3px 0; }
 .exec-panel code, .exec-address { font: 12px/1.6 var(--mono); user-select: text; }
 .exec-row, .exec-host { justify-content: space-between; }
 .exec-row > select { flex: 1; }

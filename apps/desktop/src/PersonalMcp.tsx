@@ -2,6 +2,7 @@ import { invoke } from "@tauri-apps/api/core";
 import { ChevronRight, CircleAlert, CircleCheck, History, Plug, RefreshCw, ShieldCheck, Unplug } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
 import { localShell } from "./owner";
+import { MacMcpNotice } from "./MacMcpNotice";
 
 const labels = {
   available: "可登记", registered: "已登记", upgrade: "可升级", missing: "未检测到",
@@ -9,7 +10,7 @@ const labels = {
   large: "配置过大", changed: "配置已变化", failed: "写入未确认",
 };
 const errors: Record<string,string> = {
-  mcp_unavailable: "内置 MCP 启动失败。请将完整桌面版放在可信目录，再重新检测。",
+  mcp_unavailable: "内置 MCP 启动或验证失败。请重新检测，若检测正常，请检查系统是否阻止了组件启动。",
   mcp_scan_changed: "检测到 IDE 配置变化，请重新检测。",
   desktop_access_changed: "登记状态已变化，请重新检测并核对。",
   login_busy: "正在使用主机配置，请稍后重新检测。",
@@ -19,7 +20,7 @@ const errors: Record<string,string> = {
 type Client = { id:string; name:string; state:keyof typeof labels };
 type Event = { id:string; action:string; alias:string; client:string; state:string; time:number };
 type Report = {
-  installed:boolean; revision:string; enabled:string[]; clients:Client[]; legacy:boolean;
+  installed:boolean; issue?:string|null; revision:string; enabled:string[]; clients:Client[]; legacy:boolean;
   results:{ id:string; state:string }[]; events:Event[];
 };
 type Request =
@@ -117,9 +118,9 @@ export function PersonalMcp({advanced}:{advanced:()=>void}) {
         <button className="mcp-refresh" disabled={busy} onClick={()=>void send({action:"scan"})}><RefreshCw/>重新检测</button>
       </div>
       {pending==="scan" && <p role="status">正在检测本机客户端…</p>}
-      {report && !report.installed && <p className="exec-warning"><CircleAlert/> 未找到可信的内置 MCP。
-        {localShell()==="zsh" ? "请将完整的 zterminal.app 移入「应用程序」后重新打开。" :
-          localShell()==="PowerShell" ? "请使用完整安装版，或整包解压后重试。" : "请使用完整桌面包，并核对程序所在目录的写入权限。"}</p>}
+      {report && !report.installed && (localShell()==="zsh" ? <MacMcpNotice issue={report.issue}/> :
+        <p className="exec-warning"><CircleAlert/> 未找到可信的内置 MCP。
+          {localShell()==="PowerShell" ? "请使用完整安装版，或整包解压后重试。" : "请使用完整桌面包，并核对程序所在目录的写入权限。"}</p>)}
       {report && !visible.length && <p>还没有检测到支持的 IDE。请先启动一次 Codex、Claude Code 等客户端，再重新检测。</p>}
       <div className="mcp-list">
         {visible.map(c=>{
@@ -130,8 +131,9 @@ export function PersonalMcp({advanced}:{advanced:()=>void}) {
                 onChange={e=>select(available.filter(item=>item.id===c.id ? e.target.checked : draft.includes(item.id)).map(item=>item.id))}/> : <CircleAlert className="exec-warning"/>}
               {c.name}
             </label>
-            <span className={active?"exec-live":selectable(c)?"exec-muted":"exec-warning"}>
-              {active?(report?.legacy?"旧版登记":"已启用"):c.state==="registered"?"已登记 · 停用":labels[c.state]}</span>
+            <span className={active && report?.installed?"exec-live":selectable(c)?"exec-muted":"exec-warning"}>
+              {selectable(c) && !report?.installed ? "等待 MCP 恢复" :
+                active?(report?.legacy?"旧版登记":"已启用"):c.state==="registered"?"已登记 · 停用":labels[c.state]}</span>
             {c.state==="registered" && report && <button className="mcp-remove" aria-label={"移除 "+c.name}
               disabled={busy} onClick={()=>void send({action:"remove",client:c.id,revision:report.revision})}><Unplug/>移除</button>}
           </div>;
@@ -162,7 +164,7 @@ export function PersonalMcp({advanced}:{advanced:()=>void}) {
         </div>
         {busy && pending!=="scan" && <p role="status">正在核对接入设置，请查看系统窗口…</p>}
         {notice && <p role="status" className="exec-live">{notice}</p>}
-        {!busy && !report.legacy && registered.length>0 && !changed && <p>在 IDE 里试试「用 zterminal 列出主机，检查测试机的磁盘空间」。</p>}
+        {!busy && report.installed && !report.legacy && registered.length>0 && !changed && <p>在 IDE 里试试「用 zterminal 列出主机，检查测试机的磁盘空间」。</p>}
       </div>}
       {error && <p role="alert">{error}</p>}
     </section>

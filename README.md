@@ -2,7 +2,9 @@
 
 面向维护者、Codex 和 Claude Code 的跨平台终端。macOS、Windows 和 Linux 桌面版支持个人 SSH、SFTP、文档编辑、数据库和终端 AI，内置 MCP。
 
-**[Build 37 · 一次登记，自动使用个人主机](docs/build37.md)**
+**[Build 38 · Mac 识别当前应用内的 MCP](docs/build38.md)**　Finder 将应用命名为 `zterminal 2.app` 时也能直接登记。系统和个人「应用程序」目录都支持，无需改名或另装 CLI。
+
+**[一次登记，自动使用个人主机](docs/build37.md)**
 
 1. 只安装对应系统的桌面版。Mac 将 `zterminal.app` 移入「应用程序」。Windows 和 Linux 从系统菜单启动。
 2. 在「设置 → MCP 接入」核对 IDE，点「一键登记」并确认，重载 IDE。已在 Build 36 开启个人接入的用户，点一次「升级登记」即可切换。
@@ -16,7 +18,7 @@
 
 ### 版本记录
 
-下列条目记录各版本发布时的范围。最新支持情况以 Build 37 为准。往期见 [Build 36](docs/build36.md)、[Build 35](docs/build35.md) 和 [Build 34](docs/build34.md)。
+下列条目记录各版本发布时的范围。最新支持情况见 [Build 38](docs/build38.md)。往期见 [Build 37](docs/build37.md)、[Build 36](docs/build36.md)、[Build 35](docs/build35.md) 和 [Build 34](docs/build34.md)。
 
 **[Build 33 · 脚本编辑、结果解读和文件分栏](docs/build33.md)**　三平台均可编辑本机 `.sh`。Mac 的远程脚本可在文件列表右边编辑，解读结果时附带对应命令。Windows x64 提供安装包和便携包，支持 PowerShell 和本机编辑器。
 
