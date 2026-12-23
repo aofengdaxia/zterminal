@@ -10,7 +10,7 @@
 
 [Build 19 使用体验与优化建议](product-review-build19.md) · [原始功能定义](features.md) · [验收条件](requirements.md#6-试点验收清单) · [开发路线图](roadmap.md) · [无头任务试用指南](headless-tasks.md)
 
-**个人运维和助手代办目前各有一条可用路径。** Linux 能用内置 SSH 和 SFTP 管理服务器，也能通过 CLI 或 MCP 为同机和异机的助手执行获批任务。Mac Build 23 已接入[真实数据库](database.md)、本地 zsh、[保存 SSH 主机和文件传送](../README.md#个人主机与文件传送)、远程命令回显高亮和[终端内 AI](../README.md#终端高亮与-ai)。用户已反馈修正白名单后可以登录，Build 23 的手册、配对与原生窗口、Finder 拖入、快速查看、重启登录和真实模型仍待真机复测。
+**个人运维和助手代办目前各有一条可用路径。** Linux 能用内置 SSH 和 SFTP 管理服务器，也能通过 CLI 或 MCP 为同机和异机的助手执行获批任务。Mac Build 23 已接入[真实数据库](database.md)、本地 zsh、[保存 SSH 主机和文件传送](../GUIDE.md#个人主机与文件传送)、远程命令回显高亮和[终端内 AI](../GUIDE.md#终端高亮与-ai)。用户已反馈修正白名单后可以登录，Build 23 的手册、配对与原生窗口、Finder 拖入、快速查看、重启登录和真实模型仍待真机复测。
 
 | 状态 | 项数 | 判断标准 |
 | --- | ---: | --- |
