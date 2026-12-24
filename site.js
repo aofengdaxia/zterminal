@@ -11,50 +11,44 @@ for (let i = 0; i < 54; i++) {
   waves.append(path);
 }
 
-const examples = {
-  terminal: ["终端分屏，左边查看 Docker 容器，右边分析内存占用", "拖动标签即可分屏。边看服务状态，边向 AI 提问。"],
-  files: ["文件传送，本机和远程文件列表并排显示", "本机和服务器目录左右对照。输入路径直达目标目录，拖入文件即可上传。"],
-  database: ["PostgreSQL 示例库中的服务列表与左侧表结构", "浏览 MySQL 和 PostgreSQL，直接编辑表格或执行 SQL，也可以导出数据、备份和恢复。"],
-  editor: ["内置编辑器打开的 Nginx 配置示例", "从文件面板打开配置或脚本。选中看不懂的几行，请 AI 解读，核对修改后再保存。"],
+const descriptions = {
+  terminal: "终端分屏，左边查看 Docker 容器，右边分析内存占用",
+  files: "文件传送，本机和远程文件列表并排显示",
+  database: "PostgreSQL 示例库中的服务列表与左侧表结构",
+  editor: "内置编辑器打开的 Nginx 配置示例",
 };
-const views = document.querySelector(".switch");
-views.hidden = false;
-for (const button of views.children) {
+const screenImage = document.querySelector("#screen");
+const views = document.querySelectorAll("[data-view]");
+for (const button of views) {
+  button.disabled = false;
   button.addEventListener("click", () => {
-    for (const item of views.children) item.setAttribute("aria-pressed", String(item === button));
+    for (const item of views) item.setAttribute("aria-pressed", String(item === button));
     const key = button.dataset.view;
-    const image = document.querySelector("#screen");
-    image.src = key + ".png";
-    image.alt = examples[key][0];
-    document.querySelector("#caption").textContent = examples[key][1];
-  });
-}
-
-const dialog = document.querySelector("dialog");
-if (dialog.showModal) {
-  document.querySelectorAll("[data-download]").forEach(link => {
-    link.setAttribute("aria-haspopup", "dialog");
-    link.addEventListener("click", event => {
-      if (event.ctrlKey || event.metaKey || event.shiftKey || event.altKey) return;
-      event.preventDefault();
-      dialog.showModal();
-    });
-  });
-  dialog.addEventListener("click", event => {
-    if (event.target === dialog && !dialog.matches(":hover")) dialog.close();
+    screenImage.src = key + ".png";
+    screenImage.alt = descriptions[key];
   });
 }
 
 const copy = document.querySelector("#copy");
 if (navigator.clipboard?.writeText) {
   copy.hidden = false;
+  let clearFeedback;
   copy.addEventListener("click", async () => {
     const status = document.querySelector("#feedback");
     try {
       await navigator.clipboard.writeText(document.querySelector("#prompt").textContent);
-      status.textContent = "已复制";
+      status.textContent = "提问已复制";
     } catch {
-      status.textContent = "请选中上面的文字复制";
+      status.textContent = "请选中提问文字手动复制";
     }
+    clearTimeout(clearFeedback);
+    clearFeedback = setTimeout(() => { status.textContent = ""; }, 3500);
+  });
+}
+
+// Keep each download a direct Release link. A Star is always optional.
+for (const link of document.querySelectorAll(".package")) {
+  link.addEventListener("click", () => {
+    document.querySelector("#thanks").textContent = "感谢下载！";
   });
 }

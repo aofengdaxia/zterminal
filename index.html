@@ -3,15 +3,17 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>zterminal · 你和 AI 共用的终端</title>
-  <meta name="description" content="在一个桌面应用中管理本地 Shell、SSH、文件和数据库。通过内置 MCP，让 Codex 和 Claude Code 使用已验证的 SSH 连接。支持 macOS、Windows 和 Linux。">
+  <title>zterminal · 你和 AI 共用的运维终端</title>
+  <meta name="description" content="用自然语言写 Shell 命令和脚本，智能编辑配置，管理 SSH、SFTP、MySQL 和 PostgreSQL。内置 MCP，让 Codex、Claude Code、Qoder、TRAE 直接调用服务器工具，节省截图交互消耗的 Token。下载 macOS、Windows 或 Linux 版。">
   <meta name="theme-color" content="#fcfbff">
-  <meta property="og:title" content="zterminal · 你和 AI 共用的终端">
+  <meta property="og:title" content="zterminal · 你和 AI 共用的运维终端">
+  <meta property="og:description" content="用自然语言写 Shell、改配置，也能让 Codex、Claude Code、Qoder 和 TRAE 通过 MCP 直接管理服务器。">
+  <meta property="og:url" content="https://aofengdaxia.github.io/zterminal/">
   <meta property="og:image" content="https://aofengdaxia.github.io/zterminal/terminal.png">
   <link rel="icon" href="icon.svg">
   <link rel="preload" as="font" href="inter.woff2" type="font/woff2" crossorigin>
-  <link rel="stylesheet" href="style.css">
-  <script src="site.js" defer></script>
+  <link rel="stylesheet" href="style.css?v=42.1">
+  <script src="site.js?v=42.1" defer></script>
 </head>
 <body>
   <svg xmlns="http://www.w3.org/2000/svg" class="symbols" aria-hidden="true">
@@ -24,15 +26,28 @@
     <symbol id="db" viewBox="0 0 24 24"><ellipse cx="12" cy="5" rx="8.5" ry="3"/><path d="M3.5 5v14c0 4 17 4 17 0V5M3.5 12c0 4 17 4 17 0"/></symbol>
     <symbol id="code" viewBox="0 0 24 24"><path d="m7 6-5 6 5 6m10-12 5 6-5 6M14 3l-4 18"/></symbol>
     <symbol id="spark" viewBox="0 0 24 24"><path d="M12 0C11 8 9 11 0 12c9 1 11 4 12 12 1-8 3-11 12-12C15 11 13 8 12 0" fill="currentColor" stroke="none"/></symbol>
+    <symbol id="star" viewBox="0 0 24 24"><path d="m12 2 3.1 6.4 7 1-5.1 5 1.2 7-6.2-3.3-6.2 3.3 1.2-7-5.1-5 7-1Z"/></symbol>
+    <symbol id="copy-icon" viewBox="0 0 24 24"><rect x="8" y="8" width="13" height="13" rx="3"/><path d="M4 16a2 2 0 0 1-1-2V5a2 2 0 0 1 2-2h9q2 0 2 2"/></symbol>
+    <symbol id="connect" viewBox="0 0 24 24"><path d="m8 10 6 6m-4-4 3-3m-1 5 3-3m-4-5 2-2a5 5 0 0 1 7 7l-2 2m-5 5-2 2a5 5 0 0 1-7-7l2-2"/></symbol>
+    <symbol id="lock" viewBox="0 0 24 24"><rect x="4" y="10" width="16" height="12" rx="3"/><path d="M7 10V7a5 5 0 0 1 10 0v3m-5 5v2"/></symbol>
+    <symbol id="apple" viewBox="0 0 24 24"><path fill="currentColor" stroke="none" d="M16.7 1c.2 2.4-2 5.1-4.5 5.1-.2-2.6 2.1-5 4.5-5.1ZM20.6 8.4c-4 2.6-3.1 7.3.6 8.7-.8 2.1-2.9 6-5.1 5.9-1.3 0-2.1-.9-3.9-.9-1.7 0-2.7 1-4 1-2.7 0-5.8-6.1-5.8-10.2 0-4 2.5-6.6 5.6-6.6 1.8 0 3 1 4.1 1 1 0 2.7-1.1 4.5-1.1 1.8 0 3.2 1 4 2.2Z"/></symbol>
+    <symbol id="windows" viewBox="0 0 24 24"><path fill="currentColor" stroke="none" d="M2 2h9v9H2zm11 0h9v9h-9zM2 13h9v9H2zm11 0h9v9h-9z"/></symbol>
   </svg>
   <header>
-    <a class="brand" href="./"><img src="icon.svg" width="36" height="36" alt="">zterminal</a>
-    <nav aria-label="主导航">
-      <a href="#preview">功能预览</a>
-      <a href="#mcp">MCP 接入</a>
-      <a href="https://github.com/aofengdaxia/zterminal/blob/main/GUIDE.md">使用文档<svg><use href="#external"/></svg></a>
-    </nav>
-    <a class="github" href="https://github.com/aofengdaxia/zterminal"><svg><use href="#github"/></svg>GitHub</a>
+    <div class="bar wrap">
+      <a class="brand" href="./"><img src="icon.svg" width="36" height="36" alt="">zterminal</a>
+      <nav aria-label="主导航">
+        <a href="#preview">日常运维</a>
+        <a href="#shell">AI 终端</a>
+        <a href="#editor">智能编辑</a>
+        <a href="#mcp">MCP 接入</a>
+        <a href="https://github.com/aofengdaxia/zterminal/blob/main/GUIDE.md">使用文档<svg><use href="#external"/></svg></a>
+      </nav>
+      <div class="tools">
+        <a class="github" href="https://github.com/aofengdaxia/zterminal" aria-label="访问 GitHub 仓库"><svg><use href="#github"/></svg><span>GitHub</span></a>
+        <a class="button compact" href="#downloads"><svg><use href="#download"/></svg>下载</a>
+      </div>
+    </div>
   </header>
 
   <main>
@@ -51,10 +66,10 @@
       <a class="version" href="https://github.com/aofengdaxia/zterminal/releases/tag/v0.1.0-build.42">
         <span>v0.1.0</span> Build 42 <svg><use href="#arrow"/></svg>
       </a>
-      <h1 id="headline">你和 <em>AI<svg><use href="#spark"/></svg></em> 共用的终端</h1>
-      <p class="lead">用一个窗口管理本地终端、SSH、文件和数据库。<br>内置 MCP，Codex 和 Claude Code 可复用连接。</p>
+      <h1 id="headline">你和 <em>AI<svg><use href="#spark"/></svg></em> 共用的运维终端</h1>
+      <p class="lead">用自然语言写 Shell 命令和脚本，读懂并修改配置文件。<br>通过内置 MCP，让 Codex、Claude Code 等助手直接管理服务器。</p>
       <div class="actions">
-        <a class="button primary" href="https://github.com/aofengdaxia/zterminal/releases/tag/v0.1.0-build.42" data-download>
+        <a class="button primary" href="#downloads">
           <svg><use href="#download"/></svg>下载 zterminal
         </a>
         <a class="button" href="./demo/" aria-label="在线体验，使用模拟数据">
@@ -64,65 +79,143 @@
       <p class="platforms">macOS <i></i> Windows <i></i> Linux</p>
 
       <div id="preview">
-        <a class="window" href="./demo/" aria-label="进入交互演示，使用模拟数据">
+        <a class="window" href="./demo/" aria-label="进入交互演示，使用模拟数据" aria-live="polite">
           <img id="screen" src="terminal.png" width="2200" height="920" alt="终端分屏，左边查看 Docker 容器，右边分析内存占用" fetchpriority="high">
         </a>
-        <div class="switch" role="group" aria-label="切换功能预览" hidden>
-          <button type="button" aria-pressed="true" data-view="terminal"><svg><use href="#terminal"/></svg>终端分屏</button>
-          <button type="button" aria-pressed="false" data-view="files"><svg><use href="#folder"/></svg>文件传送</button>
-          <button type="button" aria-pressed="false" data-view="database"><svg><use href="#db"/></svg>数据库</button>
-          <button type="button" aria-pressed="false" data-view="editor"><svg><use href="#code"/></svg>智能编辑</button>
+        <div class="switch" role="group" aria-label="日常运维功能预览">
+          <button type="button" disabled aria-pressed="true" data-view="terminal">
+            <strong><svg><use href="#terminal"/></svg>SSH 终端</strong>
+            <span>拖动标签分屏，一边看日志，一边查容器状态。</span>
+          </button>
+          <button type="button" disabled aria-pressed="false" data-view="files">
+            <strong><svg><use href="#folder"/></svg>SFTP 文件传输</strong>
+            <span>左右对照本地和远程目录，拖入部署包上传，中断后可续传。</span>
+          </button>
+          <button type="button" disabled aria-pressed="false" data-view="database">
+            <strong><svg><use href="#db"/></svg>数据库管理</strong>
+            <span>在 MySQL、PostgreSQL 中执行 SQL、编辑表格、备份和恢复。</span>
+          </button>
+          <button type="button" disabled aria-pressed="false" data-view="editor">
+            <strong><svg><use href="#code"/></svg>配置与脚本</strong>
+            <span>打开远程配置或 .sh 脚本，查看高亮、对比更改、恢复旧版。</span>
+          </button>
         </div>
-        <p id="caption" aria-live="polite">拖动标签即可分屏。边看服务状态，边向 AI 提问。</p>
-        <small>网页演示只使用示例数据，不连接真实主机。</small>
+        <p class="demo-note">在线体验使用示例数据，不连接真实主机。数据库备份与恢复需安装官方客户端工具。</p>
       </div>
     </section>
 
+    <div class="features wrap">
+      <section id="shell" aria-labelledby="shell-title">
+        <strong class="eyebrow"><svg><use href="#terminal"/></svg>AI 终端</strong>
+        <h2 id="shell-title">说出需求，让 AI 写 Shell</h2>
+        <p>配好模型，在本地或 SSH 终端直接提问。AI 会说明思路，按需生成单条命令或多行脚本。你确认执行后，AI 会解读结果，你也可以接着问。</p>
+        <div class="sample">
+          <div class="sample-head"><svg><use href="#terminal"/></svg>bash <small>脚本示例</small></div>
+          <p>看看 /var/log、/srv 和 /opt 哪个最占空间。</p>
+          <pre><code><b>for</b> dir <b>in</b> /var/log /srv /opt; <b>do</b>
+  <i>du</i> <em>-sh</em> <span>"$dir"</span>
+<b>done</b></code></pre>
+          <div class="answer"><svg><use href="#spark"/></svg>三个目录里，/var/log 最大，占了 8.2 GB。</div>
+        </div>
+        <a class="more" href="https://github.com/aofengdaxia/zterminal/blob/main/docs/build39.md">了解如何提问和运行脚本<svg><use href="#arrow"/></svg></a>
+      </section>
+
+      <section id="editor" aria-labelledby="editor-title">
+        <strong class="eyebrow"><svg><use href="#code"/></svg>智能编辑</strong>
+        <h2 id="editor-title">看懂配置，再改关键的几行</h2>
+        <p>打开 nginx.conf、php.ini、YAML 或 JSON，选中配置请 AI 解释影响，或直接说想怎么改。对比前后差异，确认后应用到草稿，再保存。</p>
+        <div class="sample">
+          <div class="sample-head"><svg><use href="#code"/></svg>nginx.conf <small>修改示例</small></div>
+          <p>上传时报 413，把请求体上限调到 50M。</p>
+          <pre><code>location /upload {
+<span class="remove">−  client_max_body_size 10m;</span>
+<span class="add">+  client_max_body_size 50m;</span>
+}</code></pre>
+          <div class="answer"><svg><use href="#spark"/></svg>只调整 /upload 的上限。保存后先检查配置，再重载 Nginx。</div>
+        </div>
+        <a class="more" href="https://github.com/aofengdaxia/zterminal/blob/main/docs/build27.md">查看 Nginx 配置修改示例<svg><use href="#arrow"/></svg></a>
+      </section>
+    </div>
+
     <section id="mcp" aria-labelledby="mcp-heading">
-      <div class="intro">
-        <strong>内置 MCP</strong>
-        <h2 id="mcp-heading">让助手用上你存好的连接</h2>
-        <p>添加 SSH 主机并核对指纹。在「设置 → MCP 接入」中一键登记，重载 IDE 后就可以请助手检查服务器。无需另装 CLI，也不用把密码或私钥贴进对话。</p>
-        <a href="https://github.com/aofengdaxia/zterminal/blob/main/docs/build37.md">查看登记步骤与权限范围<svg><use href="#arrow"/></svg></a>
+      <div class="wrap mcp-grid">
+        <div class="intro">
+          <strong class="eyebrow"><svg><use href="#connect"/></svg>内置 MCP</strong>
+          <h2 id="mcp-heading">让 AI 助手直接管理服务器</h2>
+          <p class="clients">Codex <span>·</span> Claude Code <span>·</span> Qoder <span>·</span> TRAE <span>·</span> Cursor</p>
+          <p>助手通过 MCP 执行 SSH 命令、传输文件，直接读取结果。省去反复截图和模拟点击，<strong>节省识别屏幕所需的 Token</strong>。</p>
+          <p>在「设置 → MCP 接入」一键登记，重载客户端就能使用已验证的主机。无需另装 CLI，也不用把密码或私钥贴进对话。</p>
+          <div class="actions">
+            <a class="button primary" href="#downloads"><svg><use href="#download"/></svg>下载桌面版</a>
+            <a class="more" href="https://github.com/aofengdaxia/zterminal/blob/main/docs/build37.md">接入指南<svg><use href="#arrow"/></svg></a>
+          </div>
+        </div>
+        <div class="sample mcp-demo">
+          <div class="sample-head"><svg><use href="#spark"/></svg>服务器巡检示例
+            <button type="button" id="copy" hidden><svg><use href="#copy-icon"/></svg>复制提问</button>
+          </div>
+          <p id="prompt">用 zterminal 只读检查测试机的根分区，剩余空间够放一份 20 GB 的备份吗？</p>
+          <div class="result">
+            <div class="tool-call"><code>zterminal_check</code><span>disk</span></div>
+            <div class="disk"><strong>根分区 /</strong><span>已用 68 GB，共 80 GB</span></div>
+            <div class="meter" aria-hidden="true"></div>
+          </div>
+          <div class="answer"><svg><use href="#spark"/></svg>放不下。可用空间只有 12 GB，至少还差 8 GB。</div>
+          <span id="feedback" role="status"></span>
+        </div>
+        <div class="permission">
+          <svg><use href="#lock"/></svg>
+          <div>
+            <p><strong>锁屏后也能用。</strong>只要电脑保持唤醒、联网且账号已登录，关闭 zterminal 窗口后助手仍可按需连接。</p>
+            <p><strong>只登记可信客户端。</strong>个人接入默认覆盖所有已验证的个人主机，含后续新增主机。客户端可传文件，以 SSH 账号的完整权限执行命令。需要审批请用<a href="https://github.com/aofengdaxia/zterminal/blob/main/docs/headless-quickstart.md">受管模式</a>。</p>
+          </div>
+        </div>
       </div>
-      <div class="example">
-        <div class="example-title"><svg><use href="#spark"/></svg>在 Codex 或 Claude Code 中试试</div>
-        <p id="prompt">用 zterminal 查看测试机上哪个分区剩余空间最少。只读取磁盘用量，不修改文件。</p>
-        <button type="button" id="copy" hidden>复制提问</button>
-        <span id="feedback" role="status"></span>
+    </section>
+
+    <section class="wrap" id="downloads" aria-labelledby="download-title">
+      <h2 id="download-title">下载 zterminal</h2>
+      <p>v0.1.0 · Build 42 测试版 · 各平台均内置 MCP</p>
+      <div class="packages">
+        <a class="package" href="https://github.com/aofengdaxia/zterminal/releases/download/v0.1.0-build.42/zterminal-0.1.0-build42-macos-arm64.zip">
+          <strong><svg><use href="#apple"/></svg>macOS</strong>
+          <span>Apple 芯片 · arm64</span>
+          <small>macOS 13.3+ · M 系列</small>
+          <span class="file">下载 ZIP<svg><use href="#download"/></svg></span>
+        </a>
+        <a class="package" href="https://github.com/aofengdaxia/zterminal/releases/download/v0.1.0-build.42/zterminal-0.1.0-build42-macos-x86_64.zip">
+          <strong><svg><use href="#apple"/></svg>macOS</strong>
+          <span>Intel · x86_64</span>
+          <small>macOS 13.3+</small>
+          <span class="file">下载 ZIP<svg><use href="#download"/></svg></span>
+        </a>
+        <a class="package" href="https://github.com/aofengdaxia/zterminal/releases/download/v0.1.0-build.42/zterminal-0.1.0-build42-windows-x64-setup.exe">
+          <strong><svg><use href="#windows"/></svg>Windows</strong>
+          <span>10 1809+ · x64</span>
+          <small>需安装 WebView2</small>
+          <span class="file">下载 EXE<svg><use href="#download"/></svg></span>
+        </a>
+        <a class="package" href="https://github.com/aofengdaxia/zterminal/releases/download/v0.1.0-build.42/zterminal-0.1.0-build42-linux-x86_64.deb">
+          <strong><svg><use href="#terminal"/></svg>Linux</strong>
+          <span>Debian · x86_64</span>
+          <small>Debian 12 或兼容系统</small>
+          <span class="file">下载 DEB<svg><use href="#download"/></svg></span>
+        </a>
       </div>
-      <p class="permission">个人接入会开放所有已验证的个人主机，包括以后新增的主机。已登记的客户端可以上传、下载文件，并以 SSH 账号的完整权限执行命令。只登记你信任的客户端。需要独立审批时，请使用<a href="https://github.com/aofengdaxia/zterminal/blob/main/docs/headless-quickstart.md">受管模式</a>。</p>
+      <div class="support">
+        <p role="status"><span id="thanks"></span>如果 zterminal 帮你省了时间，欢迎在 GitHub 给项目点个 Star。</p>
+        <a class="button" href="https://github.com/aofengdaxia/zterminal" target="_blank" rel="noopener noreferrer"><svg><use href="#star"/></svg>去 GitHub 点 Star<svg><use href="#external"/></svg></a>
+      </div>
+      <p class="notes">Mac 版使用临时签名，未经 Apple 公证。Windows 安装包未签名。安装前请核对来源和 <a href="https://github.com/aofengdaxia/zterminal/releases/download/v0.1.0-build.42/SHA256SUMS">SHA256SUMS</a>。<a href="https://github.com/aofengdaxia/zterminal/releases/tag/v0.1.0-build.42">安装与更新说明<svg><use href="#external"/></svg></a></p>
     </section>
   </main>
 
-  <footer>
+  <footer class="wrap">
     <a class="brand" href="./"><img src="icon.svg" width="26" height="26" alt="">zterminal</a>
-    <a href="https://github.com/aofengdaxia/zterminal/releases" data-download>下载</a>
+    <a href="https://github.com/aofengdaxia/zterminal/blob/main/GUIDE.md">使用文档</a>
+    <a href="https://github.com/aofengdaxia/zterminal/releases">历史版本</a>
     <a href="https://github.com/aofengdaxia/zterminal/issues">反馈问题</a>
     <a href="https://github.com/aofengdaxia/zterminal/blob/main/LICENSE">MIT License</a>
   </footer>
-
-  <dialog aria-labelledby="downloads">
-    <form method="dialog"><button aria-label="关闭"><svg viewBox="0 0 24 24"><path d="m6 6 12 12M18 6 6 18"/></svg></button></form>
-    <h2 id="downloads">下载 zterminal</h2>
-    <p>0.1.0 · Build 42 · 测试版，已包含 MCP</p>
-    <a class="package" href="https://github.com/aofengdaxia/zterminal/releases/download/v0.1.0-build.42/zterminal-0.1.0-build42-macos-arm64.zip">
-      <div>macOS<small>13.3+ · Apple 芯片 · arm64</small></div>ZIP<svg><use href="#download"/></svg>
-    </a>
-    <a class="package" href="https://github.com/aofengdaxia/zterminal/releases/download/v0.1.0-build.42/zterminal-0.1.0-build42-macos-x86_64.zip">
-      <div>macOS<small>13.3+ · Intel · x86_64</small></div>ZIP<svg><use href="#download"/></svg>
-    </a>
-    <a class="package" href="https://github.com/aofengdaxia/zterminal/releases/download/v0.1.0-build.42/zterminal-0.1.0-build42-windows-x64-setup.exe">
-      <div>Windows<small>Windows 10 1809+ · x64 · WebView2</small></div>EXE<svg><use href="#download"/></svg>
-    </a>
-    <a class="package" href="https://github.com/aofengdaxia/zterminal/releases/download/v0.1.0-build.42/zterminal-0.1.0-build42-linux-x86_64.deb">
-      <div>Linux<small>Debian 12 或兼容系统 · x86_64</small></div>DEB<svg><use href="#download"/></svg>
-    </a>
-    <p>Mac 使用临时签名，未经 Apple 公证。Windows 包未签名。安装前请核对来源与校验值。</p>
-    <div class="links">
-      <a href="https://github.com/aofengdaxia/zterminal/releases/download/v0.1.0-build.42/SHA256SUMS">SHA256SUMS</a>
-      <a href="https://github.com/aofengdaxia/zterminal/releases/tag/v0.1.0-build.42">安装与更新说明<svg><use href="#external"/></svg></a>
-    </div>
-  </dialog>
 </body>
 </html>
