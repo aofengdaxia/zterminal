@@ -17,6 +17,7 @@ test("packaged desktop starts one local terminal, plus creates a second and conn
     const waiting = new Map();
     window.__TAURI_INTERNALS__ = { invoke: async (cmd, args) => {
       if (cmd === "mac_hosts" && args.request.op === "list") return { kind:"hosts", hosts:[] };
+      if (cmd === "host_password") return args.request.op === "open" ? "win-field" : null;
       if (cmd === "database_request" && args.request.op === "list") { window.realDb=true; return []; }
       if (cmd === "open_terminal") return { id: window.opened.push(args.target), tag: null };
       if (cmd === "terminal_read") {
@@ -189,7 +190,7 @@ test("single-file HTML keeps demo connections and cannot invoke discovery", asyn
   assert.equal(requests, 0);
 });
 test(
-  "Linux owner flow requires a fresh approval and leaves credential entry to the native dialog",
+  "Linux owner flow uses a native inline password and requires a fresh server approval",
   { skip: process.platform !== "linux", timeout: 30000 },
   async (t) => {
     const page = await createPage(t);
@@ -202,6 +203,7 @@ test(
     await page.exposeFunction("backend", async (cmd, args) => {
       calls.push({ cmd, args });
       if (cmd === "list_hosts") return { hosts: [] };
+      if (cmd === "host_password") return args.request.op === "open" ? "owner-field" : null;
       if (cmd === "confirm_host") {
         if (cancelled) {
           cancelled = false;
@@ -258,6 +260,8 @@ test(
     await dialog.getByLabel("用户名").fill("tester");
     await dialog.getByLabel("登录方式").selectOption("password");
     assert.equal(await dialog.locator("input[type=password],input[type=file]").count(), 0);
+    await button("显示密码").click();
+    await button("隐藏密码").click();
     for (let i = 0; i < 2; i++) {
       assert.doesNotMatch(await dialog.innerText(), /核对指纹|读取主机指纹/);
       await button("验证并保存").click();
@@ -266,7 +270,7 @@ test(
     await dialog.getByText(/主机已保存/).waitFor();
     assert.deepEqual(
       calls.filter((c) => c.cmd === "confirm_host").map((c) => c.args),
-      [{ token: "once" }, { token: "once" }],
+      [{ token: "once", field: "owner-field" }, { token: "once", field: "owner-field" }],
     );
     assert.equal(calls.filter((c) => c.args?.request?.op === "inspect").length, 2);
     await button("审计记录").click();
@@ -304,6 +308,9 @@ test(
     await button("验证并保存").click();
     await dialog.getByText(/服务器身份与上次不同/).waitFor();
     assert.equal(calls.filter((c) => c.cmd === "confirm_host").length, 2);
+    const fields = calls.filter(c => c.cmd === "host_password" && c.args.request.op === "open");
+    assert.equal(fields.length, 2);
+    assert.ok(fields.every(c => c.args.request.managed && c.args.request.saved === null));
     await button("主机列表").click();
     await button("删除").click();
     await dialog.getByText(/断开终端、删除凭据并撤销助手授权/).waitFor();
@@ -625,15 +632,22 @@ test("Mac SSH and SFTP share named hosts, opaque targets and native credentials"
     window.isTauri = true;
     window.targets = [];
     window.saves = [];
+    window.passwordCalls = [];
     window.uploads = [];
     const ready = new Set();
     let host;
     window.__TAURI_INTERNALS__ = { transformCallback: () => 7, invoke: async (cmd, args) => {
+      if (cmd === "host_password") {
+        const { request } = args;
+        window.passwordCalls.push(request);
+        return request.op === "open" ? "field-" + window.passwordCalls.length : null;
+      }
       if (cmd === "mac_hosts") {
         const r = args.request;
         if (r.op === "list") return { kind: "hosts", hosts: host ? [host] : [], legacy: host === undefined };
         if (r.op === "delete") { host = null; return { kind: "deleted" }; }
         if (r.profile.address.includes("@")) throw "invalid_profile";
+        if (window.rejectPassword) throw "invalid_credential";
         window.saves.push(r);
         host = { id: "saved-id", revision: "v" + window.saves.length, fingerprint: "", profile: r.profile };
         return { kind: "saved", id: host.id };
@@ -670,6 +684,11 @@ test("Mac SSH and SFTP share named hosts, opaque targets and native credentials"
   assert.doesNotMatch(await dialog.innerText(), /授权主机|演示主机|核对指纹|钥匙串/);
   await button("新建 SSH 主机").click();
   assert.equal(await dialog.locator("input[type=password],input[type=file]").count(), 0);
+  await page.waitForFunction(() => window.passwordCalls.some(r => r.op === "place" && r.frame && !r.reveal));
+  await button("显示密码").click();
+  await page.waitForFunction(() => window.passwordCalls.at(-1)?.reveal);
+  await button("隐藏密码").click();
+  await page.waitForFunction(() => !window.passwordCalls.at(-1)?.reveal);
   assert.equal(await dialog.getByLabel("端口").inputValue(), "22");
   await dialog.getByLabel("主机名称").fill("杭州主机");
   await dialog.getByLabel("用户名").fill("example");
@@ -746,14 +765,17 @@ test("Mac SSH and SFTP share named hosts, opaque targets and native credentials"
   await dialog.getByLabel("主机名称").fill("杭州测试机");
   await dialog.getByText(/下次列出主机.*无需重新登记/).waitFor();
   assert.doesNotMatch(await dialog.innerText(), /重新勾选|MCP 访问权限会失效/);
-  assert.ok(await dialog.getByRole("checkbox").isChecked());
+  await page.waitForFunction(() => window.passwordCalls.some(c => c.saved?.revision === "v1"));
+  assert.equal(await button("显示密码").count(), 1);
   await dialog.getByLabel("服务器地址").fill("192.0.2.45");
-  assert.equal(await dialog.getByRole("checkbox").count(), 0);
+  await page.waitForFunction(() => window.passwordCalls.filter(c => c.op === "open").at(-1).saved === null);
   await dialog.getByLabel("服务器地址").fill("192.0.2.44");
   await button("仅保存").click();
   await dialog.getByText("杭州测试机", { exact: true }).waitFor();
   const saves = await page.evaluate(() => window.saves);
-  assert.deepEqual(saves.map(s => s.keep_secret), [false, true]);
+  assert.deepEqual(saves.map(s => s.keep_secret), [false, false]);
+  assert.ok(saves.every(s => /^field-\d+$/.test(s.field)));
+  assert.notEqual(saves[0].field, saves[1].field);
   assert.deepEqual(saves[1].previous, target);
   assert.deepEqual(Object.keys(saves[0].profile).sort(), ["address", "alias", "environment", "login", "method", "port"]);
   await button("删除").click();
@@ -768,6 +790,41 @@ test("Mac SSH and SFTP share named hosts, opaque targets and native credentials"
   await plus();
   await dialog.getByText("192.0.2.88", { exact: true }).waitFor();
   assert.doesNotMatch(await page.evaluate(() => JSON.stringify([localStorage, sessionStorage])), /192\.0\.2\.44|杭州主机|saved-id/);
+  await page.keyboard.press("Escape");
+  await page.getByTitle("工作区菜单").click();
+  const action = name => page.getByRole("button", { name, exact: true });
+  await action("设置").click();
+  await action("服务器").click();
+  const settings = page.locator(".server-settings");
+  await settings.getByText("192.0.2.88", { exact: true }).waitFor();
+  await settings.getByTitle("编辑", { exact: true }).click();
+  await settings.getByLabel("主机名称").fill("设置中改名");
+  await action("显示密码").click();
+  await page.waitForFunction(() => window.passwordCalls.at(-1)?.reveal);
+  await page.evaluate(() => window.dispatchEvent(new Event("blur")));
+  await page.waitForFunction(() => !window.passwordCalls.at(-1)?.reveal);
+  const field = await page.evaluate(() => {
+    window.rejectPassword = true;
+    return window.passwordCalls.at(-1).id;
+  });
+  await action("保存").click();
+  await settings.getByText(/请填写有效的服务器密码/).waitFor();
+  await action("显示密码").click();
+  await page.waitForFunction(id => {
+    const last = window.passwordCalls.at(-1);
+    return last.id === id && last.frame && last.reveal;
+  }, field);
+  await action("隐藏密码").click();
+  await page.evaluate(() => { window.rejectPassword = false; });
+  await action("保存").click();
+  await settings.getByText("设置中改名").waitFor();
+  assert.equal(await page.evaluate(() => window.targets.length), 5);
+  await plus();
+  await button("远程主机").click();
+  await dialog.getByText("设置中改名").waitFor();
+  const calls = await page.evaluate(() => window.passwordCalls);
+  assert.ok(calls.every(c => ["open", "place", "close"].includes(c.op) && !("value" in c)));
+  assert.ok(calls.filter(c => c.op === "open").every((c) => !c.managed));
 });
 
 test("Mac SSH shows each phase, times out visibly and retries without reviving cancelled sessions", async (t) => {

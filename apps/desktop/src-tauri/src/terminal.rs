@@ -7,6 +7,7 @@ pub mod history;
 mod local;
 #[cfg(any(target_os = "linux", windows))]
 mod managed;
+pub mod script;
 
 pub mod manuals;
 
@@ -27,6 +28,7 @@ use zterminal_protocol::terminal::{Event, Input, Size};
 
 struct Session {
     target: Option<Target>,
+    scripts: script::Slot,
 
     directories: Option<Mutex<directory::Directories>>,
 
@@ -140,6 +142,8 @@ pub async fn open_terminal(
     let (input, keys) = mpsc::channel(16);
     let (events, output) = mpsc::channel(32);
     let (stop, closed) = oneshot::channel();
+    let scripts = script::Slot::default();
+    let transport = scripts.transport.clone();
     {
         let mut live = state.live.lock().map_err(|_| "session_closed")?;
         if live.len() >= 16 {
@@ -149,6 +153,7 @@ pub async fn open_terminal(
             id,
             Session {
                 target: target.clone(),
+                scripts,
                 directories: tag
                     .as_deref()
                     .map(|t| Mutex::new(directory::Directories::new(t))),
@@ -177,8 +182,15 @@ pub async fn open_terminal(
 
     if let Some(target) = target {
         tokio::spawn(async move {
-            let remote =
-                quick::bridge::forward(&window, &target, size, compatible, bash, keys, &events);
+            let remote = quick::bridge::forward(
+                &window,
+                &target,
+                size,
+                compatible,
+                bash,
+                (keys, &events),
+                transport,
+            );
             tokio::select! {
                 biased;
                 _ = closed => (),
@@ -233,6 +245,11 @@ pub async fn terminal_read(
 
     loop {
         let mut event = reader.recv().await.ok_or("session_closed")?;
+        if matches!(event, Event::Ready)
+            && let Some(target) = state.with(id, |s| s.target.clone())?
+        {
+            crate::recent::connected(&window, &target.host_id);
+        }
         if let Event::Data { bytes } = &mut event {
             state.with(id, |session| {
                 if let Some(dirs) = &session.directories {

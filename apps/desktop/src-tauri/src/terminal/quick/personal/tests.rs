@@ -69,7 +69,9 @@ fn one_client_registration_covers_existing_and_future_pinned_hosts() {
     // The MCP may already be running when the first host is saved.
     let empty = summary(&book, &policy, "codex", false);
     assert_eq!(empty["hosts"], 0);
-    assert_eq!(empty["ready"], false);
+    assert_eq!(empty["ready"], true);
+    assert_eq!(empty["hosts_ready"], false);
+    assert_eq!(empty["state"], "no_hosts");
     for action in ["exec", "upload", "download"] {
         assert_eq!(empty[action], true);
     }
@@ -85,6 +87,14 @@ fn one_client_registration_covers_existing_and_future_pinned_hosts() {
     book.trust(&target(&first), &pin).unwrap();
     let second = add(&mut book, "新主机", 22223);
     assert_eq!(summary(&book, &policy, "codex", false)["hosts"], 1);
+    let state = summary(&book, &policy, "codex", false);
+    assert_eq!(state["state"], "available");
+    assert_eq!(state["hosts_ready"], true);
+    assert_eq!(state["target_checked"], false);
+    let other = summary(&book, &policy, "unknown", false);
+    assert_eq!(other["state"], "client_disabled");
+    assert_eq!(other["ready"], false);
+    assert_eq!(other["hosts"], 0);
     book.trust(&target(&second), &pin).unwrap();
     assert_eq!(summary(&book, &policy, "codex", false)["hosts"], 2);
     for host in [&first, &second] {
@@ -133,7 +143,10 @@ fn one_client_registration_covers_existing_and_future_pinned_hosts() {
             Some(Secret::password("other-fixture".into()).unwrap()),
         )
         .unwrap();
-    assert_eq!(summary(&book, &policy, "codex", false)["ready"], false);
+    assert_eq!(
+        summary(&book, &policy, "codex", false)["state"],
+        "verify_host"
+    );
     assert!(authorize(&book, &policy, "codex", &operations(&now)[2]).is_err());
     book.trust(&target(&now), &pin).unwrap();
     Policy::read(&book).unwrap().check_revision(&rev).unwrap();

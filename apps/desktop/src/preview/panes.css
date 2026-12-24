@@ -1,5 +1,6 @@
 /* The connection picker disappears entirely between connections. */
 .dialog-body .host-search,
+.server-settings .host-search,
 .access-preferences .host-search {
   display: flex;
   align-items: center;

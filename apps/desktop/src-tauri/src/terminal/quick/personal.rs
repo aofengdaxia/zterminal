@@ -5,7 +5,7 @@ mod remote;
 mod tests;
 
 use super::{Host, Result, store, store::Book};
-use crate::executor::registration::personal::registered;
+use crate::executor::registration::personal::registration;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::{
@@ -15,7 +15,7 @@ use std::{
 };
 use zterminal_bridge::{LocalId, principal};
 use zterminal_protocol::{
-    desktop::{MAX_INPUT, MAX_OUTPUT, Operation, Request, VERSION, WORKER},
+    desktop::{MAX_INPUT, MAX_OUTPUT, Operation, Readiness, Request, VERSION, WORKER},
     terminal::Target,
 };
 
@@ -213,8 +213,10 @@ fn summary(book: &Book, policy: &Policy, client: &str, list: bool) -> Value {
         Scope::default()
     };
     let mut hosts = Vec::new();
+    let mut has_records = false;
     if active {
         for h in book.hosts() {
+            has_records = true;
             if let Some(scope) = policy.scope(&h) {
                 scopes.exec |= scope.exec;
                 scopes.upload |= scope.upload;
@@ -229,12 +231,24 @@ fn summary(book: &Book, policy: &Policy, client: &str, list: bool) -> Value {
     if list {
         json!({"hosts":hosts})
     } else {
-        status(active, hosts.len(), scopes)
+        let state = if !active {
+            Readiness::ClientDisabled
+        } else if !hosts.is_empty() {
+            Readiness::Available
+        } else if !policy.all_trusted {
+            Readiness::LegacyScope
+        } else if has_records {
+            Readiness::VerifyHost
+        } else {
+            Readiness::NoHosts
+        };
+        status(state, hosts.len(), scopes)
     }
 }
 
-fn status(registered: bool, count: usize, scopes: Scope) -> Value {
-    json!({"desktop_mcp":VERSION,"mode":"personal","enabled":registered,"ready":count>0,
+fn status(state: Readiness, count: usize, scopes: Scope) -> Value {
+    json!({"desktop_mcp":VERSION,"mode":"personal","enabled":state.enabled(),"ready":state.enabled(),
+        "state":state,"message":state.guidance(),"hosts_ready":count>0,
         "target_checked":false,"hosts":count,"exec":scopes.exec,"upload":scopes.upload,"download":scopes.download})
 }
 
@@ -276,9 +290,7 @@ fn worker_book(base: &Path) -> Result<Book> {
 
 impl Authorized<'_> {
     fn check(&self) -> Result<Book> {
-        if !registered(self.client) {
-            return Err(DENIED);
-        }
+        registration(self.client).map_err(|_| DENIED)?;
         let book = worker_book(self.base)?;
         let policy = Policy::read(&book)?;
         policy.check_revision(&self.revision)?;
@@ -341,9 +353,9 @@ async fn dispatch(request: &Request) -> Result<Value> {
     }
     let client = request.client.as_str();
     let is_status = matches!(op, Operation::Status {});
-    if !registered(client) {
+    if let Err(reason) = registration(client) {
         return if is_status {
-            Ok(status(false, 0, Scope::default()))
+            Ok(status(reason, 0, Scope::default()))
         } else {
             Err(DENIED)
         };
@@ -354,11 +366,23 @@ async fn dispatch(request: &Request) -> Result<Value> {
         .ok_or("storage_unavailable")?
         .join(config["identifier"].as_str().ok_or(INVALID)?);
     let grant = {
-        let book = match worker_book(&base) {
-            Err(DENIED) if is_status => return Ok(status(false, 0, Scope::default())),
+        // A busy or unreadable vault should not prevent a client from
+        // initializing and discovering how to recover. Never infer a grant.
+        let opened = worker_book(&base).and_then(|book| {
+            let policy = Policy::read(&book)?;
+            Ok((book, policy))
+        });
+        let (book, policy) = match opened {
+            Err(error) if is_status => {
+                let reason = match error {
+                    DENIED => Readiness::ClientDisabled,
+                    "login_busy" => Readiness::StorageBusy,
+                    _ => Readiness::StorageUnavailable,
+                };
+                return Ok(status(reason, 0, Scope::default()));
+            }
             result => result?,
         };
-        let policy = Policy::read(&book)?;
         if is_status || matches!(op, Operation::List {}) {
             return Ok(summary(&book, &policy, client, !is_status));
         }

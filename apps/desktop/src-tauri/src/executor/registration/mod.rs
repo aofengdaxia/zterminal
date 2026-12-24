@@ -220,7 +220,13 @@ fn parse_access(result: &Value, paired: Option<&String>) -> Result<Access> {
     Ok(access)
 }
 
-async fn probe_access(entry: &Entry, inspect: bool) -> Result<Option<Access>> {
+#[derive(Default)]
+struct Probe {
+    managed: Option<Access>,
+    personal: Option<personal::Health>,
+}
+
+async fn probe_access(entry: &Entry, inspect: bool) -> Result<Probe> {
     let paired = entry.env.get("ZTERMINAL_EXECUTOR");
     let managed = paired.is_some() || entry.local_service();
     let desktop = entry
@@ -290,7 +296,10 @@ async fn probe_access(entry: &Entry, inspect: bool) -> Result<Option<Access>> {
             return Err(PROBE);
         }
         if inspect || entry.local_service() {
-            return parse_access(result, paired).map(Some);
+            return Ok(Probe {
+                managed: Some(parse_access(result, paired)?),
+                ..Probe::default()
+            });
         }
         if desktop {
             if result["isError"] == true
@@ -299,6 +308,10 @@ async fn probe_access(entry: &Entry, inspect: bool) -> Result<Option<Access>> {
             {
                 return Err(PROBE);
             }
+            return Ok(Probe {
+                personal: Some(personal::Health::parse(&result["structuredContent"])?),
+                ..Probe::default()
+            });
         } else if let Some(name) = paired {
             if result["isError"] == true
                 || result["structuredContent"]["executor"].as_str() != Some(name)
@@ -311,7 +324,7 @@ async fn probe_access(entry: &Entry, inspect: bool) -> Result<Option<Access>> {
         {
             return Err(PROBE);
         }
-        Ok(None)
+        Ok(Probe::default())
     };
     let result = tokio::time::timeout(
         Duration::from_secs(if paired.is_some() { 25 } else { 5 }),
@@ -338,7 +351,7 @@ pub async fn mcp_diagnostics(window: WebviewWindow, code: String) -> Result<Acce
         files: "none".into(),
     }
     .entry(command, principal()?)?;
-    let access = probe_access(&entry, true).await?.ok_or(PAIR)?;
+    let access = probe_access(&entry, true).await?.managed.ok_or(PAIR)?;
     crate::packaged(&window)?;
     Ok(access)
 }

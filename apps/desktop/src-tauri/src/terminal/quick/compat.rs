@@ -1,6 +1,7 @@
 //! Explicit macOS terminal retry. No subprocess, agent, private-key files or
 //! automatic authentication fallback. The catalog and trust gate are shared.
 use super::{Method, Profile, Result, Secret, Transport, code};
+use crate::terminal::script::CompatJob;
 use russh::keys::ssh_key::Fingerprint;
 use ssh2::{BlockDirections, ExtendedData, HashType, MethodType, Session};
 use std::{
@@ -112,6 +113,63 @@ impl Client {
             .map_err(|_| failure)
     }
 
+    // This runs exclusively in the PTY owner. Use another SSH channel,
+    // never the interactive stream, with the same pinned SSH connection.
+    async fn script(&self, job: CompatJob) {
+        const START: &str = "script_unavailable";
+        const UNKNOWN: &str = "script_unknown";
+        let CompatJob {
+            command,
+            bytes,
+            mut output,
+            mut result,
+        } = job;
+        let run = async {
+            let mut channel = self.run(START, || self.session.channel_session()).await?;
+            channel
+                .handle_extended_data(ExtendedData::Merge)
+                .map_err(|_| START)?;
+            self.run(START, || channel.exec(&command)).await?;
+            let mut rest = bytes.as_slice();
+            while !rest.is_empty() {
+                let n = self.io(|| channel.write(rest)).await.map_err(|_| UNKNOWN)?;
+                if n == 0 {
+                    return Err(UNKNOWN);
+                }
+                rest = &rest[n..];
+            }
+            self.run(UNKNOWN, || channel.send_eof()).await?;
+            let mut data = [0; CHUNK];
+            loop {
+                let n = self
+                    .io(|| channel.read(&mut data))
+                    .await
+                    .map_err(|_| UNKNOWN)?;
+                if n == 0 {
+                    break;
+                }
+                output.push(&data[..n]);
+            }
+            self.run(UNKNOWN, || channel.wait_close()).await?;
+            if channel
+                .exit_signal()
+                .map_err(|_| UNKNOWN)?
+                .exit_signal
+                .is_some()
+            {
+                return Err(UNKNOWN);
+            }
+            let code = channel.exit_status().map_err(|_| UNKNOWN)?;
+            Ok(output.snapshot(Some(i64::from(code))))
+        };
+        // Dropping the IPC receiver cancels this operation (including a
+        // queued request) and drops only its temporary channel.
+        tokio::select! { biased;
+            _ = result.closed() => (),
+            outcome = run => { let _ = result.send(outcome); }
+        }
+    }
+
     pub(super) async fn shell(self, size: Size, diagnostic: Option<[u8; 16]>) -> Result<Shell> {
         let mut channel = self
             .run("channel_rejected", || self.session.channel_session())
@@ -218,11 +276,13 @@ impl Shell {
         mut self,
         mut keys: mpsc::Receiver<Input>,
         events: &mpsc::Sender<Event>,
+        mut scripts: mpsc::Receiver<CompatJob>,
     ) -> Result<()> {
         events.send(Event::Ready).await.map_err(|_| CLOSED)?;
         let mut data = [0; CHUNK];
         loop {
             tokio::select! {
+                Some(job) = scripts.recv() => self.client.script(job).await,
                 frame = keys.recv() => self.input(frame.ok_or(CLOSED)?).await?,
                 chunk = self.client.io(|| self.channel.read(&mut data)) => {
                     let n = chunk.map_err(|_| CLOSED)?;

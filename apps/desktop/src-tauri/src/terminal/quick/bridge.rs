@@ -30,6 +30,7 @@ pub enum Request {
         profile: Profile,
         previous: Option<Target>,
         keep_secret: bool,
+        field: Option<String>,
     },
     Delete {
         target: Target,
@@ -53,7 +54,8 @@ pub async fn mac_hosts(
     match request {
         Request::List => {
             let base = store::base(&window)?;
-            let hosts = store::Book::load(&base)?.hosts();
+            let mut hosts = store::Book::load(&base)?.hosts();
+            crate::recent::first(&window, &mut hosts, |host| &host.id);
             let legacy = hosts.is_empty() && store::legacy(&base, store::HOST_FILE);
             Ok(Reply::Hosts { hosts, legacy })
         }
@@ -61,12 +63,18 @@ pub async fn mac_hosts(
             profile,
             previous,
             keep_secret,
+            field,
         } => {
             profile.endpoint()?;
             if let Some(target) = &previous {
                 store::open(&window)?.record(target)?;
             }
-            let secret = if keep_secret {
+            let secret = if let Some(field) = field {
+                if keep_secret || profile.method != super::Method::Password {
+                    return Err(super::INVALID);
+                }
+                Some(super::password::personal(&window, field, previous.as_ref(), &profile).await?)
+            } else if keep_secret {
                 None
             } else {
                 Some(native::credential(&window, &profile).await?)
@@ -138,8 +146,11 @@ pub async fn forward(
     size: Size,
     compatible: bool,
     diagnostic: Option<[u8; 16]>,
-    keys: tokio::sync::mpsc::Receiver<Input>,
-    events: &tokio::sync::mpsc::Sender<Event>,
+    (keys, events): (
+        tokio::sync::mpsc::Receiver<Input>,
+        &tokio::sync::mpsc::Sender<Event>,
+    ),
+    transport: crate::terminal::script::Transport,
 ) -> Result<()> {
     // These five fixed events precede any output, in a queue of 32.
     let progress = |stage| {
@@ -157,7 +168,11 @@ pub async fn forward(
         let shell = timeout(NETWORK_LIMIT, client.shell(size, diagnostic))
             .await
             .map_err(|_| "shell_timeout")??;
-        return shell.forward(keys, events).await;
+        let (send, scripts) = tokio::sync::mpsc::channel(1);
+        transport
+            .set(crate::terminal::script::Link::Compatible(send))
+            .map_err(|_| "session_closed")?;
+        return shell.forward(keys, events, scripts).await;
     }
     let connection = connect(window, target, false, progress).await?;
     progress(ConnectStage::StartingShell);
@@ -169,6 +184,11 @@ pub async fn forward(
     })
     .await
     .map_err(|_| "shell_timeout")??;
+    // Only a personal, already authenticated shell supplies this handle.
+    // Never reconnect by address or infer a target from terminal output.
+    transport
+        .set(crate::terminal::script::Link::Standard(shell.transport()))
+        .map_err(|_| "session_closed")?;
     shell
         .forward(keys, events)
         .await
@@ -238,6 +258,7 @@ pub async fn mac_open_files(
     if live.len() >= 16 {
         return Err("capacity_reached");
     }
+    let host_id = target.host_id.clone();
     live.insert(
         id.clone(),
         Arc::new(Session {
@@ -246,6 +267,8 @@ pub async fn mac_open_files(
             local: Mutex::new(local),
         }),
     );
+    drop(live);
+    crate::recent::connected(&window, &host_id);
     Ok(id)
 }
 
@@ -862,7 +885,9 @@ pub(crate) async fn database_tunnel(
         |p, pin| native::confirm(window, p, pin, "打开数据库隧道"),
     )
     .await?;
-    super::forward_database(connection, host, port).await
+    let tunnel = super::forward_database(connection, host, port).await?;
+    crate::recent::connected(window, &target.host_id);
+    Ok(tunnel)
 }
 
 pub(crate) fn database_host_label(window: &WebviewWindow, target: &Target) -> Result<String> {

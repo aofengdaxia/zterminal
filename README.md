@@ -6,7 +6,7 @@
   <p>
     <a href="https://aofengdaxia.github.io/zterminal/">项目首页</a> ·
     <a href="https://aofengdaxia.github.io/zterminal/demo/">在线体验</a> ·
-    <a href="https://github.com/aofengdaxia/zterminal/releases/tag/v0.1.0-build.38">下载 Build 38</a> ·
+    <a href="https://github.com/aofengdaxia/zterminal/releases/tag/v0.1.0-build.42">下载 Build 42</a> ·
     <a href="GUIDE.md">使用指南</a> ·
     <a href="LICENSE">MIT</a>
   </p>
@@ -18,15 +18,21 @@
 
 [在浏览器中试用](https://aofengdaxia.github.io/zterminal/demo/)时，拖动一个标签到窗口右侧就可以分屏。点「＋」试试文件传送或数据库管理。演示只使用示例数据，请勿输入真实凭据。连接自己的服务器请安装桌面版。
 
-| 系统 | 下载 0.1.0 · Build 38 | 安装方式 |
+| 系统 | 下载 0.1.0 · Build 42 | 安装方式 |
 | --- | --- | --- |
-| macOS 13.3+ | [Apple 芯片和 Intel 通用包](https://github.com/aofengdaxia/zterminal/releases/download/v0.1.0-build.38/zterminal-0.1.0-build38-macos-universal.zip) | 解压，将应用拖入「应用程序」，从访达重新打开 |
-| Windows 10 1809+ | [x64 安装程序](https://github.com/aofengdaxia/zterminal/releases/download/v0.1.0-build.38/zterminal-0.1.0-build38-windows-x64-setup.exe) | 需要 WebView2 运行时，安装后从开始菜单打开 |
-| Linux | [x86_64 DEB](https://github.com/aofengdaxia/zterminal/releases/download/v0.1.0-build.38/zterminal-0.1.0-build38-linux-x86_64.deb) | Debian 12 或兼容系统，在下载目录运行 `sudo apt install ./zterminal-0.1.0-build38-linux-x86_64.deb` |
+| macOS 13.3+ | [Apple 芯片 · arm64](https://github.com/aofengdaxia/zterminal/releases/download/v0.1.0-build.42/zterminal-0.1.0-build42-macos-arm64.zip) | 解压，将应用拖入「应用程序」，从访达重新打开 |
+| macOS 13.3+ | [Intel · x86_64](https://github.com/aofengdaxia/zterminal/releases/download/v0.1.0-build.42/zterminal-0.1.0-build42-macos-x86_64.zip) | 解压，将应用拖入「应用程序」，从访达重新打开 |
+| Windows 10 1809+ | [x64 安装程序](https://github.com/aofengdaxia/zterminal/releases/download/v0.1.0-build.42/zterminal-0.1.0-build42-windows-x64-setup.exe) | 需要 WebView2 运行时，安装后从开始菜单打开 |
+| Linux | [x86_64 DEB](https://github.com/aofengdaxia/zterminal/releases/download/v0.1.0-build.42/zterminal-0.1.0-build42-linux-x86_64.deb) | Debian 12 或兼容系统，在下载目录运行 `sudo apt install ./zterminal-0.1.0-build42-linux-x86_64.deb` |
 
-三端桌面版均包含 MCP。测试版 Mac 应用使用临时签名，未经 Apple 公证。Windows 安装包未签名。安装前请核对下载来源与 [SHA256SUMS](https://github.com/aofengdaxia/zterminal/releases/download/v0.1.0-build.38/SHA256SUMS)。
+三端桌面版均包含 MCP。测试版 Mac 应用使用临时签名，未经 Apple 公证。Windows 安装包未签名。安装前请核对下载来源与 [SHA256SUMS](https://github.com/aofengdaxia/zterminal/releases/download/v0.1.0-build.42/SHA256SUMS)。
 
-[Build 38](docs/build38.md) 修复了 Mac 上保留多个副本时找不到内置 MCP 的问题。名为 `zterminal 2.app` 的副本也能直接登记。
+## 本次更新
+
+- [管理服务器](docs/build42.md)　在「设置 → 服务器」查看最近成功连接的主机。密码可以直接粘贴在表单里，点眼睛查看。保存时自动去掉首尾空白。
+- [追问执行结果](docs/build41.md)　同一终端里可以接着上一次执行结果提问，发送前可查看或移除将要引用的片段。
+- [Mac 原生运行](docs/build40.md)　Apple 芯片和 Intel 分开下载，底栏显示本地 zsh 的运行架构。已登记 MCP 的用户升级时请保留原应用名称和位置。
+- [自然语言脚本与 MCP 自检](docs/build39.md)　AI 可根据任务选择单条命令或多行脚本。展开脚本核对后再执行。Codex 显示「未就绪」时，可在「设置 → MCP 接入」自检。
 
 ## 在终端里完成一次排查
 

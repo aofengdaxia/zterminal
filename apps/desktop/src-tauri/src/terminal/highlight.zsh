@@ -122,10 +122,21 @@ function _zterminal_install {
   emulate -L zsh
   precmd_functions=( "${(@)precmd_functions:#_zterminal_install}" )
   if [[ $#_zt_tag -eq 32 && $_zt_tag != *[^0-9a-f]* ]]; then
-    local version=0
+    local version=0 architecture translated
     [[ -x /usr/bin/sw_vers ]] && version=$(/usr/bin/sw_vers -productVersion)
     [[ $version == *[^0-9.]* ]] && version=0
-    builtin printf '\033]633;%s;E;macos;%s;%s;zsh;%s\007' "$_zt_tag" "$version" "$MACHTYPE" "$ZSH_VERSION"
+    # MACHTYPE may describe the zsh build. Sample the session once, before
+    # its first prompt. An x86_64 session alone does not imply Rosetta.
+    architecture=$(command /usr/bin/uname -m 2>/dev/null) || architecture=unknown
+    case "$architecture" in
+      arm64) ;;
+      x86_64)
+        if translated=$(command /usr/sbin/sysctl -n sysctl.proc_translated 2>/dev/null) && [[ $translated == 1 ]]; then
+          architecture=x86_64_rosetta
+        fi ;;
+      *) architecture=unknown ;;
+    esac
+    builtin printf '\033]633;%s;E;macos;%s;%s;zsh;%s\007' "$_zt_tag" "$version" "$architecture" "$ZSH_VERSION"
     precmd_functions=( _zt_status "${precmd_functions[@]}" )
     preexec_functions=( _zt_start "${preexec_functions[@]}" )
     _zt_status

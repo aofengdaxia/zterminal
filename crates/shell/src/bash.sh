@@ -28,6 +28,7 @@ __zt_prompt() {
         /tmp|/tmp/*) place=temp ;;
         /etc|/etc/*) place=config ;;
     esac
+@DIRECTORY@
     builtin printf '\033]635;@TAG@;D;%s;%s;%s\007' "$status" "$role" "$place"
     return "$status"
 }

@@ -138,3 +138,39 @@ fn zsh_login_preserves_user_config_and_colors_only_the_editable_line() {
         startup.close().unwrap();
     }
 }
+
+#[cfg(target_os = "linux")]
+#[test]
+fn desktop_bash_emits_a_private_directory_even_when_shell_history_is_disabled() {
+    use std::process::{Command, Stdio};
+    let root = tempfile::tempdir().unwrap();
+    let folder = root.path().join("sub dir");
+    fs::create_dir(&folder).unwrap();
+    let tag = [14; 16];
+    let mut bash = Command::new("/bin/bash")
+        .env_clear()
+        .env("PATH", "/usr/bin:/bin")
+        .env("HOME", root.path())
+        .env("TERM", "dumb")
+        .current_dir(root.path())
+        .arg("-c")
+        .arg(zterminal_shell::desktop_bash(tag))
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .spawn()
+        .unwrap();
+    bash.stdin
+        .take()
+        .unwrap()
+        .write_all(b"set +o history\ncd 'sub dir'\nexit\n")
+        .unwrap();
+    let out = bash.wait_with_output().unwrap();
+    assert!(out.status.success());
+    let mut bytes = out.stdout;
+    let mut dirs = crate::terminal::directory::Directories::new(&zterminal_shell::tag(tag));
+    dirs.filter(&mut bytes);
+    assert_eq!(dirs.latest(), Some((2, folder.to_str().unwrap())));
+    assert!(!String::from_utf8_lossy(&bytes).contains("sub dir"));
+    assert!(!zterminal_shell::bash(tag).contains("]634;"));
+}

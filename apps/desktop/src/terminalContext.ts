@@ -10,13 +10,21 @@ const architectures = new Set("arm64 aarch64 arm armv7l x86_64 amd64 i386 i686 p
 const locations = new Map([["root", "根目录"], ["home", "主目录"], ["workspace", "主目录下"], ["logs", "日志目录"],
   ["config", "系统配置目录"], ["temp", "临时目录"], ["other", "其他目录"]]);
 
+function macShellArchitecture([id, , arch, shell]: string[]) {
+  if (id !== "macos" || shell !== "zsh") return "";
+  if (arch === "x86_64_rosetta") return "x86_64 (Rosetta 2)";
+  return arch === "arm64" || arch === "x86_64" ? arch : "";
+}
+
 export function platform(fields: string[]) {
   const [id, version, arch, shell, release] = fields;
   const numeric = /^(?:\d{1,4}\.){0,3}\d{1,4}$/;
   if (fields.length !== 5 || !["bash", "zsh", "powershell"].includes(shell) || !numeric.test(release)) return;
   const os = operatingSystems.has(id) ? id : "Linux";
   const suffix = numeric.test(version) && version !== "0" ? " " + version : "";
-  return [os + suffix, architectures.has(arch) ? arch : "", shell + " " + release].filter(Boolean).join(" · ");
+  const mac = macShellArchitecture(fields);
+  const architecture = mac ? "Shell " + mac : architectures.has(arch) ? arch : "";
+  return [os + suffix, architecture, shell + " " + release].filter(Boolean).join(" · ");
 }
 
 // No arbitrary arguments (including filenames, hostnames or values of flags).
@@ -129,6 +137,7 @@ type Attempt = {
 export function monitorShell(term: Terminal, tag: string, remote: boolean, report: (question: string, intent?: string) => void,
   boundary?: (type: "C" | "D", exitCode?: number) => void, completed?: (entry: Completed) => void, bashHistory = false) {
   let system: string | undefined, role = "", place = "", hasStart = true;
+  let macArchitecture = "";
   let powershell = false;
   let attempt: Attempt | undefined;
   let timer: number | undefined;
@@ -205,6 +214,7 @@ export function monitorShell(term: Terminal, tag: string, remote: boolean, repor
     const [, type, ...parts] = data.split(";");
     if (type === "E") {
       system = platform(parts);
+      macArchitecture = !remote && system ? macShellArchitecture(parts) : "";
       powershell = parts[0] === "windows" && parts[3] === "powershell";
       hasStart = parts[3] !== "bash" || !/^(?:3\.|4\.[0-3]$)/.test(parts[4]);
     } else if (type === "C" && !parts.length) {
@@ -239,6 +249,7 @@ export function monitorShell(term: Terminal, tag: string, remote: boolean, repor
   const switched = term.buffer.onBufferChange(invalidate);
   const resized = term.onResize(() => {reset(); if (submitted) dropSubmission();});
   return {
+    macArchitecture: () => macArchitecture,
     context() {
       return [remote ? "SSH" : "本机", system, role, place].filter(Boolean).join(" · ");
     },

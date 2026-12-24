@@ -9,6 +9,7 @@ mod health;
 mod local_fs;
 #[cfg(any(target_os = "linux", windows))]
 mod owner;
+mod recent;
 mod terminal;
 #[cfg_attr(windows, path = "vault_windows.rs")]
 mod vault;
@@ -53,6 +54,7 @@ fn main() {
         .manage(terminal::Sessions::default())
         .on_page_load(|window, payload| {
             use tauri::Manager;
+            let _ = window.run_on_main_thread(terminal::quick::password::clear);
             if matches!(payload.event(), tauri::webview::PageLoadEvent::Started) {
                 window.state::<close::CloseGuard>().clear();
             }
@@ -67,6 +69,9 @@ fn main() {
         })
         .on_window_event(|window, event| {
             use tauri::Manager;
+            if matches!(event, tauri::WindowEvent::Focused(false)) {
+                terminal::quick::password::conceal();
+            }
             if let tauri::WindowEvent::CloseRequested { api, .. } = event
                 && window.label() == "main"
                 && window.state::<close::CloseGuard>().intercept()
@@ -79,6 +84,7 @@ fn main() {
                 window.state::<file_drop::Drops>().handle(event);
             }
             if matches!(event, tauri::WindowEvent::Destroyed) {
+                terminal::quick::password::clear();
                 window.state::<close::CloseGuard>().clear();
                 window.state::<file_drop::Drops>().clear();
                 window.state::<database::Sessions>().clear();
@@ -108,6 +114,7 @@ fn main() {
             list_hosts,
             terminal::open_terminal,
             terminal::terminal_input,
+            terminal::script::terminal_script,
             terminal::terminal_read,
             terminal::close_terminal,
             terminal::history::terminal_history,
@@ -121,6 +128,7 @@ fn main() {
             executor::registration::mcp_diagnostics,
             terminal::quick::model::bridge::mac_model,
             terminal::quick::bridge::mac_hosts,
+            terminal::quick::password::host_password,
             terminal::quick::bridge::mac_open_files,
             terminal::quick::bridge::mac_close_files,
             file_drop::watch_drops,

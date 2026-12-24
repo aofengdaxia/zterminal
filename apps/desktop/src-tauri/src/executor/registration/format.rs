@@ -51,10 +51,32 @@ impl Entry {
         let Some(table) = item.as_table_like() else {
             return false;
         };
-        if table.len() != 1 + usize::from(!self.env.is_empty())
-            || table.get("command").and_then(Item::as_str) != Some(self.command)
-        {
+        if table.get("command").and_then(Item::as_str) != Some(self.command) {
             return false;
+        }
+        // Codex can materialize defaults or save a timeout when its settings
+        // UI edits an entry. Keep them byte-for-byte. Never accept extra
+        // launch arguments, environment sources, disabled or redirected tools.
+        let personal = self
+            .env
+            .get(zterminal_protocol::desktop::CLIENT_ENV)
+            .is_some_and(|id| id == "codex");
+        for (key, item) in table.iter() {
+            let matches = match key {
+                "command" => true,
+                "env" => !self.env.is_empty(),
+                "args" if personal => item.as_array().is_some_and(|args| args.is_empty()),
+                "enabled" if personal => item.as_bool() == Some(true),
+                "required" if personal => item.is_bool(),
+                "startup_timeout_sec" | "tool_timeout_sec" if personal => {
+                    item.as_integer().is_some_and(|s| s > 0)
+                        || item.as_float().is_some_and(|s| s.is_finite() && s > 0.)
+                }
+                _ => false,
+            };
+            if !matches {
+                return false;
+            }
         }
         self.env.is_empty()
             || table

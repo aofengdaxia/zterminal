@@ -562,6 +562,10 @@ export async function pairingPage(t, platform) {
         report.installed=!window.noHelper;
         report.issue=window.helperIssue??null;
         if(r.action==="scan")return structuredClone(report);
+        if(r.action==="verify"){
+          if(window.probeFailure)throw "mcp_unavailable";
+          return structuredClone({...report,health:{client:r.client,state:"available",hosts:2,ready:true,...window.probeResult}});
+        }
         if(window.blocked)throw "cancelled";
         if(r.revision!==report.revision)throw "desktop_access_changed";
         report.results=[];

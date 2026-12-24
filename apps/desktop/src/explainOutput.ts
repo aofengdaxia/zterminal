@@ -4,7 +4,7 @@ import { maskAddresses, protectOutputAddresses } from "./outputAddresses.ts";
 
 // Only AI suggestions can carry this link. Never recover an intent from
 // arbitrary shell text or from the last conversation in the tab.
-export type Origin = { revision: string; question: string; command: string; step?: number };
+export type Origin = { revision: string; question: string; command: string; step?: number; diagnostic?: boolean };
 export type Sample = "selection" | "tail" | "visible" | "silent";
 export type OutputExcerpt = {
   sample?: Sample;
@@ -91,6 +91,28 @@ export function excerpt(raw: string, selected: boolean, clipped = false): Output
   const note = scope + lines + " 行";
   if (safe.localAnswer) return { title, sample, ...safe, note: note + " · 本地解读" };
   return { title, sample, ...safe, note: note + (safe.text === text ? "" : " · 已隐去部分标识") };
+}
+
+// Scripts have their own output stream, never the PTY transcript. Check
+// the full capture before clipping. Do not reflect the script, user edits,
+// or untrusted control sequences into an automatic model request.
+export function scriptExcerpt(source: string, output: string, truncated: boolean): OutputExcerpt {
+  const title = "脚本结果";
+  const text = output.replace(/\r\n/g, "\n");
+  // A strict-mode directive doesn't enumerate environment variables like bare "set".
+  const body = source.replace(/^[ \t]*set[ \t]+-[eEu]+(?:o[ \t]+pipefail)?[ \t]*$/gm, "");
+  if (unsafeSource(body) || privateText(text))
+    return { title, note: "脚本或结果可能包含敏感内容，未发送。" };
+  if (truncated) return { title, note: "本地输出已截断，未自动发送。" };
+  if (!text.trim()) return { title, text: "没有可见的文本输出。", note: "没有文本输出", sample: "silent" };
+  const lines = text.trim().split("\n");
+  const tail = lines.slice(-80);
+  const bytes = new TextEncoder();
+  while (tail.length && bytes.encode(tail.join("\n")).length > maxBytes) tail.shift();
+  if (!tail.length) return { title, note: "单行输出超过 6 KiB，未发送。" };
+  const part = excerpt(tail.join("\n"), false, lines.length > tail.length);
+  if (!part.text && !part.localAnswer) return { title, note: "没有合适的输出片段，未自动发送。" };
+  return part;
 }
 
 function visibleRow(term: Terminal, row: number, trim = true) {

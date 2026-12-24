@@ -74,6 +74,35 @@ test("personal MCP preserves IDE deselections across scans, cancellation and par
   assert.equal(await check("Cursor").isChecked(),true);
 });
 
+test("personal MCP self-test distinguishes registration, host availability and an untested SSH connection",async t=>{
+  const {page,button,check,latest}=await open(t,"Macintosh");
+  await button("一键登记").click();
+  await check("Claude Code").uncheck();
+  const before=await page.evaluate(()=>structuredClone(window.personal));
+  await button("接入自检 Codex").click();
+  const status=page.locator(".personal-health");
+  await status.getByText(/已就绪 · 2 台可用主机/).waitFor();
+  assert.match(await status.innerText(),/未登录服务器/);
+  await button("复制给 Codex 的自检提问").click();
+  await status.getByText(/已复制，粘贴到 Codex/).waitFor();
+  const prompt=await page.evaluate(()=>window.copied.at(-1));
+  assert.match(prompt,/zterminal_status.+zterminal:\/\/status.+不登录服务器/);
+  assert.doesNotMatch(prompt,/2 台|主机名|host_id|zterminal_connect|zterminal_exec/);
+  assert.deepEqual(await latest(),{action:"verify",client:"codex"});
+  assert.ok(!await check("Claude Code").isChecked());
+  await page.evaluate(()=>window.probeResult={state:"verify_host",hosts:0,message:"请先核对指纹"});
+  await button("接入自检 Codex").click();
+  await status.getByText(/请先核对指纹/).waitFor();
+  await page.evaluate(()=>{navigator.clipboard.writeText=async()=>{throw Error("not available");};});
+  await button("复制给 Codex 的自检提问").click();
+  await status.getByText(/请手动复制到 Codex.+zterminal_status/).waitFor();
+  await page.evaluate(()=>window.probeFailure=true);
+  await button("接入自检 Codex").click();
+  await page.getByText(/启动或验证失败/).waitFor();
+  assert.equal(await status.count(),0);
+  assert.deepEqual(await page.evaluate(()=>window.personal),before);
+});
+
 test("personal MCP upgrades old scopes once without selecting or re-registering hosts",async t=>{
   const {page,button,check,latest}=await open(t,"Macintosh");
   await page.evaluate(()=>{

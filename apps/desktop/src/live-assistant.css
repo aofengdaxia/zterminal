@@ -177,6 +177,11 @@
   color: #759e8a;
   user-select: none;
 }
+.ai-text-only {
+  margin-inline-start: 1ch;
+  white-space: nowrap;
+  user-select: none;
+}
 .ai-output-note {
   display: flex;
   align-items: flex-start;
@@ -273,6 +278,18 @@
 .ai-quote span { overflow-wrap: anywhere; }
 .ai-quote button { color: #d2c7ff; border: 1px solid #525174; }
 .ai-quote button[aria-pressed=true] { color: #dbffee; background: #224239; border-color: #427e67; }
+.ai-results {
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+  color: var(--comment);
+  font-size: 12px;
+}
+.ai-results details { min-width: 0; }
+.ai-results summary { cursor: pointer; }
+.ai-results details > div { padding: 5px 0; border-top: 1px solid var(--stroke); }
+.ai-results strong, .ai-results code { display: block; white-space: pre-wrap; color: var(--text); }
+.ai-results pre { margin: 3px 0; white-space: pre-wrap; font-family: var(--mono); }
 .ai-continue { grid-column: 2; display: flex; flex-wrap: wrap; gap: 8px; }
 .ai-continue button {
   font: 12px/1.6 var(--mono);

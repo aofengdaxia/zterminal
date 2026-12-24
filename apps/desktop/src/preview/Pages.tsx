@@ -7,6 +7,8 @@ import { ModelPreferences } from "./ModelPreferences";
 import type { ModelSettings } from "./modelSettings";
 import { lazy, Suspense, useState } from "react";
 import { AuthorizedHosts } from "../AuthorizedHosts";
+import { OwnerHosts } from "../OwnerHosts";
+import type { SavedHost } from "../owner";
 import { localShell, localTerminalSupported, macShortcuts, ownerSupported } from "../owner";
 import { findShortcut, newTabShortcut } from "../newTabShortcut";
 
@@ -20,12 +22,16 @@ export function Preferences({
   modelSettings,
   changeModel,
   diagnose,
+  openShell, openFiles, visible,
 }: {
   size: number;
   resize: (value: number) => void;
   modelSettings?: ModelSettings;
   changeModel: (settings: ModelSettings) => void;
   diagnose: () => void;
+  openShell: (host: SavedHost) => void;
+  openFiles: (host: SavedHost) => void;
+  visible: boolean;
 }) {
   const [expanded, expand] = useState(false);
   const [section, switchTo] = useState("general");
@@ -43,10 +49,14 @@ export function Preferences({
       </div>
       {paired && <nav className="settings-nav" aria-label="设置分类">
         <button aria-pressed={section==="general"} onClick={()=>switchTo("general")}>模型与终端</button>
+        <button aria-pressed={section==="servers"} onClick={()=>switchTo("servers")}>服务器</button>
         <button aria-pressed={section==="mcp"} onClick={()=>switchTo("mcp")}>MCP 接入</button>
         <button aria-pressed={section==="executor"} onClick={()=>switchTo("executor")}>执行机与助手</button>
         {ownerSupported() && <button aria-pressed={section==="permissions"} onClick={()=>switchTo("permissions")}>受管主机授权</button>}
       </nav>}
+      {paired && section === "servers" && <div className="server-settings">
+        <OwnerHosts files={false} settings visible={visible} openShell={openShell} openFiles={openFiles} />
+      </div>}
       {paired && <Suspense fallback={<p role="status">正在打开设置…</p>}>
         {section==="mcp" && <McpSettings/>}
         {section==="executor" && <ExecutorSettings/>}
@@ -120,7 +130,8 @@ export function Help() {
           <p>点终端右上角的时钟，选择「启用本次历史」。可按会话或主机查找、回填和清空记录。仅保留最近 300 条，回填后按回车才执行。前导空格、隐藏输入和未能确认的命令不会完整保存。</p>
           <p>个人 SSH 使用普通 Shell 时可新开 Bash 历史标签，原连接保持不变。需要 Bash 4.4 以上的标准单行提示符。启用历史不会打开 AI 诊断。</p>
           <h3>连接远程主机</h3>
-          <p>从「＋ → 远程主机」或「＋ → 文件传送」新建主机。填写地址、端口和用户名，名称留空时使用地址。在系统窗口输入密码或选择私钥。使用 SSH 用户证书时，先选择私钥，再选择对应的 OpenSSH 证书。</p>
+          <p>在「设置 → 服务器」管理 SSH 主机，也可从「＋ → 远程主机」或「＋ → 文件传送」添加。最近成功连接的主机排在前面。名称留空时使用地址。</p>
+          <p>直接在主机表单输入密码，点小眼睛可短暂查看。保存时自动去掉首尾空白，保留中间的空格。使用 SSH 用户证书时，先在系统窗口选择私钥，再选择对应的 OpenSSH 证书。</p>
           <p>个人主机供终端、文件传送和数据库隧道共用。登录信息和模型密钥在应用数据目录中加密保存。请保护整个目录，能读取其中密钥和数据的程序也能解密凭据。</p>
           {ownerSupported() && <p>个人主机只需在「设置 → MCP 接入」登记 IDE 一次。若要为独立助手账号限制操作范围，可在「本机自检」核对独立认证服务，选择「受管主机」添加主机并授权。受管传输使用系统文件选择器，下载需提供可信 SHA-256，可在「任务记录 → 后台任务」续传或领取。</p>}
             <p>初次连接会询问是否信任服务器。指纹是服务器的身份标识，可以向管理员确认。
@@ -150,12 +161,14 @@ export function Help() {
         <h3>在真实终端使用 AI</h3>
         <p>打开齿轮菜单 → 设置，选择提供商，填写基础地址。点击输入 API Key，在系统窗口粘贴密钥。可选择模型或手动填 ID。「测试连接」会实际调用模型，可能产生费用。点击「保存并使用」。</p>
         <p>在本机或 SSH 的常见空提示符输入「占用了多少内存」，即使前面有空格也能提问。看到 ✦ 提问后按回车。英文或以命令名开头的问题可用 ? 开头。自定义提示符或已有命令时按 {action} I，或点底部 AI。</p>
-        <p>需要澄清时直接回答。看到命令和注释后，请核对目标和内容。按回车执行这一条建议，或按 Tab 填入后先编辑。直接打字可追问，按 ↑ 修改上一问，Esc 返回终端。无法确认安全的空白提示符时，只能复制。</p>
+        <p>直接说目标，AI 会选择一条命令或一段脚本，先用一两句话说明做法。需要澄清时直接回答，按 ↑ 修改上一问。单行命令按回车执行，或按 Tab 填入后先编辑。无法确认安全的空白提示符时，只能复制。</p>
+        <p>遇到循环或分步处理，可按回车展开脚本。请核对主机、目录和内容，点「执行脚本」或在编辑区按 {macShortcuts() ? "⌘" : "Ctrl"} Enter。脚本在独立进程运行，不能交互输入。未改动的脚本会自动解读筛选后的结果。停止不会撤销已完成的操作。</p>
         <h3>解释命令与解读输出</h3>
         <p>等待时会显示当前动作和已用时间。点击建议旁的「解释命令 {action} E」查看它如何解决问题及可能的影响。再按可收起，回车仍执行原建议。</p>
         <p>自己输入的命令结束后，结果旁会显示灰绿色的「# 按 Tab 解读结果」。按一下 Tab，提示就会换成同样颜色的解读。也可以先选中几行再按 Tab。开始输入下一条命令后，Tab 仍用于 Shell 补全。</p>
         <p>用自然语言提问后，按回车采纳「执行并解读」会自动总结本次结果，先回答你的问题。经 Tab 填入后改过的命令按手动命令处理。继续打字、点击注释外或按 Esc 可以收起。注释不会写入 Shell 或问答历史。</p>
-        <p>要基于刚才的结果追问，请在同一窗格选择「引用刚才的结论」，核对摘要和时间后发送。只引用一次，15 分钟内有效。更换模型或重新连接后失效。</p>
+        <p>在同一终端直接追问，AI 会收到最近 15 分钟内最多 3 次自动解读的脱敏结果。发送前可展开查看或点「移除结果」。换话题可从「最近问答」清空对话。换模型或重连后清空。</p>
+        <p>手动命令和选区的解读不会自动带入追问。点「引用刚才的结论」可以只把一段结论发送一次。</p>
         <p>解读会将本次可见输出或选中文字（最多 80 行、6 KiB）连同能确认对应的命令、退出码一起发给当前模型。自动解读还会带上原问题和补充条件。仅有 IP 时在本地解读。选中旧输出时不会附上最新命令。内容经过筛选，请避免提交敏感信息。模型调用可能产生费用。</p>
         <h3>自动诊断</h3>
         <p>在模型设置勾选「允许 AI 自动分析命令错误」并保存。已集成的本机 Shell 随即生效，远端需新建 SSH 会话才能使用 Bash 集成。遇到 command not found 时，AI 可根据错误摘要建议修正。若识别出查询意图，会优先回应你的问题。诊断会调用模型，无法使用 Bash 的服务器请保持关闭。</p>
@@ -242,7 +255,8 @@ export function Help() {
           ["搜索终端", findShortcut.label],
           ["在空提示符提问", "中文 / ?"],
           ["随时打开提问", action+" I"],
-          ["执行可见建议", "Enter"],
+          ["执行单行命令或展开脚本", "Enter"],
+          ["在脚本编辑区执行", (macShortcuts() ? "⌘" : "Ctrl")+" Enter"],
           ["解释待执行的命令", action+" E"],
           ["空提示符下解读结果或选区", "Tab"],
           ["编辑建议或复制", "Tab"],

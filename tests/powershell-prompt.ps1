@@ -13,11 +13,13 @@ function Start-TestLine {
     $null = PSConsoleHostReadLine
 }
 
-function Assert-Status([int]$code) {
+function Assert-Status([int]$code, [string]$directory = $expectedDirectory) {
     $prefix = [string][char]27 + ']633;' + $tag + ';'
+    $location = [string][char]27 + ']634;' + $tag + ';' + $directory + [char]7
+    $place = if ($PWD.Path -eq $HOME) { 'home' } else { 'other' }
     $actual = $buffer.ToString()
-    if (!$actual.StartsWith($prefix + 'C' + [char]7 + $prefix + 'D;' + $code + ';user;') -or
-        $actual.Contains('test-line')) {
+    $expected = $prefix + 'C' + [char]7 + $location + $prefix + 'D;' + $code + ';user;' + $place + [char]7
+    if ($actual -cne $expected) {
         throw "Unexpected PowerShell command boundary (expected exit code $code)"
     }
 }
@@ -26,6 +28,17 @@ try {
     [Console]::SetOut($buffer)
     . ([scriptblock]::Create([IO.File]::ReadAllText($source).Replace('@TAG@', $tag)))
     $windows = [Environment]::OSVersion.Platform -eq [PlatformID]::Win32NT
+    $expectedDirectory = if ($windows -and $PWD.Path -match '^[A-Za-z]:\\') { $PWD.Path } else { '' }
+    # A non-filesystem provider must invalidate the previous directory.
+    Push-Location Env:\
+    try {
+        Start-TestLine
+        Get-Location | Out-Null
+        prompt
+        Assert-Status 0 ''
+    } finally {
+        Pop-Location
+    }
     $nativeCodes = @(42, 42, 1)
     if ($windows) { $nativeCodes += @(3010, -1073741819) }
     foreach ($code in $nativeCodes) {

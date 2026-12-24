@@ -12,6 +12,22 @@ const UNAVAILABLE: &str = "prompt_unavailable";
 // window can own it. Cancel stale requests instead of queuing secret prompts.
 static ACTIVE: Mutex<()> = Mutex::new(());
 
+pub(crate) fn claim_ui() -> Result<std::sync::MutexGuard<'static, ()>> {
+    // Closing a WinSafe owner posts WM_CLOSE. Give its message loop a moment
+    // to release the process-wide font, including when switching credentials.
+    // Do not queue a request behind an unrelated long-running dialog.
+    for _ in 0..40 {
+        match ACTIVE.try_lock() {
+            Ok(guard) => return Ok(guard),
+            Err(std::sync::TryLockError::Poisoned(_)) => break,
+            Err(std::sync::TryLockError::WouldBlock) => {
+                std::thread::sleep(std::time::Duration::from_millis(5))
+            }
+        }
+    }
+    Err("login_busy")
+}
+
 pub(crate) fn prompt(
     title: &str,
     body: &str,
@@ -51,7 +67,7 @@ fn form(
     option: Option<&str>,
 ) -> Result<(Zeroizing<String>, bool)> {
     use std::{cell::RefCell, rc::Rc};
-    let _guard = ACTIVE.try_lock().map_err(|_| "login_busy")?;
+    let _guard = claim_ui()?;
     let details = body.replace("\r\n", "\n").replace('\n', "\r\n");
     let height = if details.len() > 640 || details.lines().count() > 8 {
         320

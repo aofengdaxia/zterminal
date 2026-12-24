@@ -112,6 +112,18 @@
 }
 .personal-heading h3 svg, .personal-trust svg { color: var(--accent); }
 .personal-panel > .personal-description { margin-top: -9px; }
+.personal-health {
+  padding: 10px 12px;
+  border-left: 2px solid var(--accent);
+  background: #9484ff0d;
+  overflow-wrap: anywhere;
+  line-height: 1.6;
+}
+.personal-health p { margin: 4px 0; }
+.personal-health small { font-size: 12px; color: var(--sub); }
+.personal-health-title { display: flex; align-items: center; flex-wrap: wrap; justify-content: space-between; gap: 4px 10px; }
+.personal-health-title button { flex-wrap: wrap; max-width: 100%; }
+.personal-health .personal-copy { flex-basis: 100%; user-select: text; }
 .personal-trust {
   align-items: start;
   gap: 10px;

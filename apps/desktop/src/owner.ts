@@ -140,7 +140,7 @@ type Action =
   | { op: "list" }
   | { op: "inspect"; id: string | null; profile: Profile; if_revision?:string }
   | { op: "delete" | "test"; id: string; if_revision?:string }
-  | { op: "confirm"; token: string };
+  | { op: "confirm"; token: string; field?: string };
 type Reply =
   | Directory
   | { kind: "access"; access: Access }
@@ -161,7 +161,7 @@ type Reply =
 
 type PersonalRequest =
   | { op: "list" }
-  | { op: "save"; profile: Profile; previous: HostTarget | null; keep_secret: boolean }
+  | { op: "save"; profile: Profile; previous: HostTarget | null; keep_secret: boolean; field?: string }
   | { op: "delete"; target: HostTarget };
 
 export async function personalHosts(request: PersonalRequest): Promise<Reply> {
@@ -224,6 +224,7 @@ const errors: Record<string, string> = {
   connection_refused: "目标端口拒绝了连接。请确认 SSH 服务正在监听所填端口，且防火墙允许访问。",
   algorithm_mismatch: "客户端和服务器没有共同支持的 SSH 算法。请检查服务器的主机密钥和加密算法配置。",
   prompt_unavailable: "无法显示系统对话框。请检查是否有其他窗口等待操作，再重试。",
+  password_field_unavailable: "无法打开系统密码框，请重试或重新打开主机设置。",
   local_unavailable: "无法启动本地终端，请检查用户主目录和系统 Shell。",
   session_closed: "会话连接已断开，请核对主机配置与网络。",
   channel_rejected: "服务器拒绝打开 SSH 通道。",
@@ -288,7 +289,7 @@ export async function manage(action: Action): Promise<Reply> {
       return await invoke<Reply>("confirm_access", { hostId: action.hostId, request: action.request });
     }
     return await (action.op === "confirm"
-      ? invoke<Reply>("confirm_host", { token: action.token })
+      ? invoke<Reply>("confirm_host", { token: action.token, ...(action.field && {field: action.field}) })
       : invoke<Reply>("manage_hosts", { request: action }));
   } catch (reason) {
     return { kind: "error", code: typeof reason === "string" ? reason : "owner_unavailable" };

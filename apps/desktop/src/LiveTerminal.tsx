@@ -14,6 +14,7 @@ import { OutputNote } from "./AssistantExplanation";
 import { attachOutputColors } from "./outputColors";
 import { monitorShell } from "./terminalContext";
 import { modelRequest, type Conclusion } from "./liveModel";
+import { useResultMemory } from "./resultMemory";
 import { singleLine } from "./inlineReply";
 import { invoke } from "@tauri-apps/api/core";
 import { TerminalFind } from "./TerminalFind";
@@ -52,18 +53,20 @@ export default function LiveTerminal({ target, fontSize, focus, begin, tabId, se
   const [guide,bindGuide]=useState<ManualSession>();
   const [nearTop,positionGuide]=useState(false);
   const screen = useRef<HTMLDivElement>(null);
-  const view = useRef<{ term: Terminal; fit: () => void; fill: (text: string) => boolean; canSuggest: () => boolean; suggest: (text: string, run: boolean, followUp: boolean, origin?: Origin) => boolean; output?: ReturnType<typeof trackOutput>; context: () => string; explainOutput: () => void; stop: () => void } | null>(null);
+  const view = useRef<{ term: Terminal; fit: () => void; fill: (text: string) => boolean; canSuggest: () => boolean; scriptSession: (checkFocus?: boolean) => number | undefined; suggest: (text: string, run: boolean, followUp: boolean, origin?: Origin) => boolean; output?: ReturnType<typeof trackOutput>; context: () => string; explainOutput: () => void; stop: () => void } | null>(null);
   const [attempt, retry] = useState<{ compatible: boolean; previous?: string }>({ compatible: false });
   const [status, show] = useState("正在启动");
   const [notice, display] = useState<ConnectionNotice | null>(target ? { phase: "preparing" } : null);
   const [dimensions, measure] = useState("");
   const [done, ended] = useState(false);
   const [connected, connect] = useState(false);
+  const [scriptBusy, scriptActivity] = useState(false);
   const assistant = localTerminalSupported();
   const personal = personalHost(target);
   const powershell = !target && localShell() === "PowerShell";
   const bashHistory = terminalSupported() && !powershell && (!target || !personal);
-  const [asking, ask] = useState<Ask & { output?: OutputExcerpt }>();
+  const [asking, ask] = useState<Ask & { output?: OutputExcerpt; accepted?: boolean }>();
+  const results = useResultMemory();
   const [conclusion, remember] = useState<Conclusion>();
   const [modelGeneration, resetModel] = useState(0);
   const note = asking?.output;
@@ -80,6 +83,7 @@ export default function LiveTerminal({ target, fontSize, focus, begin, tabId, se
   askingNow.current = asking;
   const [diagnosing, setDiagnosing] = useState(false);
   const [integrated, detect] = useState(false);
+  const [macArchitecture, setMacArchitecture] = useState("");
   const [disconnecting, confirm] = useState(false);
   const history = useLiveHistory(target);
   function books(intent:ManualRequest){
@@ -194,7 +198,7 @@ export default function LiveTerminal({ target, fontSize, focus, begin, tabId, se
         setDiagnosing(!!diagnostics);
       } catch { /* A missing profile must never prevent normal shell use. */ }
     };
-    const changed = () => { remember(undefined); resetModel(g => g+1); output?.forget(); ask(undefined); void readPolicy(); };
+    const changed = () => { remember(undefined); results.clear(); resetModel(g => g+1); output?.forget(); ask(undefined); void readPolicy(); };
     if (assistant) window.addEventListener("zt-model-saved", changed);
     const pending: Input[] = [];
     const encoder = new TextEncoder();
@@ -203,9 +207,9 @@ export default function LiveTerminal({ target, fontSize, focus, begin, tabId, se
     };
     let prompt: ReturnType<typeof attachPrompt> | undefined;
     const completed: Completed[] = [];
-    const canSuggest = () => ready && !closed && !writing && !pending.length && !awaitingEcho
-      && (!monitor || monitor.atShell()) && (term.modes.bracketedPasteMode || powershell && monitor?.integrated() === true)
-      && term.buffer.active.baseY === term.buffer.active.viewportY && emptyPrompt(term);
+    const atPrompt = () => ready && !closed && !writing && !pending.length && !awaitingEcho
+      && (!monitor || monitor.atShell()) && term.buffer.active.baseY === term.buffer.active.viewportY && emptyPrompt(term);
+    const canSuggest = () => atPrompt() && (term.modes.bracketedPasteMode || powershell && monitor?.integrated() === true);
     const dismissNote = () => { if (askingNow.current?.output) ask(undefined); };
     function cancelSummary() {
       window.clearTimeout(summaryTimer);
@@ -236,11 +240,13 @@ export default function LiveTerminal({ target, fontSize, focus, begin, tabId, se
         // the input acknowledgement. Neither prevents a read-only summary.
         if (!ready || awaitingEcho || (monitor && !monitor.atShell())) return;
         const summary = output.takeSummary();
-        if (summary) ask({ output: summary });
+        if (summary) ask({ output: summary, accepted: true });
       }, 110);
     }
     view.current = {
       term, fit, canSuggest, explainOutput, output,
+      scriptSession: (checkFocus = false) => !closed && ready &&
+        (!checkFocus || (!inserting && atPrompt() && !browsing.current && node.closest(".pane.current"))) ? id : undefined,
       fill: (text) => {
         if (prompt) return ready && !writing && !pending.length && !!prompt?.fill(text);
         if (inFlight.current || !canSuggest() || !singleLine(text) || askingNow.current ||
@@ -249,7 +255,8 @@ export default function LiveTerminal({ target, fontSize, focus, begin, tabId, se
         try { term.paste(text); } finally { inserting = false; }
         return true;
       },
-      context: () => monitor?.context() ?? (target ? "SSH · 系统未知" : "本机 · " + localShell()),
+      context: () => (monitor?.context() ?? (target ? "SSH · 系统未知" : "本机 · " + localShell()))
+        + " · 脚本解释器 " + (powershell ? "Windows PowerShell 5.1" : localShell() === "zsh" && !target ? "Bash 3.2" : "Bash"),
       suggest(command, run, followUp, origin) {
         if (!canSuggest() || !singleLine(command) || !node.closest(".pane.current")) return false;
         if (run) {
@@ -332,6 +339,7 @@ export default function LiveTerminal({ target, fontSize, focus, begin, tabId, se
       confirm(false);
       ended(true);
       remember(undefined);
+      results.clear();
       ask(undefined);
     }
     async function flush() {
@@ -448,6 +456,8 @@ export default function LiveTerminal({ target, fontSize, focus, begin, tabId, se
       else show("正在启动");
       ended(false);
       detect(false);
+      results.clear();
+      setMacArchitecture("");
       history.begin(null);
       fit();
       try {
@@ -472,7 +482,11 @@ export default function LiveTerminal({ target, fontSize, focus, begin, tabId, se
           }, (type, code) => {
             inFlight.current = type === "C";
             output?.event(type, code);
-            if (type === "D" && !bashHistory) {detect(true);guideSession?.ended();}
+            if (type === "D" && !bashHistory) {
+              detect(true);
+              if (!target && localShell() === "zsh") setMacArchitecture(monitor?.macArchitecture() ?? "");
+              guideSession?.ended();
+            }
           }, bashHistory ? undefined : entry => completed.push(entry), bashHistory);
           void readPolicy();
         }
@@ -569,6 +583,7 @@ export default function LiveTerminal({ target, fontSize, focus, begin, tabId, se
   }, [fontSize, focus, search, attempt, history.visible, notice, done, asking]);
 
   const label = notice && !notice.code ? phases[notice.phase] : status;
+  const terminalName = connected && macArchitecture ? name + " · " + macArchitecture : name;
   function reconnect(compatible = attempt.compatible, previous = attempt.previous) {
     if (target) display({ phase: "preparing" });
     retry({ compatible, previous: compatible ? previous : undefined });
@@ -576,6 +591,11 @@ export default function LiveTerminal({ target, fontSize, focus, begin, tabId, se
   return (
     <>
       <div ref={screen} className="live-screen" inert={!!editor} aria-hidden={notice ? true : undefined}
+        onPasteCapture={e => {
+          // xterm consumes the data itself. WebKit can otherwise perform a
+          // second, native paste in the AI field focused by term.onData.
+          if (e.clipboardData?.types.includes("text/plain")) e.preventDefault();
+        }}
         onMouseDownCapture={e=>{
           pressed.current = null;
           if (e.button !== 0 || e.detail > 1 || e.shiftKey || (macShortcuts() && e.ctrlKey)) return;
@@ -631,16 +651,18 @@ export default function LiveTerminal({ target, fontSize, focus, begin, tabId, se
         personal && connected && target && !integrated && !historyShell ? newBash : undefined)}
       {connected && !editor && !search && (note || focus >= 0) && view.current?.output &&
         <OutputNote remember={remember} quote={note ? conclusion : undefined} resume={resume}
+          capture={asking?.accepted ? results.capture : undefined}
           locateFiles={canOpen && note && serviceGoal((note.origin?.question ?? "")+" "+(conclusion?.text ?? "")) ?
             ()=>locateFiles(note.origin?.question) : undefined} term={view.current.term} output={note} settings={settings}
           locate={note ? view.current.output.actionPosition : view.current.output.hintPosition}
           scope={view.current.output.scope}
           explain={view.current.explainOutput} close={() => ask(undefined)} />}
       {connected && !asking && guide && !history.visible && !search && <ManualGuide session={guide} top={nearTop}/>}
-      {assistant && connected && <LiveAssistant manuals={books} locateFiles={canOpen ? locateFiles : undefined}
+      {assistant && connected && <LiveAssistant results={results} manuals={books} locateFiles={canOpen ? locateFiles : undefined}
         openFile={canOpen ? ({path,line,question})=>openFile(target ? {op:"remote",host:target,path} : {op:"path",path}, {line,question}) : undefined} key={modelGeneration} conclusion={conclusion} open={editor} term={view.current?.term} canSuggest={view.current?.canSuggest} focused={focus >= 0}
         close={() => ask(undefined)} settings={settings}
-        context={view.current?.context}
+        context={view.current?.context} scriptBusy={scriptBusy} activity={scriptActivity}
+        session={view.current && {current:view.current.scriptSession, remote:!!target, label:target ? "SSH · " + name : "本机", engine:powershell ? "powershell" : "bash"}}
         forgetOrigin={() => {remember(undefined); view.current?.output?.forget();}}
         insert={(command, run, followUp, origin) => view.current?.suggest(command, run, followUp, origin) ?? false} />}
       {disconnecting && <div className="live-disconnect" role="dialog" aria-label="确认断开">
@@ -653,7 +675,7 @@ export default function LiveTerminal({ target, fontSize, focus, begin, tabId, se
       }}>
         <GripVertical />
         <strong>{attempt.compatible ? "SSH · 兼容" : p ? "SSH" : "PTY"}</strong>
-        <span title={name}>{name}</span>
+        <span title={terminalName}>{terminalName}</span>
         {connected && integrated && <small>{(target ? "Bash" : localShell()) + (history.enabled ? " · 历史" : " · 高亮")}</small>}
         <small>{dimensions}</small>
         <span role="status" data-ended={done} data-pending={!!notice && !notice.code} title={label}>{label}</span>
@@ -670,9 +692,9 @@ export default function LiveTerminal({ target, fontSize, focus, begin, tabId, se
           onMouseDown={e => e.preventDefault()} onClick={() => view.current?.explainOutput()}>
           <BookOpenText /><small>解读</small>
         </button>}
-        {assistant && connected && <button className="live-ai-toggle" aria-pressed={!!asking}
+        {assistant && connected && <button className="live-ai-toggle" disabled={scriptBusy} aria-pressed={!!asking}
           title={(diagnosing ? "自动诊断已开启 · " : "") + "在空提示符直接输入中文或 ? 提问 (" + assistantModifier + " I)"} onClick={() => ask(asking ? undefined : {})}>
-          <Sparkles />AI <small>{asking ? "Esc 返回" : diagnosing ? "自动诊断" : "? 提问"}</small>
+          <Sparkles />AI <small>{scriptBusy ? "执行中" : asking ? "Esc 返回" : diagnosing ? "自动诊断" : "? 提问"}</small>
         </button>}
         {connected && <button title="断开当前会话" aria-label="断开当前会话" onClick={() => confirm(true)}><Unplug /></button>}
         {done && !notice && <button title="新建会话，不重放命令" onClick={() => reconnect()}>

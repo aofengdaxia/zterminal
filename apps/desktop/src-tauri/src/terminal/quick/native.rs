@@ -47,18 +47,10 @@ fn read_key(path: &Path) -> Result<Zeroizing<String>> {
 
 pub(super) async fn credential(window: &WebviewWindow, profile: &Profile) -> Result<Secret> {
     use russh::keys::{Error, decode_secret_key};
-    let details = profile.description();
     if profile.method == Method::Password {
-        let mut value = alert(
-            window,
-            "保存 SSH 密码",
-            format!("{details}\n\n密码会加密保存在这台电脑上，终端和文件传送均可使用。"),
-            "保存密码",
-            Some("输入或粘贴 SSH 密码"),
-        )
-        .await?;
-        return Secret::password(std::mem::take(&mut *value));
+        return Err(INVALID);
     }
+    let details = profile.description();
     let file = choose(
         window,
         format!("{details}\n请选择 SSH 私钥，解锁后的密钥会加密保存在这台电脑上。"),

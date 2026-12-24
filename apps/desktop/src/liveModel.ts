@@ -11,7 +11,7 @@ type Request =
   | { op: "discard"; token: string }
   | { op: "list" | "test" | "save"; config: Config; token?: string; diagnostics?: boolean }
   | { op: "explain"; target: "command" | "output"; sample?: import("./explainOutput").Sample; text: string; revision?: string; question?: string; command?: string; exit_code?: number }
-  | { op: "ask"; question: string; history: Turn[]; quote?: Conclusion; revision?: string; context?: string; automatic?: boolean };
+  | { op: "ask"; question: string; history: Turn[]; quote?: Conclusion; results?: import("./resultMemory").Observation[]; revision?: string; context?: string; automatic?: boolean };
 
 type Reply =
   | { kind: "empty"; legacy?: boolean }
@@ -47,9 +47,11 @@ const errors: Record<string, string> = {
   model_redirect: "服务返回了重定向。为保护密钥，请直接填写最终服务地址。",
   model_limit: "请求受限，请检查服务配额或稍后重试。",
   model_rejected: "模型服务未接受请求，请检查接口格式和模型名称。",
+  model_incomplete: "模型没有完整返回内容，已停止生成建议。可以缩小任务范围后重试。",
   model_response: "模型返回的数据为空、过长或格式不符。",
   explanation_blocked: "片段过长或含敏感内容，已阻止发送。请选取较短的非敏感片段。",
   quote_expired: "引用已过期，请重新检查当前状态。",
+  results_expired: "上次结果已过期，请移除结果或重新检查。",
   model_question: "请缩短问题后重试。",
 };
 

@@ -2,6 +2,34 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import { createPage, visit, macShell, shellFixture } from "./fixtures.mjs";
 
+test("a paste goes once to either the AI draft or the terminal, preserving bracketed command text", async t => {
+  const page = await shellFixture(t, "Linux", "paste-trial");
+  const pane = page.locator(".pane.current");
+  await pane.locator(".xterm-rows").getByText(/paste-trial/).first().waitFor();
+  const prompt = pane.locator(".xterm-helper-textarea");
+  const question = pane.getByLabel("向 AI 提问", {exact:true});
+  const paste = (input, text) => input.evaluate((el, value) => {
+    const data = new DataTransfer();
+    data.setData("text/plain", value);
+    return el.dispatchEvent(new ClipboardEvent("paste", {clipboardData:data, bubbles:true, cancelable:true}));
+  },text);
+  // WebKit will otherwise paste again into the newly focused AI field.
+  await prompt.focus();
+  assert.equal(await paste(prompt, "逐项检查三个目录"), false);
+  await question.waitFor();
+  assert.equal(await question.inputValue(), "逐项检查三个目录");
+  assert.equal(await paste(question, "，再汇总"), true);
+  assert.deepEqual(await page.evaluate(() => window.keys), []);
+  await page.keyboard.press("Escape");
+  await question.waitFor({state:"detached"});
+  await prompt.focus();
+  const command = "echo '中文参数'";
+  assert.equal(await paste(prompt, command), false);
+  await page.waitForFunction(() => window.keys.length > 0);
+  assert.deepEqual(await page.evaluate(() => window.keys), ["\x1b[200~" + command + "\x1b[201~"]);
+  assert.deepEqual(await page.evaluate(() => window.asks), []);
+});
+
 test("Mac live AI uses the native key reference, real model actions and no terminal transcript", async (t) => {
   const page = await createPage(t);
   await page.addInitScript(() => {
@@ -344,6 +372,11 @@ test("Mac live AI uses the native key reference, real model actions and no termi
   assert.deepEqual(await page.evaluate(() => window.modelCalls.at(-1).history), [
     { question: "查看磁盘空间", answer: JSON.stringify({ text: "查看磁盘使用情况。", command: "df -h" }) },
   ]);
+  const [observation] = await page.evaluate(() => window.modelCalls.at(-1).results);
+  assert.equal(observation.output, "Avail\n42G");
+  assert.equal(observation.question,"查看磁盘空间");
+  assert.equal(observation.command,"df -h");
+  assert.doesNotMatch(JSON.stringify(observation), /fresh-output|private-server-output|result-only/);
   await page.keyboard.press("Escape");
   await page.evaluate(() => window.sendData(2, "\r\nPassword: "));
   await live.locator(".xterm-rows").getByText("Password:").waitFor();
@@ -484,6 +517,29 @@ test("Mac inline Tab explains once, passes completion keys to the shell and disc
     assert.equal(await page.evaluate(() => window.explanations.length), 3);
     await page.keyboard.press("Escape");
   }
+});
+
+test("Mac footer and AI agree on the local zsh architecture without inferring Rosetta from x86_64", async t => {
+  const page = await macShell(t);
+  const pane = page.locator(".pane.current");
+  const footer = pane.locator(".live-footer");
+  await footer.getByText("本机 · zsh · arm64", { exact: true }).waitFor();
+  for (const [arch, label] of [["x86_64", "x86_64"], ["x86_64_rosetta", "x86_64 (Rosetta 2)"]]) {
+    await page.evaluate(arch => {
+      const event = value => "\x1b]633;" + "a1".repeat(16) + ";" + value + "\x07";
+      window.recall(event("E;macos;14.6;" + arch + ";zsh;5.9") + event("D;0;user;home"));
+    }, arch);
+    await footer.getByText("本机 · zsh · " + label, { exact: true }).waitFor();
+    await pane.locator(".xterm-helper-textarea").focus();
+    await page.keyboard.insertText("查看磁盘用量");
+    await pane.getByLabel("向 AI 提问", { exact: true }).press("Enter");
+    await pane.getByRole("button", { name: "执行建议" }).waitFor();
+    const context = await page.evaluate(() => window.asks.at(-1).context);
+    assert.ok(context.includes("Shell " + label + " · zsh 5.9"), context);
+    assert.doesNotMatch(context, /private-mac|x86_64_rosetta/);
+    await page.keyboard.press("Escape");
+  }
+  assert.deepEqual(await page.evaluate(() => window.keys), []);
 });
 
 test("Mac Enter executes exactly one visible step, diagnostics require consent, a user command and matching shell markers", async (t) => {
@@ -628,6 +684,10 @@ test("Mac Enter executes exactly one visible step, diagnostics require consent, 
   assert.equal(await page.evaluate(() => window.explanations.length), 2);
   await fail("delayed");
   await enter.waitFor();
+  const diagnostic = await page.evaluate(() => window.asks.at(-1));
+  assert.equal(diagnostic.automatic, true);
+  assert.equal(diagnostic.results, undefined);
+  assert.deepEqual(diagnostic.history, []);
   await page.evaluate(() => window.finishStep(0, "prompt replaced"));
   await root.getByText("当前仅可复制").waitFor();
   await page.keyboard.press("Enter");
@@ -964,6 +1024,56 @@ test("Mac real terminal history is opt-in, scoped, refill-only and searchable se
   await pane.getByText("确认清空",{exact:true}).click();
   await pane.getByText("这台主机还没有本机记录").waitFor();
   assert.equal(await page.evaluate(()=>window.asks.length),0);
+});
+
+test("an accepted command carries its measured result through follow-ups but manual Tab and old revisions do not", async t=>{
+  const page=await macShell(t);
+  const pane=page.locator(".pane.current");
+  const field=pane.getByLabel("向 AI 提问",{exact:true});
+  const input=pane.locator(".xterm-helper-textarea");
+  await pane.locator(".xterm-rows").getByText(/dev@private/).first().waitFor();
+  await input.focus();
+  await page.keyboard.type("df -h");
+  await page.keyboard.press("Enter");
+  await page.evaluate(()=>window.finishStep(0,"manual-only"));
+  await pane.getByLabel("解读结果",{exact:true}).waitFor();
+  await page.keyboard.press("Tab");
+  await pane.getByRole("note").getByText("使用率是 91%。",{exact:true}).waitFor();
+  await page.keyboard.press("Escape");
+  await page.keyboard.insertText("根目录");
+  await field.press("Enter");
+  await pane.getByText("执行并解读").waitFor();
+  assert.equal(await page.evaluate(()=>window.asks[0].results),undefined);
+  await field.press("Enter");
+  await field.waitFor({state:"detached"});
+  await page.evaluate(()=>window.finishStep(0,"root-volume 67Gi unused"));
+  await pane.getByRole("note").getByText(/根分区还剩/).waitFor();
+  await page.keyboard.insertText("这个使用率如何？");
+  await pane.getByText("追问将带上 1 次执行结果").waitFor();
+  await field.press("Enter");
+  await pane.getByText("本次未执行命令").waitFor();
+  await field.fill("继续分析使用率");
+  await field.press("Enter");
+  await page.waitForFunction(()=>window.asks.length===3);
+  for(const r of await page.evaluate(()=>window.asks.slice(1))){
+    assert.equal(r.results.length,1);
+    const [item]=r.results;
+    assert.equal(item.exit_code,0);
+    assert.equal(item.command,"df -h /");
+    assert.equal(item.question,"根目录");
+    assert.equal(item.output,"root-volume 67Gi unused");
+    assert.equal(item.interpretation,"根分区还剩 67 GiB 可用空间。");
+    assert.doesNotMatch(JSON.stringify(r),/manual-only|private-mac/);
+  }
+  await page.evaluate(()=>window.announce());
+  await field.waitFor({state:"detached"});
+  await input.focus();
+  await page.keyboard.insertText("重新看看使用率");
+  await field.press("Enter");
+  await page.waitForFunction(()=>window.asks.length===4);
+  const last=await page.evaluate(()=>window.asks.at(-1));
+  assert.deepEqual(last.history,[]);
+  assert.equal(last.results,undefined);
 });
 
 test("Mac links a reviewed conclusion to one question, never to ordinary history or a changed model", async t=>{

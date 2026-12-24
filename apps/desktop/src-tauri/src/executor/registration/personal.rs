@@ -12,12 +12,15 @@ use serde_json::{Value, json};
 use std::{collections::BTreeMap, path::Path};
 use tauri::WebviewWindow;
 use zterminal_bridge::Result;
-use zterminal_protocol::desktop::CLIENT_ENV;
+use zterminal_protocol::desktop::{CLIENT_ENV, Readiness};
 
 #[derive(Deserialize)]
 #[serde(tag = "action", rename_all = "snake_case", deny_unknown_fields)]
 pub enum Request {
     Scan {},
+    Verify {
+        client: String,
+    },
     Install {
         clients: Vec<String>,
         revision: String,
@@ -29,6 +32,30 @@ pub enum Request {
     Disable {
         revision: String,
     },
+}
+
+// Return only known local states and a count to the WebView. Never forward
+// free text or host details from a subprocess or an IDE configuration.
+#[derive(Deserialize)]
+pub(super) struct Health {
+    state: Readiness,
+    hosts: u32,
+}
+
+impl Health {
+    pub(super) fn parse(value: &Value) -> Result<Self> {
+        let health: Self = serde_json::from_value(value.clone()).map_err(|_| PROBE)?;
+        if value["mode"] != "personal"
+            || value["target_checked"] != false
+            || value["ready"] != health.state.enabled()
+            || value["enabled"] != health.state.enabled()
+            || value["hosts_ready"] != (health.hosts > 0)
+            || (health.hosts > 0) != (health.state == Readiness::Available)
+        {
+            return Err(PROBE);
+        }
+        Ok(health)
+    }
 }
 
 #[cfg(not(target_os = "macos"))]
@@ -71,13 +98,24 @@ fn process(base: &Path, c: &Client, command: &'static str, action: Action) -> St
 
 // Check the live profile on every worker call, including while connecting.
 // Removed, repointed and unreadable registrations do not inherit this access.
-pub(crate) fn registered(id: &str) -> bool {
-    let Ok(base) = home() else { return false };
+pub(crate) fn registration(id: &str) -> std::result::Result<(), Readiness> {
+    let base = home().map_err(|_| Readiness::ProfileUnavailable)?;
     let McpProgram { command, issue } = bundled();
-    issue.is_none()
-        && catalog(&base)
-            .iter()
-            .any(|c| c.id == id && process(&base, c, command, Action::Scan) == State::Registered)
+    if issue.is_some() {
+        return Err(Readiness::HelperUnavailable);
+    }
+    let state = catalog(&base)
+        .iter()
+        .find(|c| c.id == id)
+        .map(|c| process(&base, c, command, Action::Scan));
+    match state {
+        Some(State::Registered) => Ok(()),
+        None | Some(State::Missing | State::Available | State::Upgrade) => {
+            Err(Readiness::RegistrationMissing)
+        }
+        Some(State::Conflict) => Err(Readiness::ProfileConflict),
+        _ => Err(Readiness::ProfileUnavailable),
+    }
 }
 
 fn select<'a>(items: &'a [Client], ids: &[String]) -> Result<Vec<&'a Client>> {
@@ -112,8 +150,27 @@ pub async fn personal_mcp(window: WebviewWindow, request: Request) -> Result<Val
     let base = home()?;
     let McpProgram { command, issue } = bundled();
     let mut results = Vec::<Value>::new();
+    let mut health = None;
     match request {
         Request::Scan {} => (),
+        Request::Verify { client } => {
+            if issue.is_some() {
+                return Err(PROBE);
+            }
+            let items = catalog(&base);
+            let c = select(&items, std::slice::from_ref(&client))?[0];
+            let state = super::probe_access(&entry(command, c.id), false)
+                .await?
+                .personal
+                .ok_or(PROBE)?;
+            if bundled() != McpProgram::ready(command) {
+                return Err(PROBE);
+            }
+            health = Some(
+                json!({"client":c.id, "state":state.state, "hosts":state.hosts,
+                "ready":state.state.enabled(),"message":state.state.guidance()}),
+            );
+        }
         Request::Install { clients, revision } => {
             if issue.is_some() {
                 return Err(PROBE);
@@ -203,6 +260,7 @@ pub async fn personal_mcp(window: WebviewWindow, request: Request) -> Result<Val
         settings["issue"] = json!(issue);
         settings["clients"] = json!(inspect(&base, command));
         settings["results"] = json!(results);
+        settings["health"] = json!(health);
         Ok(settings)
     })
     .await
@@ -212,6 +270,78 @@ pub async fn personal_mcp(window: WebviewWindow, request: Request) -> Result<Val
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn codex_defaults_are_not_a_different_registration() {
+        use super::super::Format;
+        let spec = entry(
+            "/Applications/zterminal 2.app/Contents/MacOS/zterminal-mcp",
+            "codex",
+        );
+        let config = |extra: &str| {
+            format!(
+                "[mcp_servers.zterminal]\ncommand = '{}'\n{extra}\nenv = {{ {CLIENT_ENV} = 'codex' }}\n",
+                spec.command
+            )
+        };
+        let defaults = config(
+            "enabled=true\nargs=[]\nstartup_timeout_sec=15.0\ntool_timeout_sec=60\nrequired=false",
+        );
+        for action in [Action::Scan, Action::Install] {
+            assert_eq!(
+                spec.edit(Format::Codex, &defaults, action),
+                Ok((State::Registered, None))
+            );
+        }
+        for change in [
+            "enabled=false",
+            "args=['--other']",
+            "args=''",
+            "command2='other'",
+            "cwd='/tmp'",
+            "env_vars=['KEY']",
+            "url='other'",
+            "tool_timeout_sec=-1",
+            "enabled_tools=['x']",
+            "startup_timeout_sec=nan",
+        ] {
+            for action in [Action::Scan, Action::Install, Action::Remove] {
+                assert_eq!(
+                    spec.edit(Format::Codex, &config(change), action),
+                    Err(State::Conflict)
+                );
+            }
+        }
+        for other in [
+            defaults.replace("'codex'", "'claude'"),
+            defaults.replace("2.app", "3.app"),
+            defaults.replace("'codex'", "'codex', OTHER='x'"),
+        ] {
+            assert_eq!(
+                spec.edit(Format::Codex, &other, Action::Scan),
+                Err(State::Conflict)
+            );
+        }
+    }
+
+    #[test]
+    fn health_requires_consistent_local_status() {
+        let valid = json!({"mode":"personal","state":"available","hosts":2,"ready":true,
+            "enabled":true,"hosts_ready":true,"target_checked":false});
+        assert_eq!(Health::parse(&valid).unwrap().hosts, 2);
+        for (key, value) in [
+            ("mode", json!("paired")),
+            ("state", json!("custom")),
+            ("hosts", json!(0)),
+            ("hosts_ready", json!(false)),
+            ("enabled", json!(false)),
+            ("target_checked", json!(true)),
+        ] {
+            let mut bad = valid.clone();
+            bad[key] = value;
+            assert!(Health::parse(&bad).is_err());
+        }
+    }
+
     #[test]
     fn profile_override_and_untrusted_names_are_rejected() {
         for request in [

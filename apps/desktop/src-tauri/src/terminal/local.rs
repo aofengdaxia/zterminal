@@ -23,7 +23,7 @@ fn shell(bash: Option<[u8; 16]>) -> Result<CommandBuilder, ()> {
     let mut cmd = CommandBuilder::new("/bin/bash");
     if let Some(tag) = bash {
         cmd.arg("-c");
-        cmd.arg(zterminal_shell::bash(tag));
+        cmd.arg(zterminal_shell::desktop_bash(tag));
     } else {
         cmd.arg("-i");
     }
@@ -74,16 +74,17 @@ fn shell(marker: Option<[u8; 16]>) -> Result<CommandBuilder, ()> {
     Ok(cmd)
 }
 
-fn command(bash: Option<[u8; 16]>) -> Result<CommandBuilder, ()> {
+pub(super) fn home() -> Result<std::path::PathBuf, ()> {
     let home = std::path::PathBuf::from(
         std::env::var_os(if cfg!(windows) { "USERPROFILE" } else { "HOME" }).ok_or(())?,
     );
     if !home.is_absolute() || !home.is_dir() {
         return Err(());
     }
-    let mut cmd = shell(bash)?;
-    cmd.cwd(home);
-    cmd.env_clear();
+    Ok(home)
+}
+
+pub(super) fn shell_env() -> impl Iterator<Item = (&'static str, std::ffi::OsString)> {
     #[cfg(unix)]
     let keys = [
         "HOME",
@@ -119,10 +120,16 @@ fn command(bash: Option<[u8; 16]>) -> Result<CommandBuilder, ()> {
         "HOMEDRIVE",
         "HOMEPATH",
     ];
-    for key in keys {
-        if let Some(value) = std::env::var_os(key) {
-            cmd.env(key, value);
-        }
+    keys.into_iter()
+        .filter_map(|key| std::env::var_os(key).map(|value| (key, value)))
+}
+
+fn command(bash: Option<[u8; 16]>) -> Result<CommandBuilder, ()> {
+    let mut cmd = shell(bash)?;
+    cmd.cwd(home()?);
+    cmd.env_clear();
+    for (key, value) in shell_env() {
+        cmd.env(key, value);
     }
     cmd.env("TERM", "xterm-256color");
     cmd.env("COLORTERM", "truecolor");

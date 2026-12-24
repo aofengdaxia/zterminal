@@ -2,6 +2,7 @@ import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { ArrowLeft, FolderClosed, KeyRound, Pencil, Plus, RefreshCw, Search, Server, SquareTerminal, Trash2, UserCheck } from "lucide-react";
 import { personalHosts, terminalSupported, manage, message, localTerminalSupported, type SavedHost, type Profile } from "./owner";
 import { Health } from "./Health";
+import { HostPassword } from "./HostPassword";
 import { OwnerAudit } from "./OwnerAudit";
 import { OwnerAccess } from "./OwnerAccess";
 import { parseSshAddress, targetConflicts, targetLabel, type SshTarget } from "./sshAddress";
@@ -12,13 +13,13 @@ const methodName = { password: "密码", ed25519: "Ed25519 私钥", key: "SSH �
 const target = (h: SavedHost) => ({ host_id: h.id, revision: h.revision });
 const listHosts = (personal: boolean) => personal ? personalHosts({ op: "list" }) : manage({ op: "list" });
 type Draft = { profile: Profile; existing?: SavedHost; replace?: boolean };
-type Props = { files: boolean; openShell: (host: SavedHost) => void; openFiles: (host: SavedHost) => void };
+type Props = { files: boolean; settings?: boolean; visible?: boolean; openShell: (host: SavedHost) => void; openFiles: (host: SavedHost) => void };
 
 export function OwnerHosts(props: Props) {
   const [personal, choose] = useState(localTerminalSupported);
   return <HostList {...props} key={String(personal)} personal={personal} choose={choose}/>;
 }
-function HostList({ files, openShell, openFiles, personal, choose }: Props & {
+function HostList({ files, openShell, openFiles, personal, choose, settings, visible = true }: Props & {
   personal: boolean; choose: (value: boolean) => void;
 }) {
   const live = localTerminalSupported();
@@ -28,6 +29,7 @@ function HostList({ files, openShell, openFiles, personal, choose }: Props & {
   const [legacy, markLegacy] = useState(false);
   const [query, search] = useState("");
   const [draft, edit] = useState<Draft>();
+  const [field, setField] = useState<string>();
   const [pendingTarget, preview] = useState<SshTarget>();
   const [rejectedPaste, rejectPaste] = useState(false);
   const [securityOpen, showSecurity] = useState(false);
@@ -44,24 +46,33 @@ function HostList({ files, openShell, openFiles, personal, choose }: Props & {
   useLayoutEffect(() => {
     // Reveal the new message above the pinned controls in a short dialog.
     if (!securityOpen && !rejectedPaste && !pendingTarget && !error && !busy) return;
-    const dialog = form.current?.closest("dialog");
+    const dialog = form.current?.closest("dialog, .preferences");
     if (dialog) dialog.scrollTop = dialog.scrollHeight;
   }, [securityOpen, rejectedPaste, pendingTarget, error, busy]);
 
   useEffect(() => {
-    let current = true;
     active.current = true;
+    return () => { active.current = false; };
+  }, []);
+
+  useEffect(() => {
+    if (!visible || draft || auditing || accessHost) return;
+    let current = true;
     void listHosts(personal).then((reply) => {
       if (!current) return;
       if (reply.kind === "hosts") {
         show(reply.hosts);
         markLegacy(!!reply.legacy);
+        fail("");
       }
-      if (reply.kind === "error") fail(message(reply.code));
+      if (reply.kind === "error") {
+        show(undefined);
+        fail(message(reply.code));
+      }
       wait("");
     });
-    return () => { current = active.current = false; };
-  }, []);
+    return () => { current = false; };
+  }, [visible]);
 
   function change(next?: Draft) {
     preview(undefined);
@@ -97,9 +108,11 @@ function HostList({ files, openShell, openFiles, personal, choose }: Props & {
   const old = draft?.existing;
   const canReuse = personal && old && p && p.address === old.profile.address && p.port === old.profile.port &&
     p.login === old.profile.login && p.method === old.profile.method;
-  const keep = !!canReuse && !draft?.replace;
+  const inline = p?.method === "password";
+  const keep = !!canReuse && !inline && !draft?.replace;
+  const blocked = !!busy || addressBlocked || (inline && !field);
   async function save(connect: boolean) {
-    if (!p || busy || addressBlocked) return;
+    if (!p || blocked) return;
     const parsed = parseSshAddress(p.address);
     if (!parsed) return fail("地址无效。请核对主机、端口和用户名，地址中请勿包含口令或路径。");
     if (parsed.address !== p.address) {
@@ -108,9 +121,9 @@ function HostList({ files, openShell, openFiles, personal, choose }: Props & {
     }
     fail("");
     const profile = { ...p, alias: p.alias.trim() || p.address.trim(), address: p.address.trim(), login: p.login.trim(), environment: p.environment.trim() };
-    wait(personal ? (keep ? "正在保存…" : "请在系统窗口中完成登录信息设置…") : "正在连接服务器…");
+    wait(personal ? (keep || inline ? "正在保存…" : "请在系统窗口中完成登录信息设置…") : "正在连接服务器…");
     let result = personal
-      ? await personalHosts({ op: "save", profile, previous: old ? target(old) : null, keep_secret: keep })
+      ? await personalHosts({ op: "save", profile, previous: old ? target(old) : null, keep_secret: keep, ...(inline && {field}) })
       : await manage({ op: "inspect", profile, id: old?.id ?? null, if_revision:old?.revision });
     if (!active.current) return;
     if (result.kind === "challenge") {
@@ -118,12 +131,13 @@ function HostList({ files, openShell, openFiles, personal, choose }: Props & {
         result = { kind: "error", code: "host_key_changed" };
       } else {
         wait("请在系统窗口中确认服务器身份并登录…");
-        result = await manage({ op: "confirm", token: result.token });
+        result = await manage({ op: "confirm", token: result.token, ...(inline && {field}) });
       }
     }
     if (!active.current) return;
     if (result.kind === "saved") return refresh("主机已保存。", connect ? result.id : undefined);
-    if (result.kind === "error") fail(message(result.code));
+    if (result.kind === "error") fail(inline && result.code === "invalid_credential"
+      ? "请填写有效的服务器密码。首尾空白会自动去除，密码中间不能换行。" : message(result.code));
     wait("");
   }
   async function act(host: SavedHost, op: "test" | "delete") {
@@ -172,6 +186,7 @@ function HostList({ files, openShell, openFiles, personal, choose }: Props & {
   const add = () => change({ profile: blank });
   return (
     <section className="owner-panel" aria-label="管理 SSH 主机">
+      {settings && !draft && <div className="server-heading"><h3><Server />SSH 服务器</h3><small>最近连接优先</small></div>}
       {terminalSupported() && !draft && <>
         <nav className="task-source host-source" aria-label="主机来源">
           <button aria-pressed={personal} onClick={() => choose(true)}>个人主机</button>
@@ -185,7 +200,8 @@ function HostList({ files, openShell, openFiles, personal, choose }: Props & {
         <form ref={form} className="host-form" autoComplete="off" onSubmit={(e) => {
           e.preventDefault();
           const button = (e.nativeEvent as SubmitEvent).submitter;
-          void save(live && button?.getAttribute("value") !== "only");
+          const action = button?.getAttribute("value");
+          void save(live && (settings ? action === "connect" : action !== "only"));
         }}>
           <div className="owner-head">
             <button type="button" onClick={() => change()} disabled={!!busy}><ArrowLeft />主机列表</button>
@@ -234,9 +250,11 @@ function HostList({ files, openShell, openFiles, personal, choose }: Props & {
                   : <option value="ed25519">Ed25519 私钥</option>}
               </select>
             </label>
+            {inline && <HostPassword key={canReuse ? old.id : "new"} saved={canReuse ? old : undefined}
+              managed={!personal} disabled={!!busy} onReady={setField} />}
           </fieldset>
           {rejectedPaste && <div role="alert" className="host-paste-warning">
-            <span>无法识别 SSH 地址，尚未替换。请重新输入主机和端口。密码请在系统窗口中输入。</span>
+            <span>无法识别 SSH 地址，尚未替换。请重新输入主机和端口，不要在地址中包含密码。</span>
             {p.address && <button type="button" className="secondary" onClick={() => rejectPaste(false)}>继续使用原地址</button>}
           </div>}
           {pendingTarget && <div role="group" aria-label="确认 SSH 地址">
@@ -246,12 +264,13 @@ function HostList({ files, openShell, openFiles, personal, choose }: Props & {
               <button type="button" onClick={() => update({ address: priorAddress.current })}>保留原值</button>
             </div>
           </div>}
-          {canReuse && <label className="owner-check">
+          {canReuse && !inline && <label className="owner-check">
             <input type="checkbox" disabled={!!busy} checked={keep} onChange={(e) => edit({ ...draft, replace: !e.target.checked })} />
             使用已保存的{methodName[p.method]}
           </label>}
           <p className="credential-hint"><KeyRound /><span>{keep ? "当前登录信息将保留。" :
-            p.method === "password" ? "下一步在系统窗口输入或粘贴服务器密码。" :
+            inline ? (canReuse ? "已填入保存的密码。点击眼睛可查看，保存时去掉首尾空白。" :
+              "保存时自动去掉密码首尾的空格和换行。") :
             p.method === "certificate" ? "下一步依次选择 SSH 私钥和配套的 OpenSSH 用户证书。" :
             p.method === "ed25519" ? "下一步选择未加密的 OpenSSH Ed25519 私钥。" :
             "下一步选择 SSH 私钥。如果设置了口令，系统会提示解锁。"}</span>
@@ -267,8 +286,8 @@ function HostList({ files, openShell, openFiles, personal, choose }: Props & {
             {busy && <p role="status">{busy}</p>}
             {error && <p role="alert">{error}</p>}
             <div className="host-buttons">
-              <button className="primary" type="submit" disabled={!!busy || addressBlocked}>{live ? files ? "保存并打开文件" : "保存并连接" : "验证并保存"}</button>
-              {live && <button className="secondary" type="submit" value="only" disabled={!!busy || addressBlocked}>{personal ? "仅保存" : "验证并保存"}</button>}
+              <button className="primary" type="submit" value={settings ? "only" : undefined} disabled={blocked}>{settings ? personal ? "保存" : "验证并保存" : live ? files ? "保存并打开文件" : "保存并连接" : "验证并保存"}</button>
+              {live && <button className="secondary" type="submit" value={settings ? "connect" : "only"} disabled={blocked}>{settings ? "保存并连接" : personal ? "仅保存" : "验证并保存"}</button>}
             </div>
           </div>
         </form>
@@ -303,6 +322,8 @@ function HostList({ files, openShell, openFiles, personal, choose }: Props & {
                   <button className="icon-btn" title="编辑" aria-label="编辑" disabled={!!busy} onClick={() => change({ profile: h.profile, existing: h })}><Pencil /></button>
                   <button className="icon-btn" title="删除" aria-label="删除" disabled={!!busy}
                     onClick={() => personal ? void act(h, "delete") : remove(h.id)}><Trash2 /></button>
+                  {settings && <button className="icon-btn" title="传送文件" aria-label="传送文件" disabled={!!busy}
+                    onClick={() => openFiles(h)}><FolderClosed /></button>}
                   {live && <button className="secondary" disabled={!!busy} onClick={() => open(h)}>
                     {files ? <><FolderClosed />传送文件</> : <><SquareTerminal />连接</>}
                   </button>}

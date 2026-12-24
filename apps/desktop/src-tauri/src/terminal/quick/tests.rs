@@ -243,7 +243,7 @@ fn save(dir: &Path, port: u16, value: &str) -> Target {
 fn encrypted_catalog_survives_restart_and_protects_identity_and_revisions() {
     let root = private_root();
     let dir = root.path();
-    let id = save(dir, 22, "catalog-private-test-value");
+    let id = save(dir, 22, " \r\n  catalog-private-test-value  \r\n");
     let text = fs::read(dir.join(vault::DIRECTORY).join(store::HOST_FILE)).unwrap();
     let body = String::from_utf8_lossy(&text);
     assert!(!body.contains("catalog-private-test-value") && !body.contains("测试服务器"));
@@ -284,6 +284,22 @@ fn encrypted_catalog_survives_restart_and_protects_identity_and_revisions() {
     bytes[12] ^= 1;
     fs::write(dir.join(vault::DIRECTORY).join(store::HOST_FILE), bytes).unwrap();
     assert!(matches!(book(dir), Err("storage_corrupt")));
+}
+
+#[test]
+fn pasted_password_trims_edges_only_and_rejects_empty_or_multiline() {
+    let value = Secret::password(" \t\r\n  a b  c 中  \r\n".into()).unwrap();
+    assert!(value.value == "a b  c 中");
+    for input in ["", " \r\n\t", "two\nlines", "a\rb", "a\0b"] {
+        assert!(Secret::password(input.to_owned()).is_err());
+    }
+    assert!(Secret::password("x".repeat(MAX_SECRET + 1)).is_err());
+    assert!(
+        serde_json::from_value::<password::Request>(serde_json::json!({
+            "op":"open", "saved":null, "managed":false, "value":"forbidden"
+        }))
+        .is_err()
+    );
 }
 
 // Opt in only inside the network-isolated container in tests/openssh/desktop.sh.
@@ -335,7 +351,7 @@ async fn desktop_openssh_login() {
                         login: "sshtrial".into(),
                         ..endpoint(port)
                     },
-                    Some(Secret::password(password.trim_end().to_owned()).unwrap()),
+                    Some(Secret::password(format!(" \r\n{} \r\n", password.as_str())).unwrap()),
                 )
                 .unwrap(),
         )
@@ -376,10 +392,13 @@ async fn desktop_openssh_login() {
     let (tx, keys) = mpsc::channel(2);
     let (events, mut rx) = mpsc::channel(4);
     let tag = (!first).then_some([0x1a; 16]);
+    let link;
     let forward = if compatibility {
         let client: compat::Client = login_with(load, &id, |_| {}, confirm).await.unwrap();
         let shell = client.shell(SIZE, tag).await.unwrap();
-        tokio::spawn(async move { shell.forward(keys, &events).await })
+        let (tx, scripts) = mpsc::channel(1);
+        link = crate::terminal::script::Link::Compatible(tx);
+        tokio::spawn(async move { shell.forward(keys, &events, scripts).await })
     } else {
         let connection = login(load, &id, |_| {}, confirm).await.unwrap();
         #[cfg(target_os = "linux")]
@@ -396,10 +415,14 @@ async fn desktop_openssh_login() {
             None => Shell::open(connection, SIZE, None).await,
         }
         .unwrap();
+        link = crate::terminal::script::Link::Standard(shell.transport());
         tokio::spawn(async move { shell.forward(keys, &events).await.map_err(|_| "closed") })
     };
     timeout(Duration::from_secs(8), async {
         assert!(matches!(rx.recv().await, Some(Event::Ready)));
+        if first {
+            crate::terminal::script::tests::openssh_trial(link).await;
+        }
         tx.send(Input::Resize {
             size: Size { cols: 91, rows: 31 },
         })

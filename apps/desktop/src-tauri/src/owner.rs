@@ -65,10 +65,26 @@ pub async fn manage_hosts(
     ) {
         return Err("access_denied");
     }
-    let reply = client(&window)?
+    let folder = match &request {
+        OwnerRequest::Directory {
+            target,
+            path: None,
+            after: None,
+        } => Some(target.host_id.clone()),
+        _ => None,
+    };
+    let mut reply = client(&window)?
         .call(request, &[])
         .await
         .map_err(|_| "owner_unavailable")?;
+    if let OwnerReply::Hosts { hosts } = &mut reply {
+        crate::recent::first(&window, hosts, |host| &host.id);
+    }
+    if let Some(id) = folder
+        && matches!(reply, OwnerReply::Directory { .. })
+    {
+        crate::recent::connected(&window, &id);
+    }
     if let OwnerReply::Challenge {
         host,
         token,
@@ -90,6 +106,7 @@ fn prompt(
     parent: &gtk::ApplicationWindow,
     host: &SavedHost,
     affected: &[String],
+    password: Option<Secret>,
 ) -> Result<Secret, &'static str> {
     let dialog = Dialog::with_buttons(
         Some("信任这台服务器吗？"),
@@ -120,35 +137,25 @@ fn prompt(
     details.set_max_width_chars(72);
     details.set_line_wrap(true);
     area.add(&details);
-    let password = gtk::Entry::new();
     let file =
         gtk::FileChooserButton::new("选择 OpenSSH Ed25519 私钥", gtk::FileChooserAction::Open);
-    match p.method {
-        Method::Password => {
-            password.set_visibility(false);
-            password.set_input_purpose(gtk::InputPurpose::Password);
-            password.set_placeholder_text(Some("SSH 登录密码"));
-            area.add(&password);
-        }
-        Method::Ed25519 => {
-            file.set_local_only(true);
-            area.add(&gtk::Label::new(Some("选择未加密的 OpenSSH Ed25519 私钥")));
-            area.add(&file);
-        }
+    if p.method == Method::Ed25519 {
+        file.set_local_only(true);
+        area.add(&gtk::Label::new(Some("选择未加密的 OpenSSH Ed25519 私钥")));
+        area.add(&file);
     }
     dialog.show_all();
     let accepted = dialog.run() == ResponseType::Accept;
     let path = file.filename();
-    let mut secret = Secret::new(password.text().as_bytes().to_vec());
-    password.set_text("");
     dialog.close();
     if !accepted {
         return Err("cancelled");
     }
-    if p.method == Method::Ed25519 {
-        secret = zterminal_ipc::owner::read_owner_key(&path.ok_or("invalid_credential")?)
-            .map_err(|_| "invalid_credential")?;
-    }
+    let secret = match p.method {
+        Method::Ed25519 => zterminal_ipc::owner::read_owner_key(&path.ok_or("invalid_credential")?)
+            .map_err(|_| "invalid_credential")?,
+        Method::Password => password.ok_or("invalid_credential")?,
+    };
     if secret.is_empty() || secret.len() > MAX_SECRET {
         return Err("invalid_credential");
     }
@@ -160,6 +167,7 @@ pub async fn confirm_host(
     window: WebviewWindow,
     state: State<'_, Pending>,
     token: String,
+    field: Option<String>,
 ) -> Result<OwnerReply, &'static str> {
     let client = client(&window)?;
     let pending = state
@@ -170,8 +178,15 @@ pub async fn confirm_host(
         .filter(|pending| pending.token == token)
         .ok_or("confirmation_expired")?;
     let fingerprint = pending.host.fingerprint.clone();
+    let password = match (pending.host.profile.method, field) {
+        (Method::Password, Some(id)) => {
+            Some(crate::terminal::quick::password::managed(&window, id).await?)
+        }
+        (Method::Ed25519, None) => None,
+        _ => return Err("invalid_credential"),
+    };
     let secret = native_dialog(window, move |parent| {
-        prompt(parent, &pending.host, &pending.affected)
+        prompt(parent, &pending.host, &pending.affected, password)
     })
     .await?;
     let request = OwnerRequest::Confirm {
@@ -209,6 +224,7 @@ fn prompt(
     parent: &WebviewWindow,
     host: &SavedHost,
     affected: &[String],
+    password: Option<Secret>,
 ) -> Result<Secret, &'static str> {
     use crate::terminal::quick::native;
     let p = &host.profile;
@@ -222,16 +238,10 @@ fn prompt(
         host.fingerprint,
         rotation_notice(affected)
     );
-    let mut bytes = Secret::new(Vec::new());
-    match p.method {
+    let bytes = match p.method {
         Method::Password => {
-            let input = native::prompt(
-                "信任这台服务器吗？",
-                &details,
-                "信任并验证登录",
-                Some("SSH 登录密码"),
-            )?;
-            bytes.extend_from_slice(input.as_bytes());
+            native::prompt("信任这台服务器吗？", &details, "信任并验证登录", None)?;
+            password.ok_or("invalid_credential")?
         }
         Method::Ed25519 => {
             native::prompt("信任这台服务器吗？", &details, "信任并选择私钥", None)?;
@@ -240,10 +250,9 @@ fn prompt(
                 .set_title("选择未加密的 OpenSSH Ed25519 私钥")
                 .pick_file()
                 .ok_or("cancelled")?;
-            bytes =
-                zterminal_ipc::owner::read_owner_key(&path).map_err(|_| "invalid_credential")?;
+            zterminal_ipc::owner::read_owner_key(&path).map_err(|_| "invalid_credential")?
         }
-    }
+    };
     if bytes.is_empty() || bytes.len() > MAX_SECRET {
         return Err("invalid_credential");
     }

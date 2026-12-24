@@ -3,6 +3,7 @@
 
 import "./ui/connections.mjs";
 import "./ui/terminal.mjs";
+import "./ui/scripts.mjs";
 import "./ui/files.mjs";
 import "./ui/database.mjs";
 import "./ui/workspace.mjs";

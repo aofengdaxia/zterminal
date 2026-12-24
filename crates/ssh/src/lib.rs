@@ -216,7 +216,7 @@ impl Screen for &tokio::sync::mpsc::Sender<Event> {
 }
 
 pub struct Shell {
-    _connection: Connection,
+    connection: Arc<Connection>,
     channel: Channel<Msg>,
 }
 
@@ -235,6 +235,12 @@ async fn accepted(channel: &mut Channel<Msg>) -> bool {
 pub use zterminal_shell::diagnostic_bash;
 
 impl Shell {
+    /// The desktop may open an independent, non-PTY channel on this exact
+    /// authenticated transport. A saved handle must not keep a closed shell alive.
+    pub fn transport(&self) -> std::sync::Weak<Connection> {
+        Arc::downgrade(&self.connection)
+    }
+
     pub async fn open(
         connection: Connection,
         size: Size,
@@ -286,7 +292,7 @@ impl Shell {
             return Err("shell_rejected");
         }
         Ok(Shell {
-            _connection: connection,
+            connection: Arc::new(connection),
             channel,
         })
     }

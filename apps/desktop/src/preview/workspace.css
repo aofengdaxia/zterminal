@@ -6,7 +6,9 @@
 }
 .subpage > p,
 .dialog-body p,
-.dialog-body label {
+.dialog-body label,
+.server-settings label,
+.host-password {
   font-size: 13px;
   line-height: 1.75;
   color: var(--sub);
@@ -227,8 +229,8 @@ dialog::backdrop {
   margin: 15px 0;
   display: block;
 }
-.dialog-body input,
-.dialog-body select {
+:is(.dialog-body, .server-settings) input,
+:is(.dialog-body, .server-settings) select {
   display: block;
   width: 100%;
   padding: 10px 12px;
@@ -239,8 +241,8 @@ dialog::backdrop {
   margin-top: 6px;
   outline: none;
 }
-.dialog-body input:focus,
-.dialog-body select:focus {
+:is(.dialog-body, .server-settings) input:focus,
+:is(.dialog-body, .server-settings) select:focus {
   border-color: var(--ink);
 }
 .dialog-body h3 {

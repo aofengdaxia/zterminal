@@ -559,6 +559,9 @@ export function App() {
       case "settings":
         return (
           <Preferences
+            openShell={openShell}
+            openFiles={openFiles}
+            visible={panes.has(tab.id) && !dialog}
             size={fontSize}
             resize={resize}
             modelSettings={modelSettings}

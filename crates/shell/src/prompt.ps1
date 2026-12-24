@@ -43,6 +43,13 @@ if ((Test-Path Function:PSConsoleHostReadLine) -and (Test-Path Function:prompt))
         }
         $global:__ztLastError = $null
         $global:__ztLastNative = $null
+        # Local filesystem locations only. Native code consumes this marker.
+        $dir = ''
+        if ($PWD.Provider.Name -eq 'FileSystem' -and $PWD.Path -match '^[A-Za-z]:\\' -and
+            $PWD.Path -notmatch '[\p{Cc}\p{Cf}]' -and [Text.Encoding]::UTF8.GetByteCount($PWD.Path) -le 4096) {
+            $dir = $PWD.Path
+        }
+        [Console]::Write([string][char]27 + ']634;@TAG@;' + $dir + [char]7)
         $place = if ($PWD.Path -eq $HOME) { 'home' } else { 'other' }
         [Console]::Write($global:__ztMarker + 'D;' + $code + ';user;' + $place + [char]7)
         & $global:__ztPrompt

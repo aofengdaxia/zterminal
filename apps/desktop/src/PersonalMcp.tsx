@@ -1,5 +1,5 @@
 import { invoke } from "@tauri-apps/api/core";
-import { ChevronRight, CircleAlert, CircleCheck, History, Plug, RefreshCw, ShieldCheck, Unplug } from "lucide-react";
+import { ChevronRight, CircleAlert, CircleCheck, Copy, History, Plug, RefreshCw, ShieldCheck, Stethoscope, Unplug } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
 import { localShell } from "./owner";
 import { MacMcpNotice } from "./MacMcpNotice";
@@ -21,10 +21,12 @@ type Client = { id:string; name:string; state:keyof typeof labels };
 type Event = { id:string; action:string; alias:string; client:string; state:string; time:number };
 type Report = {
   installed:boolean; issue?:string|null; revision:string; enabled:string[]; clients:Client[]; legacy:boolean;
+  health?: { client:string; state:string; hosts:number; ready:boolean; message:string } | null;
   results:{ id:string; state:string }[]; events:Event[];
 };
 type Request =
   | { action:"scan" }
+  | { action:"verify"; client:string }
   | { action:"install"; revision:string; clients:string[] }
   | { action:"remove"; client:string; revision:string }
   | { action:"disable"; revision:string };
@@ -41,6 +43,24 @@ function selectedClients(report:Report, previous?:string[]) {
 
 function transact(request:Request) {
   return invoke<Report>("personal_mcp",{request});
+}
+
+// Let the user check what this IDE session can actually see. Never copy
+// the native report, host names, paths, or arguments supplied by the IDE.
+const statusQuestion = "请实际调用 zterminal_status，说明 MCP 是否已就绪、有几台可用主机。若找不到工具，尝试读取 zterminal://status。两者都不可见时请说明当前会话无法访问该 MCP。只核对本机状态，不登录服务器。";
+
+function StatusQuestion({client}:{client:string}) {
+  const [state, setState] = useState<"idle"|"copied"|"manual">("idle");
+  async function copy() {
+    try { await navigator.clipboard.writeText(statusQuestion); setState("copied"); }
+    catch { setState("manual"); }
+  }
+  return <>
+    <button className="mcp-refresh" aria-label={"复制给 "+client+" 的自检提问"} onClick={copy}>
+      {state==="copied" ? <><CircleCheck/>已复制，粘贴到 {client}</> : <><Copy/>复制自检提问</>}
+    </button>
+    {state==="manual" && <p className="personal-copy">请手动复制到 {client}　{statusQuestion}</p>}
+  </>;
 }
 
 export function PersonalMcp({advanced}:{advanced:()=>void}) {
@@ -74,7 +94,7 @@ export function PersonalMcp({advanced}:{advanced:()=>void}) {
     try {
       const next=await transact(request);
       if(turn!==seq.current)return;
-      const preserve=request.action==="scan" && report?.revision===next.revision && !!available.length;
+      const preserve=(request.action==="scan" || request.action==="verify") && report?.revision===next.revision && !!available.length;
       setReport(next);
       setDraft(selectedClients(next,preserve ? draft : undefined));
       if(request.action==="install"){
@@ -134,11 +154,25 @@ export function PersonalMcp({advanced}:{advanced:()=>void}) {
             <span className={active && report?.installed?"exec-live":selectable(c)?"exec-muted":"exec-warning"}>
               {selectable(c) && !report?.installed ? "等待 MCP 恢复" :
                 active?(report?.legacy?"旧版登记":"已启用"):c.state==="registered"?"已登记 · 停用":labels[c.state]}</span>
+            {report?.installed && c.state==="registered" && <button className="mcp-refresh" aria-label={"接入自检 "+c.name}
+              disabled={busy} onClick={()=>void send({action:"verify",client:c.id})}><Stethoscope/>自检</button>}
             {c.state==="registered" && report && <button className="mcp-remove" aria-label={"移除 "+c.name}
               disabled={busy} onClick={()=>void send({action:"remove",client:c.id,revision:report.revision})}><Unplug/>移除</button>}
           </div>;
         })}
       </div>
+      {pending==="verify" && <p role="status">正在启动内置 MCP，核对登记和主机列表…</p>}
+      {!busy && !error && report?.health && <div role="status" className="personal-health">
+        <div className="personal-health-title">
+          <strong className={report.health.ready?"exec-live":"exec-warning"}>{clientName(report.health.client)} ·
+            {report.health.ready?" MCP 已就绪 · "+report.health.hosts+" 台可用主机":" 需要处理"}</strong>
+          {report.health.ready && <StatusQuestion client={clientName(report.health.client)}/>}
+        </div>
+        <p>{report.health.state==="available"
+          ? "自检未登录服务器。可以在 IDE 中提问「用 zterminal 列出主机」，再指定主机验证 SSH。"
+          : report.health.message}</p>
+        <small>只验证本机登记和内置组件。若 IDE 仍看不到工具，请重载 MCP，确认使用相同的系统账号和配置。</small>
+      </div>}
       {available.length>1 && <label className="mcp-all"><input type="checkbox" ref={all} disabled={busy || !report?.installed}
         checked={selected.length===available.length} onChange={e=>select(e.target.checked?available.map(c=>c.id):[])}/>全选可用客户端</label>}
       {report?.legacy && <p className="exec-warning">当前仍按旧版权限运行。点击「升级登记」一次，即可自动使用所有已确认指纹的个人主机。</p>}
@@ -162,7 +196,7 @@ export function PersonalMcp({advanced}:{advanced:()=>void}) {
             {buttonText==="已登记"?<CircleCheck/>:<Plug/>}{buttonText}
           </button>
         </div>
-        {busy && pending!=="scan" && <p role="status">正在核对接入设置，请查看系统窗口…</p>}
+        {busy && pending!=="scan" && pending!=="verify" && <p role="status">正在核对接入设置，请查看系统窗口…</p>}
         {notice && <p role="status" className="exec-live">{notice}</p>}
         {!busy && report.installed && !report.legacy && registered.length>0 && !changed && <p>在 IDE 里试试「用 zterminal 列出主机，检查测试机的磁盘空间」。</p>}
       </div>}

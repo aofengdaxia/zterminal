@@ -27,6 +27,14 @@
 3. [MCP 适配器](../apps/mcp/src/personal.rs)识别 `ZTERMINAL_DESKTOP_CLIENT`，拒绝与其他任务通道混用。使用相邻桌面程序的固定内部入口，[单请求协议](../crates/protocol/src/desktop.rs)走重定向标准输入输出，禁止传入系统身份、凭据、服务器地址、主机指纹或程序路径。每次请求原生进程重新校验当前账号、IDE 中的登记条目与加密授权。工具列表仅用于发现，不能代替这些检查。
 4. [远端操作](../apps/desktop/src-tauri/src/terminal/quick/personal/remote.rs)复用个人主机目录与 SSH 指纹验证。未授权不得探测远程网络。发送凭据、执行命令、传输及发布前复查权限。命令不使用交互 PTY，不保留工作目录。限制执行时间和输出字节，遇到结果未知不重试。文件走主目录内的私有 `zt-out` 和 `zt-in`，复用独立校验、临时文件和不覆盖发布。退出 GUI 不停止 IDE 调用，撤销不能回滚已经发出的远程操作。
 5. 记录最近 100 次操作的元数据，先记结果未知，结束后再更新。命令内容、输出和文件正文不进入此记录。个人 MCP 无法查询受管任务、个人手册、交互终端历史、数据库或模型配置。
+6. [个人 MCP 状态](build39.md)可通过 `zterminal_status` 或只读资源 `zterminal://status` 读取。先完成协议初始化，再查询本机接入和可用范围。`ready` 表示本机登记与授权可用，`hosts_ready` 表示有可选主机，状态查询的 `target_checked` 始终为假。客户端自检使用同一相邻程序与真实登记，不读取远端。只在用户要求时执行 SSH 登录或巡检。遇到配置冲突、加密文件忙或读失败，保留诊断入口，禁止扩大权限。
+
+### 桌面终端的 AI 脚本
+
+1. [模型适配器](../apps/desktop/src-tauri/src/terminal/quick/model.rs)接收当前解释器类别，要求模型返回简短思路，选择 `command`、`script` 或仅文字。截断回复不生成操作。[展示层](../apps/desktop/src/inlineReply.ts)分别校验单行与多行，二者不能并存。只在[原窗格的脚本编辑区](../apps/desktop/src/ScriptPreview.tsx)确认执行，脚本不走 PTY 粘贴、按键、历史回填或手册回放。
+2. [桌面脚本入口](../apps/desktop/src-tauri/src/terminal/script.rs)只允许打包主窗口。预检返回会话的下一次执行编号、固定解释器、远程标志和目录索引。提交时复核同一活动会话、主机登记版本、模型版本和目录索引，单次占用运行槽。停止绑定同一会话及编号。私有目录标记只提示路径，不能授予文件或命令权限。
+3. [执行器](../apps/desktop/src-tauri/src/terminal/script/runner.rs)在本机启动独立 Bash 或 Windows PowerShell，个人 SSH 使用已认证连接的独立通道。标准连接只保存弱引用，兼容连接由原通道所属线程串行调度。没有可用传输时拒绝执行。受管终端、普通 IPC 和远端代理不能调用该入口。
+4. 固定启动命令从标准输入读取完整的目录和脚本，先检查语法，正文不放入进程参数或临时文件。按到达顺序保留输出末尾 64 KiB，最长等待 180 秒。取消只请求停止，未知结果禁止自动重放。原样执行可关联本次问题和筛选后的结果解读一次，修改、内容敏感或输出截断时跳过自动发送。
 
 ### 受管任务的身份和操作边界
 
@@ -185,7 +193,7 @@ CLI 的 `--json` 输出和 MCP 的 `structuredContent` 返回内层对象。后�
 | --- | --- |
 | 列表和编辑 | Tauri 只接受本地打包的主窗口。`manage_hosts` 接受列表、目录、任务、审计及检查主机、测试、删除请求。列表只含 ID、配置版本、配置和公钥指纹，禁止 WebView 构造 `confirm` |
 | 核对 | `inspect` 验证配置，建立不带用户凭据的 SSH 连接，记录 SHA-256 指纹并断开。服务临时绑定目标和随机令牌。原生桥保留同一份目标，前端只回传一次性令牌。已知地址与端口的身份变更时，服务拒绝签发令牌 |
-| 登录 | `confirm_host` 只接收令牌。原生 GTK 窗口显示具体目标及指纹，接收密码或选择私钥。服务一次性消费五分钟内的确认，重新握手并比对指纹，匹配才提交用户认证，成功即断开并原子替换加密快照 |
+| 登录 | `confirm_host` 接收一次性令牌。密码登录还须提供受管主机原生密码框的临时标识。原生窗口显示具体目标和指纹，私钥登录时选择文件。服务一次性消费五分钟内的确认，重新握手并比对指纹，匹配才提交用户认证，成功即断开并原子替换加密快照 |
 | 验证与删除 | `test` 和 `delete` 只接受已有 ID。验证时禁止替换地址、指纹或账号。删除同步移除密文记录。编辑或删除后撤销该主机的全部授权。WebView 无凭据导出或任意签名接口 |
 | 查看授权 | [桌面原生桥](../apps/desktop/src-tauri/src/owner/access.rs)通过 `read_access` 返回指定主机的有效授权和候选助手账号。账号名仅供核对，服务以实际对端 UID 为准 |
 | 审核文件 | `review_local_file` 不接收前端路径。系统窗口选择普通文件，在工作线程分块计算 SHA-256。原生端保留最近一次选择的长度和摘要，上传授权必须与它们匹配。客户端与 CLI 复用相同的文件检查 |
@@ -211,7 +219,10 @@ CLI 的 `--json` 输出和 MCP 的 `structuredContent` 返回内层对象。后�
 
 #### 三端个人主机、SSH 与 SFTP
 
-「＋ → 远程主机」和「＋ → 文件传送」使用同一个 [OwnerHosts](../apps/desktop/src/OwnerHosts.tsx)。[原生桥](../apps/desktop/src-tauri/src/terminal/quick/bridge.rs)只接受打包主窗口。保存时接收公开配置，连接时只接收主机标识和配置版本。所有系统密码框和文件选择器通过[原生层](../apps/desktop/src-tauri/src/terminal/quick/native.rs)分别在 AppKit、GTK、Windows 上展示。用户证书须为 OpenSSH 用户类型，公钥与配套私钥必须匹配。
+「设置 → 服务器」「＋ → 远程主机」和「＋ → 文件传送」共用 [OwnerHosts](../apps/desktop/src/OwnerHosts.tsx)。[原生桥](../apps/desktop/src-tauri/src/terminal/quick/bridge.rs)只接受打包主窗口。保存时接收公开配置与可选的密码框标识，连接时只接收主机标识和配置版本。私钥、证书仍由[系统选择器](../apps/desktop/src-tauri/src/terminal/quick/native.rs)读取。用户证书须为 OpenSSH 用户类型，公钥与配套私钥必须匹配。
+
+- **内嵌密码框**由[原生控件](../apps/desktop/src-tauri/src/terminal/quick/password.rs)负责。`host_password` 只创建、定位、显隐和关闭控件，不提供读取接口。页面只持有临时标识。预填个人主机时校验配置版本，保存时再次校验主机、版本、地址、端口、账号及登录方式。个人和受管输入框不可互用。关闭表单或重新加载页面时销毁控件。
+- **最近连接**在[原生侧](../apps/desktop/src-tauri/src/recent.rs)独立维护。`recent-hosts/order.v1` 只记录最多 256 个主机标识的 SHA-256 摘要。主机版本与指纹不受排序影响。重新列出桌面主机时进行稳定排序，记录不可读时保留原顺序。助手列表不使用桌面排序。
 
 - **本地凭据**由[加密主机目录](../apps/desktop/src-tauri/src/terminal/quick/store.rs)托管。自 Build 8 起，macOS 桌面无需系统钥匙串和应用解锁密码。应用数据目录下的 `credentials/hosts.v1`、`credentials/model.v1` 与 `credentials/assistant.v1` 采用 AES-256-GCM，每次使用新的随机 nonce，三个文件的认证附加数据不同。私钥以解锁后的 OpenSSH 格式随目录加密存储，不保存私钥口令。仅名称变更可保留原登录信息。每次编辑都会更新版本。
 - **文件保护**由[本地存储](../apps/desktop/src-tauri/src/vault.rs)负责。仅在三个加密文件和主密钥均不存在时生成 32 字节随机密钥，独占发布到 `master.key`。目录权限为 0700，普通文件权限为 0600。核对所有者、权限和链接数，固定目录描述符，拒绝通过符号链接访问。持有文件锁时检查、写入并原子替换。缺少密钥、密钥错误或认证失败时保留原数据。旧版 `ssh/` 目录仅用于判断是否提示重新录入。
@@ -234,8 +245,9 @@ CLI 的 `--json` 输出和 MCP 的 `structuredContent` 返回内层对象。后�
 - [远程命令](../apps/desktop/src/echoPrompt.ts)只检查普通缓冲区的可见回显，不安装远端高亮插件。[显示分词](../apps/desktop/src/preview/shellSyntax.ts)识别命令、选项、嵌套子命令、变量、路径、单位、地址与端口。[输出着色](../apps/desktop/src/outputColors.ts)按最近完成的行匹配状态、错误和容量，每批最多 16 行，每行最多 12 个片段，跳过隐藏、反色和已有颜色的单元。装饰有数量上限，调整尺寸或切换缓冲区时清除。
 - [提问入口](../apps/desktop/src/LiveTerminal.tsx)在普通缓冲区的常见空提示符识别首个汉字或问号，显示[光标处的本地草稿](../apps/desktop/src/LiveAssistant.tsx)。识别问题时跳过前导空白。待回显的字符只有提示符后的普通空格时仍可开始提问，有其他输入在途则继续交给 Shell。插入建议前必须没有待回显输入，并逐格确认提示符和光标间只有实际回显的普通空格。输入法组合期间的回车不触发提问或执行。用户可追问、修改问题、查看或清空当前标签最近六轮。手动提问附带可识别的环境类别，关闭后忽略迟到响应。
 - [原生模型桥](../apps/desktop/src-tauri/src/terminal/quick/model.rs)仅向打包主窗口开放。AppKit 安全输入 API Key，短期标识绑定提供商、接口格式与基础地址。设置保存到独立的 `credentials/model.v1`，沿用既有认证附加数据。旧文件缺少诊断字段时默认关闭。自动请求由原生端复核开关和配置版本。换模型不能传递旧问答。
-- Rust 调用 Chat Completions、Responses 或 Anthropic Messages。仅回环地址可用 HTTP，禁用自动重定向和重试。模型列表和生成分别限时 15 秒与 75 秒，响应最大 2 MiB。回复使用 `text` 与可空的 `command` 表达澄清、解释或一条建议。可选的 `followUp` 只请求在用户执行后继续分析。
-- [回复解析](../apps/desktop/src/inlineReply.ts)只渲染文本。控制字符、多段代码、命令替换及常见串联写法均不作为可采纳的建议。按 Tab 后将单行建议括号粘贴回原 Shell。按回车或点击「执行」时必须有可完整显示的命令，重新验证焦点、会话、空提示符、括号粘贴、视口和待回显输入，在同一帧中附加一次回车。提问后终端输出或尺寸变化会撤销执行资格。模型本身无执行工具，任何输出都不能授予执行权。
+- Rust 调用 Chat Completions、Responses 或 Anthropic Messages。仅回环地址可用 HTTP，禁用自动重定向和重试。模型列表限时 15 秒，终端提问限时 180 秒，连接测试、解读与编辑限时 75 秒。建立连接最多等待 10 秒，响应最大 2 MiB。连接测试仅发送独立的简短问答。
+- [回复解析](../apps/desktop/src/inlineReply.ts)用 `text` 表达做法、澄清或解释。`command` 和 `script` 只能给出一个。`followUp` 仅用于执行单行建议后继续分析。多行脚本走[单独的核对和执行流程](#桌面终端的-ai-脚本)，不会作为按键写入交互终端。
+- 单行建议不接受控制字符、命令替换和常见串联写法。按 Tab 将单行建议括号粘贴回原 Shell。按回车或点击「执行」时必须有可完整显示的命令，重新验证焦点、会话、空提示符、括号粘贴、视口和待回显输入，在同一帧中附加一次回车。提问后终端输出或尺寸变化会撤销执行资格。模型本身无执行工具，任何输出都不能授予执行权。
 
 #### 三端命令解释与结果注释
 
@@ -258,11 +270,17 @@ CLI 的 `--json` 输出和 MCP 的 `structuredContent` 返回内层对象。后�
 
 #### macOS zsh 高亮
 
+首次显示提示符时，zsh 用 `/usr/bin/uname -m` 采样当前会话运行架构。仅当结果为 `x86_64` 且 `/usr/sbin/sysctl -n sysctl.proc_translated` 成功返回 `1` 时，OSC 633 的 E 标记才使用 `x86_64_rosetta`。前端按白名单将其映射为 Rosetta 2。架构不可用时省略。底栏和 AI 使用同一份会话数据，不把 Shell 架构推断为芯片型号或 Python 的运行架构。
+
 桌面进程为每个会话创建权限为 `0700` 的临时目录，通过 `ZDOTDIR` 加载内置的[启动脚本](../apps/desktop/src-tauri/src/terminal/highlight.zsh)。脚本先恢复原配置目录，读取用户的 `.zshenv`，后续登录文件由 zsh 正常加载。临时目录随会话释放。创建失败则照常启动 zsh。
 
 首次显示提示符时注册 ZLE 重绘钩子，避开已识别的高亮插件。钩子用 zsh 词法分割当前编辑行，只更新自身标记的 `region_highlight` 范围，不执行输入、不采集应用历史。单次最多处理 8192 个字符、192 个词或插值片段。颜色随 PTY 回显交给 xterm.js。
 
 #### 终端搜索、历史和引用
+
+- [追问上下文](../apps/desktop/src/resultMemory.ts)独立于最近六轮问答。仅在未改动的 AI 建议触发自动解读时暂存其已筛选的请求字段，解读返回后可补充脱敏短文。不保存原始回显、脚本编辑内容或 IP 还原表。最早的一份到期时清理，重新提问不延长有效期。记录绑定当前窗格，断开、重连、模型变更和清空对话时丢弃。
+- 用户主动提问才会提交当前窗格显示的结果，单次引用和自动诊断不会附带这些片段。[原生入口](../apps/desktop/src-tauri/src/terminal/quick/model/observations.rs)检查配置版本、时效、大小和敏感内容，最多接收 3 份 15 分钟内的结果。序列化到用户消息中的独立 JSON 数据行，最后写入本次问题。解读、输出和退出码均不授予执行权限。
+- 追问时，能按原问题关联到执行结果的历史建议只保留文字做法，避免模型照抄旧代码。本地「最近问答」仍可查看原始建议。提示词要求先用测量值回答当前问题，证据不足时再补查。兼容接口若只漏掉 JSON 的 Markdown 结束标记，仅允许显示完整且只含 `text` 的对象，绝不恢复可执行字段。
 
 - [窗格搜索](../apps/desktop/src/TerminalFind.tsx)只搜索当前 xterm 的滚动缓冲区。打开和关闭时安装、释放匹配标记，不建立跨标签索引。
 - 记录默认关闭。本地 zsh、Bash、支持 PSReadLine 的 PowerShell 和可选的 SSH Bash 集成在会话内请求原生确认。普通 SSH 可另开 Bash 标签。只取本次提交、边界完整、能确认执行的单行可见命令。应用历史与自动诊断独立开关，历史内容不进入模型请求。

@@ -18,6 +18,7 @@ use zterminal_protocol::desktop::{
 
 #[derive(Clone)]
 pub(super) struct Adapter(String);
+pub(super) const HELPER_ERROR: &str = "desktop_unavailable: MCP started but its native helper did not respond. Check Settings > MCP in the installed zterminal app, then reload the IDE.";
 const INVALID: io::ErrorKind = io::ErrorKind::InvalidInput;
 
 fn configuration(client: OsString, present: impl Fn(&str) -> bool) -> io::Result<Adapter> {
@@ -112,6 +113,11 @@ impl Adapter {
     }
 
     async fn request(&self, operation: Operation) -> io::Result<Value> {
+        let limit = if matches!(operation, Operation::Status {}) {
+            4
+        } else {
+            180
+        };
         let encoded = serde_json::to_vec(&Request {
             client: self.0.clone(),
             version: VERSION,
@@ -144,7 +150,7 @@ impl Adapter {
             }
             Ok(response)
         };
-        tokio::time::timeout(Duration::from_secs(180), io)
+        tokio::time::timeout(Duration::from_secs(limit), io)
             .await
             .map_err(|_| io::ErrorKind::TimedOut)?
     }
@@ -159,6 +165,12 @@ impl Adapter {
 
     pub(super) async fn call(&self, operation: Operation) -> CallToolResult {
         let error = |code: &str| CallToolResult::error(vec![ContentBlock::text(code.to_owned())]);
+        if matches!(operation, Operation::Status {}) {
+            return match self.status().await {
+                Ok(data) => CallToolResult::structured(data),
+                Err(_) => error(HELPER_ERROR),
+            };
+        }
         let Ok(mut message) = self.request(operation).await else {
             return error(
                 "desktop_unavailable_or_outcome_unknown: do not repeat changes automatically",

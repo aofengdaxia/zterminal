@@ -1,0 +1,73 @@
+.live-ai .ai-response[data-script=true] {
+  max-height: min(566px, var(--ai-space));
+  padding-right: 5px;
+  overflow-x: hidden;
+}
+.script-preview {
+  font: 12px/1.55 Inter, "PingFang SC", sans-serif;
+  margin: 5px 0 2px;
+  --terminal-size: 13px;
+  min-width: 0;
+}
+.script-preview .ai-comment { font-size: var(--terminal-size); }
+.script-head, .script-actions, .script-scope {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 5px 10px;
+  align-items: center;
+  margin: 4px 0;
+}
+.live-ai .script-toggle {
+  color: #d1c5ff;
+  padding: 3px 4px;
+  flex-wrap: wrap;
+  max-width: 100%;
+}
+.script-toggle span, .script-scope { color: #939bb5; }
+.script-preview kbd {
+  font: 11px/1.4 var(--mono);
+  padding: 0 4px;
+  border: 1px solid currentColor;
+  border-radius: 4px;
+}
+.script-scope { margin: 3px 5px 6px; }
+.script-scope strong { color: #d2d7e5; font-weight: 550; }
+.script-code, .script-readonly, .script-output {
+  background: #0f121b;
+  border: 1px solid #303447;
+  border-radius: 6px;
+  overflow: hidden;
+}
+.script-preview .script-code .cm-editor {
+  height: auto;
+  max-height: min(270px, max(88px, calc(var(--ai-space) - 175px)));
+  background: transparent;
+}
+.script-code:focus-within { border-color: #6e609f; }
+.script-code .cm-editor .cm-content { padding: 5px 0; }
+.script-code .cm-editor .cm-line { padding: 0 8px; }
+.script-code .cm-editor .cm-scroller { line-height: 1.6; overscroll-behavior: contain; }
+.script-code .cm-editor .cm-gutters { background: transparent; }
+.script-actions { margin-top: 8px; }
+.live-ai .script-run {
+  background: #173630;
+  color: #7ae3c4;
+  padding: 4px 8px;
+}
+.live-ai .script-run:hover { background: #214940; }
+.live-ai .script-stop, .script-status[data-ok=false] { color: #f89b9b; }
+.live-ai .script-preview button:disabled { opacity: .55; cursor: default; }
+.script-readonly, .script-output {
+  color: #d7dbeb;
+  padding: 6px 10px;
+  margin: 6px 0;
+  white-space: pre-wrap;
+  font: 13px/1.65 var(--mono);
+  overflow: auto;
+  overscroll-behavior: contain;
+  max-height: min(220px, max(80px, var(--ai-space) * .45));
+}
+.script-preview > small { display: block; margin: 4px; }
+.script-status[data-ok=true] { color: #80d6bb; }
+.script-preview [role=alert] { margin: 5px; }
+.script-preview .ai-thinking { margin: 4px 0; }

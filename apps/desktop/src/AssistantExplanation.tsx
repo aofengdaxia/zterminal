@@ -2,6 +2,7 @@ import { assistantModifier } from "./newTabShortcut";
 import { useEffect, useEffectEvent, useLayoutEffect, useRef, useState } from "react";
 import { BookOpenText, LoaderCircle, X } from "lucide-react";
 import { modelError, modelRequest, type Conclusion } from "./liveModel";
+import type { Capture } from "./resultMemory";
 import type { Terminal } from "@xterm/xterm";
 import { emptyPrompt } from "./echoPrompt";
 import { privateText, questionForExplanation, type Origin, type OutputExcerpt, type trackOutput } from "./explainOutput";
@@ -38,7 +39,8 @@ type Locate = ReturnType<typeof trackOutput>["actionPosition"];
 
 // The hint, progress indicator and answer use the same comment and anchor.
 // Keep all three outside xterm, including when a full line needs extra room.
-export function OutputNote({ term, locate, scope, output, close, settings, explain, remember, quote, resume, locateFiles }: {
+export function OutputNote({ term, locate, scope, output, close, settings, explain, remember, quote, resume, locateFiles, capture }: {
+  capture?: Capture;
   quote?: Conclusion; resume: () => void; locateFiles?: () => void;
   term: Terminal; locate: Locate; scope: () => string; output?: OutputExcerpt; close: () => void;
   settings: () => void; explain: () => void; remember: (value: Conclusion) => void;
@@ -136,7 +138,7 @@ export function OutputNote({ term, locate, scope, output, close, settings, expla
       {output.text && (output.sample === "tail" || output.sample === "selection") &&
         <small className="ai-sample">{output.note}</small>}
       {output.localAnswer ? <OutputAnswer text={output.localAnswer} /> : output.text
-        ? <AssistantExplanation remember={remember} target="output" text={output.text} sample={output.sample} exitCode={output.exitCode} origin={output.origin} manualCommand={output.command} restore={output.restore} settings={settings} />
+        ? <AssistantExplanation remember={remember} capture={capture} target="output" text={output.text} sample={output.sample} exitCode={output.exitCode} origin={output.origin} manualCommand={output.command} restore={output.restore} settings={settings} />
         : <div className="ai-detail" role="status">{output.note}</div>}
       {quote && <div className="ai-continue">
         <button title={"只发送原问题、退出码和这条脱敏结论，下一条命令仍需确认\n" + quote.text}
@@ -163,12 +165,14 @@ function OutputAnswer({ text }: { text: string }) {
 }
 
 type Props = {
+  capture?: Capture;
   remember?: (value: Conclusion) => void;
   target: "command" | "output";
   text: string;
   revision?: string;
   exitCode?: number;
   manualCommand?: string;
+  scriptQuestion?: string;
   sample?: OutputExcerpt["sample"];
   origin?: Origin;
   restore?: (answer: string) => string;
@@ -177,10 +181,14 @@ type Props = {
 
 // Explanation text never passes through the executable suggestion parser,
 // enters recent turns, or replaces the current command.
-export function AssistantExplanation({ target, text, revision, origin, manualCommand, sample, exitCode, restore, settings, remember }: Props) {
-  const question = origin?.question;
+export function AssistantExplanation({ target, text, revision, origin, manualCommand, scriptQuestion, sample, exitCode, restore, settings, remember, capture }: Props) {
+  const question = origin?.question ?? scriptQuestion;
   const command = target === "output" ? origin?.command ?? manualCommand : undefined;
   const version = origin?.revision ?? revision;
+  const startResult = useEffectEvent(() => {
+    if (target !== "output" || !question || !version || !sample || sample === "selection" || origin?.diagnostic) return;
+    return capture?.({ revision: version, at: Date.now(), question, command, output: text, sample, exit_code: exitCode });
+  });
   const offer = useEffectEvent((answer: string, revision?: string) => {
     if (target !== "output" || !revision || !remember || privateText(answer)) return;
     // Quote only the short, masked conclusion, never restored IPs or raw output.
@@ -202,6 +210,7 @@ export function AssistantExplanation({ target, text, revision, origin, manualCom
     queueMicrotask(async () => {
       if (!live) return;
       let bound = retry?.revision ?? version;
+      const finish = startResult();
       try {
         // Manual results have no prior conversation. Bind the user's Tab
         // action to the saved model without authorizing automatic summaries.
@@ -219,9 +228,12 @@ export function AssistantExplanation({ target, text, revision, origin, manualCom
         });
         if (!live) return;
         if (reply.kind !== "explanation" || !reply.text.trim()) throw "model_response";
+        if (reply.revision && reply.revision !== bound && finish) throw "model_changed";
+        finish?.(reply.text.trim());
         display(reply.text.trim());
         offer(reply.text.trim(), reply.revision ?? bound);
       } catch (reason) {
+        if (reason === "model_changed" || reason === "explanation_blocked") finish?.();
         if (!live) return;
         // Retry only a manual selection, never an automatically read result.
         // Pin the original model revision and the already filtered excerpt.

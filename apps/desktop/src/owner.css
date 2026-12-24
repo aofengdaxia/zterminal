@@ -230,4 +230,42 @@ dialog:has(.host-form) { scroll-padding-bottom: 54px; }
 .owner-panel .host-source button { flex: 1; }
 .owner-panel .host-source-note { color: var(--muted); margin: 8px 0 12px; }
 
+.server-settings { margin-top: 20px; container-type: inline-size; }
+.server-settings .server-heading { display: flex; align-items: center; justify-content: space-between; gap: 8px; margin-bottom: 14px; }
+.server-settings .server-heading small { color: var(--mute); font-size: 12px; }
+.server-settings .host-picker { max-height: none; }
+.server-settings .host-footer { background: var(--page); padding-block: 10px; }
+.server-settings .host-form { max-width: 580px; }
+.server-settings .host-form label { display: block; min-width: 0; }
+.host-password-box {
+  margin-top: 6px;
+  height: 38px;
+  display: flex;
+  align-items: stretch;
+  padding: 2px 4px;
+  background: #12141b;
+  border: 1px solid #363b4d;
+  border-radius: 7px;
+}
+.host-password-box:focus-within { border-color: var(--ink); }
+.host-password-box .icon-btn { flex: none; align-self: center; height: 100%; color: var(--sub); }
+.host-password-box .icon-btn[aria-pressed="true"] { color: var(--accent); }
+.host-password-slot { flex: 1; min-width: 0; display: flex; align-items: center; padding-inline: 6px; outline: 0; color: var(--mute); cursor: text; }
+@media (max-height: 570px) {
+  .host-password-box { height: 32px; margin-top: 2px; }
+}
+@container (max-width: 510px) {
+  .server-settings .host-method, .server-settings .saved-summary > svg { display: none; }
+  .server-settings .owner-head { flex-wrap: wrap; }
+  .server-settings .host-search { flex-basis: 100%; }
+}
+@container (max-width: 405px) {
+  .server-settings .saved-row { flex-wrap: wrap; }
+  .server-settings .saved-summary { flex-basis: 100%; }
+  .server-settings .saved-row .secondary { margin-left: auto; }
+  .server-settings .owner-panel .host-form fieldset { grid-template-columns: minmax(0, 1fr); }
+  .server-settings .host-form fieldset label { grid-column: 1; }
+  .server-settings .host-buttons { flex-wrap: wrap; }
+}
+
 .grant-editor .grant-args { width:100%; display:block; margin-top:5px; resize:vertical; border:1px solid var(--stroke); border-radius:6px; padding:8px; color:var(--text); background:var(--page); font:13px/1.5 var(--mono); }

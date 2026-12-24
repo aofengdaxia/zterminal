@@ -6,7 +6,7 @@ import { describeCommand, parseExitCode, summarize, platform } from "../src/term
 import { statusSpans } from "../src/outputColors.ts";
 import { shellTokens } from "../src/preview/shellSyntax.ts";
 
-import { excerpt, privateText, trackOutput, questionForExplanation, suggestionOrigin } from "../src/explainOutput.ts";
+import { scriptExcerpt, excerpt, privateText, trackOutput, questionForExplanation, suggestionOrigin } from "../src/explainOutput.ts";
 import { candidate } from "../src/bashPrompt.ts";
 import { shellForAgent } from "../src/owner.ts";
 
@@ -86,6 +86,15 @@ test("one editable suggestion or just an explanation, including compatible singl
   assert.ok(singleLine("ls -al 2>&1 | head -n 5"));
 });
 
+test("a missing closing fence can display only a complete plain answer, never a suggestion", () => {
+  const prefix = "```json\n";
+  assert.deepEqual(inlineReply(prefix + '{"text":"120 GiB"}'), {text:"120 GiB"});
+  for (const body of ['{"text":"120 GiB"', '{"text":"查磁盘","command":"df"}',
+    '{"text":"汇总","script":"df -h\\nuname"}','{"command":"pwd"}','{"text":"说明"}\npwd']) {
+    assert.deepEqual(inlineReply(prefix+body),inlineReply("{"));
+  }
+});
+
 test("ambiguous, multiline, hidden or chained model output has no fill action", () => {
   for (const command of ["df -h\npwd", "df\x00", "ls\r", "echo a\u202e", "pwd\u2028id", "ls\x1b[201~",
     "ls ; pwd", "ls && pwd", "ls || pwd", "ls &", "ls | ", "echo 'missing", "echo \\", "x".repeat(1025)]) {
@@ -96,6 +105,55 @@ test("ambiguous, multiline, hidden or chained model output has no fill action", 
     '[{"command":"df"},{"command":"ls"}]', "\x60\x60\x60sh\nls\npwd\n\x60\x60\x60",
     "\x60\x60\x60sh\nls\n\x60\x60\x60\n\x60\x60\x60sh\npwd\n\x60\x60\x60"])
     assert.deepEqual(inlineReply(bad), inlineReply("{"));
+});
+
+test("only an explicit bounded script with a plan opens a separate review", () => {
+  const text = "逐个统计。";
+  const script = "set -euo pipefail\nfor f in a b; do\n\techo \"$f\"\ndone\n";
+  assert.deepEqual(inlineReply(JSON.stringify({text, script:script.replaceAll("\n","\r\n"), command:null})), {text, script});
+  assert.deepEqual(inlineReply(JSON.stringify({text, script:null, command:"pwd"})), {text, command:"pwd"});
+  const denied = inlineReply("{");
+  for (const item of [
+    {text, command:"ls", script}, {text, command:script}, {text, script, followUp:true},
+    {text:"", script}, {text, script, shell:"zsh"}, {text, script:[script]}, {text, script, cwd:"/"},
+    ...["", " \t\n", "a\0b", "a\rb", "a\u202eb", "a\u2029b", "a\u200bb", "a\x1bb", "三".repeat(8193)].map(script=>({text,script})),
+  ]) assert.deepEqual(inlineReply(JSON.stringify(item)), denied);
+  assert.deepEqual(inlineReply(JSON.stringify({text,script}).slice(0,-1)),denied);
+  assert.deepEqual(inlineReply("```sh\n"+script+"```"),denied);
+});
+
+test("compatible providers need a plan and one complete multiline block for the current interpreter", () => {
+  const text = "只读检查两个目录。";
+  const script = 'for p in /etc /var; do\n  ls -ld "$p"\ndone\n';
+  const reply = text + "\n\n```bash\n" + script + "```";
+  assert.deepEqual(inlineReply(reply.replaceAll("\n", "\r\n"), "bash"), { text, script });
+  const win = "foreach ($i in 1..3) {\n  Write-Output $i\n}\n";
+  assert.deepEqual(inlineReply(text + "\n```PowerShell\n"+win+"```", "powershell"), {text, script:win});
+  const denied = inlineReply("{");
+  for (const bad of [reply.slice(0,-1), reply+"\nthen reboot", reply+reply,
+    reply.replace(text,""), reply.replace("bash","python"), reply.replace("bash","pwsh"),
+    reply.replace("ls","\x1bls"), reply.replace(text, "hidden\u202e")]) {
+    assert.deepEqual(inlineReply(bad, "bash"), denied);
+  }
+  assert.deepEqual(inlineReply(reply, "powershell"), denied);
+  assert.deepEqual(inlineReply(reply), denied);
+});
+
+test("script summaries check both source and full output before sending a small tail", () => {
+  const src = "set -euo pipefail\nfor i in 1 2; do echo \"$i\"; done";
+  const long = Array.from({length:160}, (_,i)=>"value "+i).join("\n");
+  const result=scriptExcerpt(src, long, false);
+  assert.equal(result.sample, "tail");
+  assert.equal(result.text.split("\n").length,80);
+  assert.ok(result.text.endsWith("value 159"));
+  assert.equal(scriptExcerpt(src, "", false).sample, "silent");
+  for (const [body,out,truncated] of [
+    [src, "password=fixture-value\n" + long, false], [src, "\x1b[8mhidden", false],
+    [src, long, true], [src, "文".repeat(3000), false],
+    ["set\necho ok", "result", false],["cat .env\npwd","result",false],
+    ["curl -H 'Authorization: Bearer x' example.test","ok",false]
+  ]) assert.equal(scriptExcerpt(body,out,truncated).text, undefined);
+  assert.doesNotMatch(scriptExcerpt(src,"/home/tester/dir 10.0.0.1",false).text,/tester|10\.0\.0\.1/);
 });
 
 test("diagnostics use only coarse environment fields, known tools, option categories and numeric facts", () => {

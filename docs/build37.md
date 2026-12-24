@@ -24,7 +24,7 @@ zterminal 桌面版内置 MCP。Codex、Claude Code 等 IDE 按需启动无窗�
 
 | 工具 | 行为 |
 | --- | --- |
-| `zterminal_status` | 查看登记状态和可用主机数。`ready` 只说明列表中有主机，实际登录用 `zterminal_connect` 验证 |
+| `zterminal_status` | 查看登记状态和可用主机数。Build 37 的 `ready` 表示有主机。[Build 39](build39.md) 起 `ready` 表示个人接入正常，`hosts_ready` 表示有可用主机，实际登录用 `zterminal_connect` 验证 |
 | `zterminal_list_hosts` | 获取当前别名、临时使用的主机标识和操作范围。若名称默认为地址，助手看到的是代号，建议给常用主机取名 |
 | `zterminal_connect` | 校验指纹、登录后断开 |
 | `zterminal_check` | 固定检查 Linux 系统、根分区、内存或运行时间，依赖远端的 uname、df、free、uptime |

@@ -9,6 +9,7 @@ pub(super) struct Directories {
     pending: Vec<u8>,
     entries: VecDeque<String>,
     index: u64,
+    current: Option<u64>,
 }
 
 impl Directories {
@@ -18,6 +19,7 @@ impl Directories {
             pending: Vec::new(),
             entries: VecDeque::new(),
             index: 0,
+            current: None,
         }
     }
 
@@ -25,7 +27,10 @@ impl Directories {
         let Ok(dir) = std::str::from_utf8(bytes) else {
             return 0;
         };
-        if !dir.starts_with('/') || dir.len() > LIMIT || dir.chars().any(char::is_control) {
+        let absolute = dir.starts_with('/')
+            || cfg!(windows)
+                && matches!(dir.as_bytes(), [b'a'..=b'z' | b'A'..=b'Z', b':', b'\\', ..]);
+        if !absolute || dir.len() > LIMIT || dir.chars().any(char::is_control) {
             return 0;
         }
         if self.entries.back().is_none_or(|last| last != dir) {
@@ -36,6 +41,10 @@ impl Directories {
             self.index += 1;
         }
         self.index
+    }
+
+    pub(super) fn latest(&self) -> Option<(u64, &str)> {
+        Some((self.current?, self.entries.back()?))
     }
 
     pub(super) fn resolve(&self, index: u64, name: &str) -> Option<PathBuf> {
@@ -71,6 +80,7 @@ impl Directories {
                 let n = end.unwrap_or(data.len());
                 let valid = data.get(n) == Some(&7);
                 let key = if valid { self.remember(&data[..n]) } else { 0 };
+                self.current = (key != 0).then_some(key);
                 bytes.extend_from_slice(&self.prefix);
                 bytes.extend_from_slice(key.to_string().as_bytes());
                 bytes.push(7);
@@ -107,6 +117,7 @@ mod tests {
                 b"\x1b[1m\x1b]634;tag;1\x07ls\r\nx.md\r\n\x1b]634;tag;2\x07$ "
             );
             assert_eq!(dirs.resolve(1, "x.md"), Some("/srv/旧 目录/x.md".into()));
+            assert_eq!(dirs.latest(), Some((2, "/new")));
             assert_eq!(dirs.resolve(2, "sub/x.md"), Some("/new/sub/x.md".into()));
             for path in ["", "/x.md", "../x.md", "x/../x.md", "./x.md", "x//x.md"] {
                 assert!(dirs.resolve(1, path).is_none());
@@ -127,6 +138,7 @@ mod tests {
         assert!(dirs.resolve(1, "a.md").is_none());
         let mut invalid = b"\x1b]634;abc;\x07\x1b]634;abc;/\xff\x07".to_vec();
         dirs.filter(&mut invalid);
+        assert_eq!(dirs.latest(), None);
         assert_eq!(invalid, b"\x1b]634;abc;0\x07\x1b]634;abc;0\x07");
     }
 }

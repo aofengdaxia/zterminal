@@ -7,14 +7,36 @@ pub fn tag(bytes: [u8; 16]) -> String {
 }
 
 pub fn bash(bytes: [u8; 16]) -> String {
+    launch_bash(bytes, false)
+}
+
+/// Only for the local desktop, where OSC 634 is consumed before the
+/// renderer. Leave the existing managed history channel unchanged.
+pub fn desktop_bash(bytes: [u8; 16]) -> String {
+    launch_bash(bytes, true)
+}
+
+fn launch_bash(bytes: [u8; 16], desktop: bool) -> String {
+    let directory = if desktop {
+        include_str!("directory.bash")
+    } else {
+        ""
+    };
     // Keep the Bash history protocol (633) separate from diagnostic
     // metadata (635), so no real directory enters the diagnostic parser.
-    let rc = include_str!("bash.sh")
+    let mut rc = include_str!("bash.sh")
+        .replace("@DIRECTORY@", directory)
         .replace(
             "@ENVIRONMENT@",
             &include_str!("environment.bash").replace("]633;", "]635;"),
         )
         .replace("@TAG@", &tag(bytes));
+    if desktop {
+        // Some Linux distributions disable bracketed paste by default.
+        // Enable it in this interactive desktop shell only. The renderer
+        // still requires the corresponding terminal mode before pasting.
+        rc.push_str("\nif [[ $- == *i* ]]; then bind 'set enable-bracketed-paste on' 2>/dev/null || :; fi\n");
+    }
     launch(&rc)
 }
 
@@ -28,6 +50,7 @@ pub fn powershell(bytes: [u8; 16]) -> String {
 /// Only a native random tag can be interpolated. No user input goes here.
 pub fn diagnostic_bash(bytes: [u8; 16]) -> String {
     let rc = include_str!("diagnostic.bash")
+        .replace("@DIRECTORY@", include_str!("directory.bash"))
         .replace("@ENVIRONMENT@", include_str!("environment.bash"))
         .replace("@TAG@", &tag(bytes));
     let bash = launch(&rc);

@@ -5,6 +5,7 @@ mod compat;
 mod files;
 pub mod model;
 pub(crate) mod native;
+pub(crate) mod password;
 pub(crate) mod personal;
 mod store;
 #[cfg(all(test, any(target_os = "linux", windows)))]
@@ -144,11 +145,15 @@ impl Drop for Secret {
 }
 impl Secret {
     fn password(value: String) -> Result<Self> {
+        let input = zeroize::Zeroizing::new(value);
         let secret = Self {
-            value,
+            value: input.trim().to_owned(),
             certificate: None,
         };
-        if secret.value.is_empty() || secret.value.len() > MAX_SECRET {
+        if secret.value.is_empty()
+            || secret.value.len() > MAX_SECRET
+            || secret.value.contains(['\r', '\n', '\0'])
+        {
             return Err(INVALID);
         }
         Ok(secret)
